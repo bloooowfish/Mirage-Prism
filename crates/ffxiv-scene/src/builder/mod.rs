@@ -306,17 +306,17 @@ impl<'a> SceneBuilder<'a> {
         }
         let mut unique_mtrl_variants = BTreeSet::new();
         for ((mtrl_path, _, _), [any_clip, bounded_dither, movable]) in batch_flags {
-            unique_mtrl_variants.insert(crate::assets::SceneMtrlManifestEntry {
+            unique_mtrl_variants.insert(crate::SceneMtrlManifestEntry {
                 path: mtrl_path,
                 any_clip,
                 bounded_dither,
                 movable,
             });
         }
-        self.assets.set_scene_prefetch_manifest(
-            unique_mdls.into_iter().collect(),
-            unique_mtrl_variants.into_iter().collect(),
-        );
+        let prefetch_manifest = crate::ScenePrefetchManifest {
+            mdls: unique_mdls.into_iter().collect(),
+            mtrls: unique_mtrl_variants.into_iter().collect(),
+        };
         self.report_omissions();
         tracing::info!(target: "mirage_prism::scene",
             territory = territory_id, objects = self.owner_worlds.len(),
@@ -349,6 +349,7 @@ impl<'a> SceneBuilder<'a> {
             summary,
             mdl_meta_cache: self.mdl_meta_cache.into_owned(),
             procedural_models: self.procedural_models,
+            prefetch_manifest,
         }
     }
 

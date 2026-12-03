@@ -4,38 +4,14 @@ use glam::{Mat4, Vec3, Vec4};
 use physis::layer::{LightInstanceObject, LightShape};
 
 use super::{LightFalloffType, OwnerTag, SceneLight, SceneLightShape};
-use crate::assets::normalize_path;
-
-fn read_i32_le(data: &[u8], off: usize) -> Option<i32> {
-    let b: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
-    Some(i32::from_le_bytes(b))
-}
-
-fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
-    let b: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(b))
-}
+use crate::assets::sgb_raw::{for_each_layer_object_offset, for_each_layer_offset_with};
+use crate::assets::{normalize_path, read_i32, read_u32};
 
 fn collect_layer_light_flags(data: &[u8], layer_off: usize, out: &mut HashMap<u32, [u8; 4]>) {
-    let Some(obj_rel) = read_i32_le(data, layer_off + 8) else {
-        return;
-    };
-    let Some(obj_cnt) = read_i32_le(data, layer_off + 12) else {
-        return;
-    };
-    let Some(obj_base) = layer_off.checked_add_signed(obj_rel as isize) else {
-        return;
-    };
-    for k in 0..obj_cnt.max(0) as usize {
-        let Some(rel) = read_i32_le(data, obj_base + k * 4) else {
-            break;
-        };
-        let Some(obj) = obj_base.checked_add_signed(rel as isize) else {
-            continue;
-        };
+    for_each_layer_object_offset(data, layer_off, |obj| {
         if obj + 0x58 <= data.len()
-            && read_i32_le(data, obj) == Some(3)
-            && let Some(inst_id) = read_u32_le(data, obj + 4)
+            && read_i32(data, obj).ok() == Some(3)
+            && let Ok(inst_id) = read_u32(data, obj + 4)
         {
             out.insert(
                 inst_id,
@@ -47,46 +23,16 @@ fn collect_layer_light_flags(data: &[u8], layer_off: usize, out: &mut HashMap<u3
                 ],
             );
         }
-    }
+    });
 }
 
 /// Extracts raw `PostColor4B` (`+0x54..+0x57` on `FileLayerGroupInstanceLight`) keyed by
 /// `instance_id` from `.lgb` (`LGB1`) and `.sgb` (`SGB1`) buffers, recovering flags skipped by `physis`.
 pub fn extract_light_post_color_flags(file_bytes: &[u8]) -> HashMap<u32, [u8; 4]> {
     let mut out = HashMap::new();
-    let Some(magic) = file_bytes.get(0..4) else {
-        return out;
-    };
-    if magic == b"SGB1" {
-        let scn = 12usize;
-        if file_bytes.get(scn..scn + 4) != Some(b"SCN1") {
-            return out;
-        }
-        for layer in
-            crate::assets::sgb_directory::layer_offsets(file_bytes, scn, usize::MAX, usize::MAX)
-        {
-            collect_layer_light_flags(file_bytes, layer, &mut out);
-        }
-    } else if magic == b"LGB1" {
-        let mut pos = 12usize;
-        while pos + 24 <= file_bytes.len() {
-            if file_bytes.get(pos..pos + 4) == Some(b"LGP1") {
-                let csz = read_i32_le(file_bytes, pos + 4).unwrap_or(0);
-                let arr = pos + 24;
-                let cnt = read_i32_le(file_bytes, pos + 20).unwrap_or(0);
-                for i in 0..cnt.max(0) as usize {
-                    if let Some(loff) = read_i32_le(file_bytes, arr + i * 4)
-                        && let Some(layer_off) = arr.checked_add_signed(loff as isize)
-                    {
-                        collect_layer_light_flags(file_bytes, layer_off, &mut out);
-                    }
-                }
-                pos += csz.max(8) as usize;
-            } else {
-                pos += 1;
-            }
-        }
-    }
+    for_each_layer_offset_with(file_bytes, false, |layer_off| {
+        collect_layer_light_flags(file_bytes, layer_off, &mut out);
+    });
     out
 }
 

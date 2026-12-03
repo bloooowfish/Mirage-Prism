@@ -1,9 +1,12 @@
+pub mod arbitration;
 pub mod clipboard;
 pub mod command;
 pub mod delta;
 pub mod designs;
 pub mod document;
+pub mod fixture_sync;
 pub mod gizmo;
+pub mod group_ops;
 pub mod history;
 pub mod interchange;
 pub mod makeplace;

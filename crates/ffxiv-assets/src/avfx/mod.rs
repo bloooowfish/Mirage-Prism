@@ -545,29 +545,82 @@ pub enum AvfxParticleKind {
     },
 }
 
-/// Parsed particle/mesh emitter visual extracted from an FFXIV `.avfx` binary asset.
-#[derive(Clone, Debug)]
-pub struct AvfxParticleDesc {
-    pub kind: AvfxParticleKind,
-    pub texture_path: String,
-    pub tc2_texture_path: Option<String>,
-    pub tc3_texture_path: Option<String>,
-    pub tc4_texture_path: Option<String>,
-    pub td_texture_path: Option<String>,
-    pub tn_texture_path: Option<String>,
-    pub tr_texture_path: Option<String>,
-    pub tp_texture_path: Option<String>,
-    pub tc1: AvfxTexBinding,
-    pub tc2: AvfxTexBinding,
-    pub tc3: AvfxTexBinding,
-    pub tc4: AvfxTexBinding,
-    pub td: AvfxDistortionBinding,
-    pub tn: AvfxNormalBinding,
-    pub tr: AvfxReflectionBinding,
-    pub tp: AvfxPaletteBinding,
+#[derive(Clone, Debug, Default)]
+pub struct AvfxTextureSlot<B> {
+    pub path: Option<String>,
+    pub binding: B,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AvfxTextureBindings {
+    pub tc: [AvfxTextureSlot<AvfxTexBinding>; 4],
+    pub td: AvfxTextureSlot<AvfxDistortionBinding>,
+    pub tn: AvfxTextureSlot<AvfxNormalBinding>,
+    pub tr: AvfxTextureSlot<AvfxReflectionBinding>,
+    pub tp: AvfxTextureSlot<AvfxPaletteBinding>,
     pub uv_sets: Vec<AvfxUvSet>,
     /// Authored `Ptcl.UvSN` UV set count (`0..=4`), falling back to `uv_sets.len().min(4)`.
     pub uv_set_count: u8,
+}
+
+impl AvfxTextureBindings {
+    pub fn primary_path(&self) -> &str {
+        self.tc[0].path.as_deref().unwrap_or("")
+    }
+
+    pub fn tc2_path(&self) -> Option<&str> {
+        self.tc[1].path.as_deref()
+    }
+
+    pub fn tc3_path(&self) -> Option<&str> {
+        self.tc[2].path.as_deref()
+    }
+
+    pub fn tc4_path(&self) -> Option<&str> {
+        self.tc[3].path.as_deref()
+    }
+
+    pub fn td_path(&self) -> Option<&str> {
+        self.td.path.as_deref()
+    }
+
+    pub fn tn_path(&self) -> Option<&str> {
+        self.tn.path.as_deref()
+    }
+
+    pub fn tr_path(&self) -> Option<&str> {
+        self.tr.path.as_deref()
+    }
+
+    pub fn tp_path(&self) -> Option<&str> {
+        self.tp.path.as_deref()
+    }
+
+    /// Iterates all non-empty 2D texture paths (excluding cubemap reflection `tr`).
+    pub fn all_2d_paths(&self) -> impl Iterator<Item = &str> {
+        [
+            self.tc[0].path.as_deref(),
+            self.tc[1].path.as_deref(),
+            self.tc[2].path.as_deref(),
+            self.tc[3].path.as_deref(),
+            self.td.path.as_deref(),
+            self.tn.path.as_deref(),
+            self.tp.path.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+    }
+
+    /// Iterates all non-empty texture paths across all slots (including reflection `tr`).
+    pub fn all_paths(&self) -> impl Iterator<Item = &str> {
+        self.all_2d_paths()
+            .chain(self.tr.path.as_deref().filter(|p| !p.is_empty()))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AvfxRenderState {
     pub scale: [f32; 2],
     pub offset: [f32; 3],
     pub color: [f32; 3],
@@ -593,63 +646,11 @@ pub struct AvfxParticleDesc {
     pub blend_mode: i32,
     pub blend_kind: AvfxBlendMode,
     pub fresnel: AvfxFresnel,
-    /// `Data.MdNo` multi-target model indices for `PrVT=5` mesh morphing (`0x1403A2FAB`).
-    pub morph_model_indices: Vec<usize>,
-    /// `Data.Moph` morph-target interpolation curve (`0x1403F04D3..0x1403F0553`).
-    pub morph_curve: AvfxCurve1,
-    pub life_frames: f32,
-    pub loop_end_frames: f32,
-    pub ptcl_gravity: AvfxCurve1,
-    pub ptcl_air_resistance: AvfxCurve1,
-    pub pos_curves: [AvfxCurve1; 3],
-    pub rot_curves: [AvfxCurve1; 3],
-    pub scl_curves: [AvfxCurve1; 3],
-    pub col_rgb: AvfxCurve3,
-    pub col_a: AvfxCurve1,
-    pub col_scla: AvfxCurve1,
-    pub bri_curve: AvfxCurve1,
-    pub emit_count: u8,
-    pub color_variation: Option<Box<ColorVariation>>,
-    pub parent_colors: Vec<ParentColorSource>,
-    pub spawn_on_start: bool,
-    pub initial_age_frames: f32,
-    pub loop_start_frames: f32,
-    pub emit_parent: glam::Mat4,
-    pub emit_offset: [f32; 3],
-    pub emit_rot: [f32; 3],
-    pub emit_scale: [f32; 3],
-    pub emit_override_life: Option<f32>,
-    pub emit_override_variation: u32,
-    pub emit: AvfxEmitterParams,
-    pub geom: AvfxGeomData,
-    pub simple: Option<AvfxSimpleParticle>,
-    pub binder_index: Option<usize>,
-    pub binder_offset: [f32; 3],
-    pub timeline_mask: u32,
 }
 
-impl Default for AvfxParticleDesc {
+impl Default for AvfxRenderState {
     fn default() -> Self {
         Self {
-            kind: AvfxParticleKind::Billboard,
-            texture_path: String::new(),
-            tc2_texture_path: None,
-            tc3_texture_path: None,
-            tc4_texture_path: None,
-            td_texture_path: None,
-            tn_texture_path: None,
-            tr_texture_path: None,
-            tp_texture_path: None,
-            tc1: AvfxTexBinding::default(),
-            tc2: AvfxTexBinding::default(),
-            tc3: AvfxTexBinding::default(),
-            tc4: AvfxTexBinding::default(),
-            td: AvfxDistortionBinding::default(),
-            tn: AvfxNormalBinding::default(),
-            tr: AvfxReflectionBinding::default(),
-            tp: AvfxPaletteBinding::default(),
-            uv_sets: Vec::new(),
-            uv_set_count: 0,
             scale: [0.25, 0.25],
             offset: [0.0; 3],
             color: [1.0, 1.0, 1.0],
@@ -675,25 +676,78 @@ impl Default for AvfxParticleDesc {
             blend_mode: 0,
             blend_kind: AvfxBlendMode::Alpha,
             fresnel: AvfxFresnel::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AvfxParticleCurves {
+    /// `Data.MdNo` multi-target model indices for `PrVT=5` mesh morphing (`0x1403A2FAB`).
+    pub morph_model_indices: Vec<usize>,
+    /// `Data.Moph` morph-target interpolation curve (`0x1403F04D3..0x1403F0553`).
+    pub morph_curve: AvfxCurve1,
+    pub life_frames: f32,
+    pub loop_start_frames: f32,
+    pub loop_end_frames: f32,
+    pub gravity: AvfxCurve1,
+    pub air_resistance: AvfxCurve1,
+    pub pos: [AvfxCurve1; 3],
+    pub rot: [AvfxCurve1; 3],
+    pub scl: [AvfxCurve1; 3],
+    pub col_rgb: AvfxCurve3,
+    pub col_a: AvfxCurve1,
+    pub col_scla: AvfxCurve1,
+    pub bri: AvfxCurve1,
+    pub color_variation: Option<Box<ColorVariation>>,
+}
+
+impl Default for AvfxParticleCurves {
+    fn default() -> Self {
+        Self {
             morph_model_indices: Vec::new(),
             morph_curve: AvfxCurve1::default(),
             life_frames: -1.0,
+            loop_start_frames: 0.0,
             loop_end_frames: 0.0,
-            ptcl_gravity: AvfxCurve1::default(),
-            ptcl_air_resistance: AvfxCurve1::default(),
-            pos_curves: Default::default(),
-            rot_curves: Default::default(),
-            scl_curves: Default::default(),
+            gravity: AvfxCurve1::default(),
+            air_resistance: AvfxCurve1::default(),
+            pos: Default::default(),
+            rot: Default::default(),
+            scl: Default::default(),
             col_rgb: AvfxCurve3::default(),
             col_a: AvfxCurve1::default(),
             col_scla: AvfxCurve1::default(),
-            bri_curve: AvfxCurve1::default(),
-            emit_count: 1,
+            bri: AvfxCurve1::default(),
             color_variation: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AvfxResolvedInstance {
+    pub emit_count: u8,
+    pub parent_colors: Vec<ParentColorSource>,
+    pub spawn_on_start: bool,
+    pub initial_age_frames: f32,
+    pub emit_parent: glam::Mat4,
+    pub emit_offset: [f32; 3],
+    pub emit_rot: [f32; 3],
+    pub emit_scale: [f32; 3],
+    pub emit_override_life: Option<f32>,
+    pub emit_override_variation: u32,
+    pub emit: AvfxEmitterParams,
+    pub binder_index: Option<usize>,
+    pub binder_offset: [f32; 3],
+    pub timeline_mask: u32,
+}
+
+impl Default for AvfxResolvedInstance {
+    fn default() -> Self {
+        Self {
+            emit_count: 1,
             parent_colors: Vec::new(),
             spawn_on_start: false,
-            initial_age_frames: 0.,
-            loop_start_frames: 0.0,
+            initial_age_frames: 0.0,
             emit_parent: glam::Mat4::IDENTITY,
             emit_offset: [0.0; 3],
             emit_rot: [0.0; 3],
@@ -701,13 +755,23 @@ impl Default for AvfxParticleDesc {
             emit_override_life: None,
             emit_override_variation: 0,
             emit: AvfxEmitterParams::default(),
-            geom: AvfxGeomData::default(),
-            simple: None,
             binder_index: None,
             binder_offset: [0.0; 3],
             timeline_mask: 0,
         }
     }
+}
+
+/// Parsed particle/mesh emitter visual extracted from an FFXIV `.avfx` binary asset.
+#[derive(Clone, Debug, Default)]
+pub struct AvfxParticleDesc {
+    pub kind: AvfxParticleKind,
+    pub textures: AvfxTextureBindings,
+    pub render: AvfxRenderState,
+    pub curves: AvfxParticleCurves,
+    pub resolved: AvfxResolvedInstance,
+    pub geom: AvfxGeomData,
+    pub simple: Option<AvfxSimpleParticle>,
 }
 
 #[derive(Clone, Debug)]
@@ -783,13 +847,13 @@ impl ParsedAvfx {
         if self.timeline_is_kill.get(tl_idx).copied().unwrap_or(false) {
             return Vec::new();
         }
-        if tl_idx >= 32 || self.particles.iter().all(|p| p.timeline_mask == 0) {
+        if tl_idx >= 32 || self.particles.iter().all(|p| p.resolved.timeline_mask == 0) {
             return self.prepared_particles().collect();
         }
         let bit = 1u32 << tl_idx;
         self.particles
             .iter()
-            .filter(|p| (p.timeline_mask & bit) != 0)
+            .filter(|p| (p.resolved.timeline_mask & bit) != 0)
             .take(64)
             .collect()
     }

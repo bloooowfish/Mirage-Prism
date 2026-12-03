@@ -20,18 +20,18 @@ use windows::core::Interface;
 
 impl VfxRenderer {
     pub(super) fn render_legacy_hlsl(&mut self, pass: &VfxFrame) -> Result<usize> {
-        if self.model_draws.is_empty() && self.quad_emitters.is_empty() {
+        if self.scene_state.model_draws.is_empty() && self.quad_emitters.is_empty() {
             return Ok(0);
         }
 
-        self.draw_data_scratch.clear();
-        self.model_cmd_scratch.clear();
-        self.quad_cmd_scratch.clear();
-        self.scratch_verts.clear();
+        self.scratch.draw_data_scratch.clear();
+        self.scratch.model_cmd_scratch.clear();
+        self.scratch.quad_cmd_scratch.clear();
+        self.scratch.scratch_verts.clear();
 
         self.collect_legacy_models(pass);
         self.collect_legacy_quads(pass);
-        if self.model_cmd_scratch.is_empty() && self.quad_cmd_scratch.is_empty() {
+        if self.scratch.model_cmd_scratch.is_empty() && self.scratch.quad_cmd_scratch.is_empty() {
             return Ok(0);
         }
         self.upload_legacy_frame(pass)?;
@@ -50,8 +50,8 @@ impl VfxRenderer {
             cam_right,
             ..
         } = *pass;
-        for (md_idx, md) in self.model_draws.iter().enumerate() {
-            if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
+        for (md_idx, md) in self.scene_state.model_draws.iter().enumerate() {
+            if self.scratch.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
             if let Some(target_bucket) = bucket_filter
@@ -116,8 +116,8 @@ impl VfxRenderer {
             let (fresnel_edge, fresnel_center, fresnel_ctrl) =
                 eval_fresnel_params(&md.desc, frame, true);
 
-            let draw_idx = self.draw_data_scratch.len() as u32;
-            self.draw_data_scratch.push(VfxDrawData {
+            let draw_idx = self.scratch.draw_data_scratch.len() as u32;
+            self.scratch.draw_data_scratch.push(VfxDrawData {
                 world_rows,
                 uv1_st: fx.uv1_st,
                 uv2_st: fx.uv2_st,
@@ -129,7 +129,8 @@ impl VfxRenderer {
                 fresnel_center,
                 fresnel_ctrl,
             });
-            self.model_cmd_scratch
+            self.scratch
+                .model_cmd_scratch
                 .push(ModelDrawCmd { md_idx, draw_idx });
         }
     }
@@ -148,7 +149,7 @@ impl VfxRenderer {
         write_mat4_rows(&mut id_world_rows, 0, Mat4::IDENTITY, 3);
 
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
-            if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
+            if self.scratch.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
             if let Some(target_bucket) = bucket_filter
@@ -192,7 +193,7 @@ impl VfxRenderer {
                 continue;
             }
             let verts_needed = usize::from(em.count) * 6;
-            if self.scratch_verts.len() + verts_needed > MAX_QUAD_VERTS {
+            if self.scratch.scratch_verts.len() + verts_needed > MAX_QUAD_VERTS {
                 break;
             }
 
@@ -206,14 +207,14 @@ impl VfxRenderer {
             let (fresnel_edge, fresnel_center, fresnel_ctrl) =
                 eval_fresnel_params(&em.desc, frame, false);
 
-            let start_vert = self.scratch_verts.len() as u32;
-            append_quad_vertices(&mut self.scratch_verts, em, frame, pass);
-            let vert_count = self.scratch_verts.len() as u32 - start_vert;
+            let start_vert = self.scratch.scratch_verts.len() as u32;
+            append_quad_vertices(&mut self.scratch.scratch_verts, em, frame, pass);
+            let vert_count = self.scratch.scratch_verts.len() as u32 - start_vert;
             if vert_count == 0 {
                 continue;
             }
-            let draw_idx = self.draw_data_scratch.len() as u32;
-            self.draw_data_scratch.push(VfxDrawData {
+            let draw_idx = self.scratch.draw_data_scratch.len() as u32;
+            self.scratch.draw_data_scratch.push(VfxDrawData {
                 world_rows: id_world_rows,
                 uv1_st: fx.uv1_st,
                 uv2_st: fx.uv2_st,
@@ -225,7 +226,7 @@ impl VfxRenderer {
                 fresnel_center,
                 fresnel_ctrl,
             });
-            self.quad_cmd_scratch.push(QuadDrawCmd {
+            self.scratch.quad_cmd_scratch.push(QuadDrawCmd {
                 em_idx,
                 draw_idx,
                 start_vert,
@@ -260,9 +261,19 @@ impl VfxRenderer {
             exposure_params: [hdr_scale, tm_blend, 0.0, 0.0],
             camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
         };
-        upload_frame_cb(ctx, &self.cb_frame, &frame_cb)?;
-        upload_slice(ctx, &self.draw_buf, &self.draw_data_scratch, MAX_VFX_DRAWS)?;
-        upload_slice(ctx, &self.dynamic_vb, &self.scratch_verts, MAX_QUAD_VERTS)?;
+        upload_frame_cb(ctx, &self.gpu_res.cb_frame, &frame_cb)?;
+        upload_slice(
+            ctx,
+            &self.gpu_res.draw_buf,
+            &self.scratch.draw_data_scratch,
+            MAX_VFX_DRAWS,
+        )?;
+        upload_slice(
+            ctx,
+            &self.gpu_res.dynamic_vb,
+            &self.scratch.scratch_verts,
+            MAX_QUAD_VERTS,
+        )?;
         Ok(())
     }
     pub(super) fn submit_legacy_geometry(&self, pass: &VfxFrame) -> Result<usize> {
@@ -278,13 +289,13 @@ impl VfxRenderer {
         let mut cur_samps: Option<[(u8, u8); 3]> = None;
 
         // 1. Embedded 3D AVFX Modl draws
-        for &cmd in &self.model_cmd_scratch {
-            let md = &self.model_draws[cmd.md_idx];
+        for &cmd in &self.scratch.model_cmd_scratch {
+            let md = &self.scene_state.model_draws[cmd.md_idx];
             let t2_srv = md.extra.tc2.as_ref().unwrap_or(&self.white_srv);
-            let td_srv = md.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
+            let td_srv = md.extra.td.as_ref().unwrap_or(&self.gpu_res.flat_dist_srv);
             // SAFETY: Cached state handles identify resources held by the renderer for the duration of the draw.
             unsafe {
-                let bs = self.blend_states.get(&md.desc, false);
+                let bs = self.gpu_res.blend_states.get(&md.desc, false);
                 if cur_blend != Some(bs.as_raw()) {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                     cur_blend = Some(bs.as_raw());
@@ -319,14 +330,14 @@ impl VfxRenderer {
                     cur_t1 = t1_ptr;
                     cur_t2 = t2_ptr;
                 }
-                bind_vfx_samplers_cached(ctx, &self.samplers, &md.desc, &mut cur_samps);
+                bind_vfx_samplers_cached(ctx, &self.gpu_res.samplers, &md.desc, &mut cur_samps);
                 ctx.DrawIndexedInstanced(md.mesh.index_count, 1, 0, 0, cmd.draw_idx);
             }
             draws += 1;
         }
 
         // 2. Animated billboard / windmill / quad emitters (single dynamic VB bound once)
-        if !self.quad_cmd_scratch.is_empty() {
+        if !self.scratch.quad_cmd_scratch.is_empty() {
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
                 let stride = size_of::<VfxVertex>() as u32;
@@ -334,18 +345,18 @@ impl VfxRenderer {
                 ctx.IASetVertexBuffers(
                     0,
                     1,
-                    Some(&Some(self.dynamic_vb.clone())),
+                    Some(&Some(self.gpu_res.dynamic_vb.clone())),
                     Some(&stride),
                     Some(&offset),
                 );
             }
-            for &cmd in &self.quad_cmd_scratch {
+            for &cmd in &self.scratch.quad_cmd_scratch {
                 let em = &self.quad_emitters[cmd.em_idx];
                 let t2_srv = em.extra.tc2.as_ref().unwrap_or(&self.white_srv);
-                let td_srv = em.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
+                let td_srv = em.extra.td.as_ref().unwrap_or(&self.gpu_res.flat_dist_srv);
                 // SAFETY: Cached state handles identify resources held by the renderer for the duration of the draw.
                 unsafe {
-                    let bs = self.blend_states.get(&em.desc, false);
+                    let bs = self.gpu_res.blend_states.get(&em.desc, false);
                     if cur_blend != Some(bs.as_raw()) {
                         ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                         cur_blend = Some(bs.as_raw());
@@ -366,7 +377,7 @@ impl VfxRenderer {
                         cur_t1 = t1_ptr;
                         cur_t2 = t2_ptr;
                     }
-                    bind_vfx_samplers_cached(ctx, &self.samplers, &em.desc, &mut cur_samps);
+                    bind_vfx_samplers_cached(ctx, &self.gpu_res.samplers, &em.desc, &mut cur_samps);
                     ctx.DrawInstanced(cmd.vert_count, 1, cmd.start_vert, cmd.draw_idx);
                 }
                 draws += 1;
@@ -390,10 +401,13 @@ unsafe fn bind_vfx_samplers_cached(
     desc: &AvfxParticleDesc,
     cache: &mut Option<[(u8, u8); 3]>,
 ) {
+    let tc1 = &desc.textures.tc[0].binding;
+    let tc2 = &desc.textures.tc[1].binding;
+    let td = &desc.textures.td.binding;
     let key = [
-        (desc.tc1.wrap_u.min(2), desc.tc1.wrap_v.min(2)),
-        (desc.tc2.wrap_u.min(2), desc.tc2.wrap_v.min(2)),
-        (desc.td.wrap_u.min(2), desc.td.wrap_v.min(2)),
+        (tc1.wrap_u.min(2), tc1.wrap_v.min(2)),
+        (tc2.wrap_u.min(2), tc2.wrap_v.min(2)),
+        (td.wrap_u.min(2), td.wrap_v.min(2)),
     ];
     if *cache == Some(key) {
         return;
@@ -423,9 +437,15 @@ fn append_quad_vertices(
         elapsed_sec,
         ..
     } = *pass;
-    let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs() * em.inst_scale_x)
+    let base_sx = (em.desc.curves.scl[0]
+        .eval(frame, em.desc.render.scale[0])
+        .abs()
+        * em.inst_scale_x)
         .clamp(0.04, 10.0);
-    let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs() * em.inst_scale_y)
+    let base_sy = (em.desc.curves.scl[1]
+        .eval(frame, em.desc.render.scale[1])
+        .abs()
+        * em.inst_scale_y)
         .clamp(0.04, 10.0);
 
     for sub_i in 0..em.count {
@@ -452,17 +472,18 @@ fn append_quad_vertices(
         let center = em.world_pos + drift;
         let (right, up) = match em.desc.kind {
             AvfxParticleKind::Quad => {
-                let rx_e = em.desc.rot_curves[0].eval(frame, 0.0);
-                let ry_e = em.desc.rot_curves[1].eval(frame, 0.0);
-                let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
+                let rx_e = em.desc.curves.rot[0].eval(frame, 0.0);
+                let ry_e = em.desc.curves.rot[1].eval(frame, 0.0);
+                let rz_e = em.desc.curves.rot[2].eval(frame, 0.0);
                 let q_mat = em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
                 let rx = q_mat.x_axis.truncate().normalize_or(Vec3::X);
                 let ry = q_mat.y_axis.truncate().normalize_or(Vec3::Y);
                 (rx, ry)
             }
             AvfxParticleKind::Windmill => {
-                let spin = em.desc.rot_curves[2].eval(frame, 0.0)
+                let spin = em.desc.curves.rot[2].eval(frame, 0.0)
                     + em.desc
+                        .textures
                         .uv_sets
                         .first()
                         .map(|u| u.rot.eval(frame, 0.0))
@@ -542,20 +563,20 @@ impl VfxRenderer {
         } = *pass;
         // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
         unsafe {
-            ctx.IASetInputLayout(&self.layout);
+            ctx.IASetInputLayout(&self.gpu_res.layout);
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.RSSetState(rs_cull_none);
             ctx.OMSetDepthStencilState(ds_read_only, 0);
-            ctx.VSSetShader(&self.vs, None);
-            ctx.PSSetShader(&self.ps, None);
-            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_frame.clone())]));
-            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_frame.clone())]));
-            ctx.VSSetShaderResources(4, Some(&[Some(self.draw_srv.clone())]));
+            ctx.VSSetShader(&self.gpu_res.vs, None);
+            ctx.PSSetShader(&self.gpu_res.ps, None);
+            ctx.VSSetConstantBuffers(0, Some(&[Some(self.gpu_res.cb_frame.clone())]));
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.gpu_res.cb_frame.clone())]));
+            ctx.VSSetShaderResources(4, Some(&[Some(self.gpu_res.draw_srv.clone())]));
             ctx.PSSetShaderResources(
                 3,
                 Some(&[
                     Some(depth_copy_srv.clone()),
-                    Some(self.draw_srv.clone()),
+                    Some(self.gpu_res.draw_srv.clone()),
                     Some(adapted_lum_srv.clone()),
                 ]),
             );
@@ -564,7 +585,7 @@ impl VfxRenderer {
             ctx.IASetVertexBuffers(
                 1,
                 1,
-                Some(&Some(self.draw_id_vb.clone())),
+                Some(&Some(self.gpu_res.draw_id_vb.clone())),
                 Some(&id_stride),
                 Some(&id_offset),
             );

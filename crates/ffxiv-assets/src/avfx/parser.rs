@@ -1,3 +1,4 @@
+mod chunks;
 mod links;
 mod particle;
 mod simple;
@@ -6,6 +7,7 @@ use super::model::parse_modl_chunk;
 use super::{
     AvfxBinder, AvfxCurve1, AvfxCurve3, AvfxEmitterParams, AvfxModel, AvfxParticleDesc, ParsedAvfx,
 };
+pub(super) use chunks::iter_chunks;
 use links::{parse_312b_item_links, split_emit_link_tables};
 use particle::{ParticleRootContext, parse_col_block, parse_ptcl_chunk};
 
@@ -18,16 +20,6 @@ pub fn parse_avfx(data: &[u8]) -> ParsedAvfx {
     let mut out = ParsedAvfx::default();
     walk_avfx_root(data, 0, data.len(), &mut out);
     out
-}
-
-pub(super) fn decode_tag(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(4);
-    for &b in bytes.iter().rev() {
-        if b != 0 && b.is_ascii_graphic() {
-            s.push(b as char);
-        }
-    }
-    s
 }
 
 pub(super) fn read_i32_le(data: &[u8], off: usize) -> Option<i32> {
@@ -87,36 +79,24 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_tmlns: Vec<(usize, usize)> = Vec::new();
     let mut raw_schds: Vec<(usize, usize)> = Vec::new();
     let mut default_draw_layer = 0i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let Some(sz_i) = read_i32_le(data, pos + 4) else {
-            break;
-        };
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let payload_start = pos + 8;
-        let payload_end = (payload_start + sz).min(end);
-        let padded = (sz + 3) & !3;
-        let next_pos = payload_start.saturating_add(padded);
-
-        match tag.as_str() {
+    for chunk in iter_chunks(data, start, end) {
+        let payload_start = chunk.start;
+        let payload_end = chunk.end;
+        match chunk.tag_str() {
             "AVFX" => walk_avfx_root(data, payload_start, payload_end, out),
             "DwLy" => default_draw_layer = read_i32_le(data, payload_start).unwrap_or(0),
             "DLST" => {
-                out.dir_light_source_type = read_index_any(data, payload_start, sz)
+                out.dir_light_source_type = read_index_any(data, payload_start, chunk.len())
                     .and_then(|v| u8::try_from(v).ok())
                     .unwrap_or(0);
             }
             "PL1S" => {
-                out.point_light1_source = read_index_any(data, payload_start, sz)
+                out.point_light1_source = read_index_any(data, payload_start, chunk.len())
                     .and_then(|v| u8::try_from(v).ok())
                     .unwrap_or(0);
             }
             "PL2S" => {
-                out.point_light2_source = read_index_any(data, payload_start, sz)
+                out.point_light2_source = read_index_any(data, payload_start, chunk.len())
                     .and_then(|v| u8::try_from(v).ok())
                     .unwrap_or(0);
             }
@@ -128,7 +108,7 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
                 }
             }
             "Tex" => {
-                let raw = &data[payload_start..payload_end];
+                let raw = chunk.payload;
                 let end_nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
                 if let Ok(s) = std::str::from_utf8(&raw[..end_nul]) {
                     let clean = s.trim().replace('\\', "/");
@@ -159,11 +139,6 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
             "RvB" => assign_opt_f32(&mut out.revised_color[2], data, payload_start),
             _ => {}
         }
-
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
 
     for (bs, be) in raw_binds {
@@ -288,13 +263,13 @@ fn collect_timeline_roots(
 
 fn populate_emit_models(out: &mut ParsedAvfx) {
     for desc in &mut out.particles {
-        if let Ok(mi) = usize::try_from(desc.emit.model_index)
+        if let Ok(mi) = usize::try_from(desc.resolved.emit.model_index)
             && let Some(m) = out.models.get(mi)
         {
             copy_model_emit_points(
                 m,
-                &mut desc.emit.model_positions,
-                &mut desc.emit.model_normals,
+                &mut desc.resolved.emit.model_positions,
+                &mut desc.resolved.emit.model_normals,
             );
         }
         if let Some(smpl) = desc.simple.as_mut()
@@ -323,24 +298,10 @@ fn copy_model_emit_points(
 fn parse_schd_chunk(data: &[u8], start: usize, end: usize) -> Vec<Option<usize>> {
     const RECORD_LEN: usize = 36;
     let mut last_trgr: Option<(usize, usize)> = None;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
+    for chunk in iter_chunks(data, start, end) {
+        if chunk.tag_str() == "Trgr" {
+            last_trgr = Some((chunk.start, chunk.end));
         }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        if tag.as_str() == "Trgr" {
-            last_trgr = Some((ps, pe));
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     let Some((tps, tpe)) = last_trgr else {
         return Vec::new();
@@ -350,22 +311,12 @@ fn parse_schd_chunk(data: &[u8], start: usize, end: usize) -> Vec<Option<usize>>
     while off + RECORD_LEN <= tpe {
         let mut enabled = true;
         let mut tl_no = -1i32;
-        let mut p = off;
-        let rend = off + RECORD_LEN;
-        while p + 8 <= rend {
-            let tag = decode_tag(&data[p..p + 4]);
-            let sz = read_i32_le(data, p + 4).unwrap_or(0).max(0) as usize;
-            let sps = p + 8;
-            let snext = sps.saturating_add((sz + 3) & !3);
-            match tag.as_str() {
-                "bEna" | "bEnb" => enabled = read_i32_le(data, sps).unwrap_or(1) != 0,
-                "TlNo" => tl_no = read_i32_le(data, sps).unwrap_or(-1),
+        for chunk in iter_chunks(data, off, off + RECORD_LEN) {
+            match chunk.tag_str() {
+                "bEna" | "bEnb" => enabled = read_i32_le(data, chunk.start).unwrap_or(1) != 0,
+                "TlNo" => tl_no = read_i32_le(data, chunk.start).unwrap_or(-1),
                 _ => {}
             }
-            if snext <= p {
-                break;
-            }
-            p = snext;
         }
         out.push(enabled.then(|| usize::try_from(tl_no).ok()).flatten());
         off += RECORD_LEN;
@@ -375,32 +326,20 @@ fn parse_schd_chunk(data: &[u8], start: usize, end: usize) -> Vec<Option<usize>>
 
 fn parse_bind_chunk(data: &[u8], start: usize, end: usize) -> AvfxBinder {
     let mut out = AvfxBinder::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        let pe = chunk.end;
+        match chunk.tag_str() {
             "BnVT" => out.variety = read_i32_le(data, ps).unwrap_or(0),
             "BPID" => out.bind_point_id = read_i32_le(data, ps).unwrap_or(-1),
             "bFll" | "bStP" => out.follow_target = read_i32_le(data, ps).unwrap_or(0) != 0,
             "Pos" | "Prop" => {
                 // Prop/Pos in Bind may hold `Pos` or direct `X`/`Y`/`Z` axis curves or inner `Pst`
-                let mut sp = ps;
                 let mut found_axis = false;
-                while sp + 8 <= pe {
-                    let stag = decode_tag(&data[sp..sp + 4]);
-                    let ssz = read_i32_le(data, sp + 4).unwrap_or(0).max(0) as usize;
-                    let sps = sp + 8;
-                    let spe = (sps + ssz).min(pe);
-                    let snext = sps.saturating_add((ssz + 3) & !3);
-                    match stag.as_str() {
+                for sub in iter_chunks(data, ps, pe) {
+                    let sps = sub.start;
+                    let spe = sub.end;
+                    match sub.tag_str() {
                         "X" => {
                             out.pos_curves[0] = parse_curve_1(data, sps, spe);
                             found_axis = true;
@@ -419,10 +358,6 @@ fn parse_bind_chunk(data: &[u8], start: usize, end: usize) -> AvfxBinder {
                         }
                         _ => {}
                     }
-                    if snext <= sp {
-                        break;
-                    }
-                    sp = snext;
                 }
                 if !found_axis {
                     out.pos_curves = parse_axis_curves(data, ps, pe);
@@ -435,10 +370,6 @@ fn parse_bind_chunk(data: &[u8], start: usize, end: usize) -> AvfxBinder {
             }
             _ => {}
         }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     out
 }
@@ -448,28 +379,15 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> ParsedTimeline {
     let mut loop_start = 0i32;
     let mut loop_end = 0i32;
     let mut last_item: Option<(usize, usize)> = None;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        match chunk.tag_str() {
             "BnNo" => bn_no = read_i32_le(data, ps).unwrap_or(-1),
             "LpSt" => loop_start = read_i32_le(data, ps).unwrap_or(0),
             "LpEd" => loop_end = read_i32_le(data, ps).unwrap_or(0),
-            "Item" => last_item = Some((ps, pe)),
+            "Item" => last_item = Some((ps, chunk.end)),
             _ => {}
         }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     let mut items = Vec::new();
     if let Some((ips, ipe)) = last_item {
@@ -481,14 +399,9 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> ParsedTimeline {
             let mut item_em = -1i32;
             let mut start_frame = 0i32;
             let mut end_frame = -1i32;
-            let mut p = off;
-            let rend = off + RECORD_LEN;
-            while p + 8 <= rend {
-                let tag = decode_tag(&data[p..p + 4]);
-                let sz = read_i32_le(data, p + 4).unwrap_or(0).max(0) as usize;
-                let sps = p + 8;
-                let snext = sps.saturating_add((sz + 3) & !3);
-                match tag.as_str() {
+            for chunk in iter_chunks(data, off, off + RECORD_LEN) {
+                let sps = chunk.start;
+                match chunk.tag_str() {
                     "bEna" => enabled = read_i32_le(data, sps).unwrap_or(1) != 0,
                     "BdNo" => item_bn = read_i32_le(data, sps).unwrap_or(-1),
                     "EmNo" => item_em = read_i32_le(data, sps).unwrap_or(-1),
@@ -496,10 +409,6 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> ParsedTimeline {
                     "EdTm" => end_frame = read_i32_le(data, sps).unwrap_or(-1),
                     _ => {}
                 }
-                if snext <= p {
-                    break;
-                }
-                p = snext;
             }
             if enabled && item_em >= 0 {
                 items.push(TimelineItem {
@@ -528,24 +437,13 @@ fn assign_opt_f32(dst: &mut f32, data: &[u8], off: usize) {
 
 pub(super) fn parse_curve_1(data: &[u8], start: usize, end: usize) -> AvfxCurve1 {
     let mut out = AvfxCurve1::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let Some(sz_i) = read_i32_le(data, pos + 4) else {
-            break;
-        };
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-
-        if tag == "BvPo" {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        let pe = chunk.end;
+        if chunk.tag_str() == "BvPo" {
             out.bv_post = read_i32_le(data, ps).unwrap_or(0);
-        } else if tag == "Keys" {
-            let count = sz / 16;
+        } else if chunk.tag_str() == "Keys" {
+            let count = chunk.len() / 16;
             out.keys.reserve(count);
             for i in 0..count {
                 let k = ps + i * 16;
@@ -556,35 +454,19 @@ pub(super) fn parse_curve_1(data: &[u8], start: usize, end: usize) -> AvfxCurve1
                 }
             }
         }
-
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     out
 }
 
 pub(super) fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3 {
     let mut out = AvfxCurve3::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let Some(sz_i) = read_i32_le(data, pos + 4) else {
-            break;
-        };
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-
-        if tag == "BvPo" {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        let pe = chunk.end;
+        if chunk.tag_str() == "BvPo" {
             out.bv_post = read_i32_le(data, ps).unwrap_or(0);
-        } else if tag == "Keys" {
-            let count = sz / 16;
+        } else if chunk.tag_str() == "Keys" {
+            let count = chunk.len() / 16;
             out.keys.reserve(count);
             for i in 0..count {
                 let k = ps + i * 16;
@@ -597,11 +479,6 @@ pub(super) fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3
                 }
             }
         }
-
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     out
 }
@@ -609,28 +486,16 @@ pub(super) fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3
 pub(super) fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
     let mut out: [AvfxCurve1; 3] = Default::default();
     let mut act = 0i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        let pe = chunk.end;
+        match chunk.tag_str() {
             "ACT" => act = read_i32_le(data, ps).unwrap_or(0),
             "X" => out[0] = parse_curve_1(data, ps, pe),
             "Y" => out[1] = parse_curve_1(data, ps, pe),
             "Z" => out[2] = parse_curve_1(data, ps, pe),
             _ => {}
         }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     match act {
         1 => {
@@ -657,23 +522,10 @@ pub(super) fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxC
 }
 
 pub(super) fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
+    for chunk in iter_chunks(data, start, end) {
+        if chunk.tag_str() == "Val" {
+            return read_f32_or_i32_le(data, chunk.start).unwrap_or(-1.0);
         }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        if tag == "Val" {
-            return read_f32_or_i32_le(data, ps).unwrap_or(-1.0);
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     -1.0
 }
@@ -691,18 +543,10 @@ fn parse_emit_chunk(
     let mut params = AvfxEmitterParams::default();
     let mut last_itpr: Option<(usize, usize)> = None;
     let mut last_item: Option<(usize, usize)> = None;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
+    for chunk in iter_chunks(data, start, end) {
+        let ps = chunk.start;
+        let pe = chunk.end;
+        match chunk.tag_str() {
             "EVT" => params.emitter_variety = read_i32_le(data, ps).unwrap_or(0),
             "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
             "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
@@ -727,18 +571,14 @@ fn parse_emit_chunk(
                 });
             }
             "Data" => {
-                let mut sp = ps;
-                while sp + 8 <= pe {
-                    let stag = decode_tag(&data[sp..sp + 4]);
-                    let ssz = read_i32_le(data, sp + 4).unwrap_or(0).max(0) as usize;
-                    let sps = sp + 8;
-                    let spe = (sps + ssz).min(pe);
-                    let snext = sps.saturating_add((ssz + 3) & !3);
-                    match stag.as_str() {
+                for sub in iter_chunks(data, ps, pe) {
+                    let sps = sub.start;
+                    let spe = sub.end;
+                    match sub.tag_str() {
                         "DivX" => params.div_x = read_i32_le(data, sps).unwrap_or(1).max(1),
                         "DivY" => params.div_y = read_i32_le(data, sps).unwrap_or(1).max(1),
                         "MdNo" | "MNO" => {
-                            params.model_index = read_index_any(data, sps, spe - sps)
+                            params.model_index = read_index_any(data, sps, sub.len())
                                 .and_then(|v| i32::try_from(v).ok())
                                 .unwrap_or(-1);
                         }
@@ -750,22 +590,14 @@ fn parse_emit_chunk(
                         "AnZ" => params.angle_z = parse_curve_1(data, sps, spe),
                         _ => {}
                     }
-                    if snext <= sp {
-                        break;
-                    }
-                    sp = snext;
                 }
             }
-            "PrCn" => pr_count = read_index_any(data, ps, pe - ps),
-            "EmCn" => em_count = read_index_any(data, ps, pe - ps),
+            "PrCn" => pr_count = read_index_any(data, ps, chunk.len()),
+            "EmCn" => em_count = read_index_any(data, ps, chunk.len()),
             "ItPr" => last_itpr = Some((ps, pe)),
             "ItEm" => last_item = Some((ps, pe)),
             _ => {}
         }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
 
     params.loop_start = lp_st as f32;

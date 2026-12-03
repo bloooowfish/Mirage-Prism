@@ -5,11 +5,12 @@
 use crate as ui;
 use ffxiv_assets as assets;
 use ffxiv_scene as scene;
-use mirage_housing::{catalog, db, game_path, housing_scene, i18n, keybinds, settings};
+use mirage_housing::{catalog, game_path, housing_scene, i18n, keybinds, model, settings};
 
 pub mod editor;
 pub mod icon_atlas;
 pub mod input;
+pub mod onboarding;
 pub mod panels;
 
 #[cfg(test)]

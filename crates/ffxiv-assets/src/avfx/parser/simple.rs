@@ -1,26 +1,13 @@
-use super::{decode_tag, read_bool_any, read_f32_le, read_i32_le, read_u16_le};
+use super::{iter_chunks, read_bool_any, read_f32_le, read_i32_le, read_u16_le};
 use crate::assets::avfx::AvfxSimpleParticle;
 
 pub(super) fn parse_smpl_chunk(data: &[u8], start: usize, end: usize) -> AvfxSimpleParticle {
     let mut out = AvfxSimpleParticle::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
+    for chunk in iter_chunks(data, start, end) {
+        let tag = chunk.tag_str();
+        if !apply_smpl_motion_tag(&mut out, tag, data, chunk.start, chunk.end) {
+            apply_smpl_visual_tag(&mut out, tag, data, chunk.start, chunk.end);
         }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        if !apply_smpl_motion_tag(&mut out, tag.as_str(), data, ps, pe) {
-            apply_smpl_visual_tag(&mut out, tag.as_str(), data, ps, pe);
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     out
 }

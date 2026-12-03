@@ -3,7 +3,7 @@ use physis::{Platform, ReadableFile};
 
 use super::ids::{FixtureSlot, SceneOwner};
 use crate::assets::GameAssets;
-use crate::assets::env::{ZoneEnvironment, load_zone_environment};
+use crate::assets::env::{ZoneEnvironment, ZoneWeatherPreset, load_zone_environment};
 use crate::db::StoredHouseInterior;
 use crate::housing_assets::HousingAssetTables;
 use crate::scene::LayerPolicy;
@@ -158,9 +158,24 @@ pub(crate) fn classify_interior_layer_policy(
     }
 }
 
+fn fallback_indoor_housing_env() -> ZoneEnvironment {
+    ZoneEnvironment {
+        is_indoor_housing: true,
+        active: ZoneWeatherPreset {
+            weather_id: 2,
+            // Warm interior defaults matching territory 1251 (h1i3 / evl10854176.amb)
+            ambient_sh_r: [-0.000359, -0.127460, 0.000236, 0.363627],
+            ambient_sh_g: [-0.000308, -0.112590, 0.000156, 0.276368],
+            ambient_sh_b: [-0.000214, -0.096126, 0.000086, 0.197175],
+            ..ZoneWeatherPreset::default()
+        },
+        ..ZoneEnvironment::default()
+    }
+}
+
 pub(crate) fn load_default_interior_env(assets: &mut GameAssets) -> ZoneEnvironment {
     let Some(bg_name) = assets.territory_bg.get(&1251).cloned() else {
-        return ZoneEnvironment::default();
+        return fallback_indoor_housing_env();
     };
     let lgb_path = format!(
         "bg/{}/bg.lgb",
@@ -170,10 +185,10 @@ pub(crate) fn load_default_interior_env(assets: &mut GameAssets) -> ZoneEnvironm
             .unwrap_or(bg_name.as_str())
     );
     let Some(lgb_bytes) = assets.try_read_bytes(&lgb_path) else {
-        return ZoneEnvironment::default();
+        return fallback_indoor_housing_env();
     };
     match Lgb::from_existing(Platform::Win32, &lgb_bytes) {
         Ok(lgb) => load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes),
-        Err(_) => ZoneEnvironment::default(),
+        Err(_) => fallback_indoor_housing_env(),
     }
 }

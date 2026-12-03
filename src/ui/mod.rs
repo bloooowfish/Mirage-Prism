@@ -1,6 +1,5 @@
 mod d3d_backend;
-
-pub use mirage_housing::icon_loader;
+pub mod icon_loader;
 pub use mirage_ui::{
     RenderControlState, UiActions, UiPlatformSync, WindowCommand, apply_editor_visuals,
     configure_fonts_for_lang, draw_render_drawer_with_edits, editor, icon_atlas, input, panels,
@@ -323,12 +322,12 @@ impl UiOverlay {
 
         let ppp = self.effective_pixels_per_point(frame.width, frame.height, frame.dpi_scale);
         self.pixels_per_point = ppp;
-        editor_state.effective_ui_scale = ppp;
-        editor_state.log_dir = crate::logging::log_dir();
-        editor_state.env_filter_active = crate::logging::env_filter_active();
-        if self.applied_font_lang != Some(editor_state.ui_lang) {
-            configure_fonts_for_lang(&self.ctx, editor_state.ui_lang);
-            self.applied_font_lang = Some(editor_state.ui_lang);
+        editor_state.prefs.effective_ui_scale = ppp;
+        editor_state.infra.log_dir = crate::logging::log_dir();
+        editor_state.infra.env_filter_active = crate::logging::env_filter_active();
+        if self.applied_font_lang != Some(editor_state.prefs.ui_lang) {
+            configure_fonts_for_lang(&self.ctx, editor_state.prefs.ui_lang);
+            self.applied_font_lang = Some(editor_state.prefs.ui_lang);
         }
         let logical_w = frame.width.max(1) as f32 / ppp;
         let logical_h = frame.height.max(1) as f32 / ppp;
@@ -371,8 +370,8 @@ impl UiOverlay {
         let mut comparison = None;
 
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
-            editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
-            let ui_lang = editor_state.ui_lang;
+            editor::apply_font_size_to_context(ui_ctx, editor_state.prefs.font_size_px);
+            let ui_lang = editor_state.prefs.ui_lang;
             let active_scope = editor_ctx.session.active_scope();
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
@@ -420,11 +419,11 @@ impl UiOverlay {
             );
             actions.editor_commands = out.commands;
             actions.viewport_rect = out.viewport_rect;
-            if editor_state.options_modal_open {
+            if editor_state.modals.options_modal_open {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
                 let before = RenderControlState::capture(cam, **opts);
-                let mut wheel_mode = editor_state.wheel_mode;
+                let mut wheel_mode = editor_state.prefs.wheel_mode;
                 let mut opt_args = editor::options_modal::OptionsModalArgs {
                     display: editor::options_modal::OptionsDisplayInfo {
                         width: frame.width,
@@ -445,7 +444,7 @@ impl UiOverlay {
                     editor_ctx,
                     &mut opt_args,
                 );
-                editor_state.wheel_mode = wheel_mode;
+                editor_state.prefs.wheel_mode = wheel_mode;
                 before.finish(cam, **opts, &mut actions.render_edits);
             }
         });

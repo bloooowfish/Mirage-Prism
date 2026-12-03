@@ -1,9 +1,14 @@
+mod catalog;
 mod editor_kernel;
+mod estate_lifecycle_integration;
 mod ffxiv_cfg;
 mod fixtures;
 mod gizmo;
 mod i18n_locales;
-mod m4_integration;
+mod input_arbitration;
+mod makeplace_codec;
+mod makeplace_import;
+mod picking;
 mod preset_repo;
 mod preset_schema;
 mod sgb_directory;

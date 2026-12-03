@@ -108,27 +108,30 @@ impl Resolver<'_> {
                 continue;
             };
             let mut instance = def.clone();
-            instance.emit_parent = parent.world;
-            instance.emit_offset = e.static_tf.pos;
-            instance.emit_rot = e.static_tf.rot;
-            instance.emit_scale = e.static_tf.scale;
-            instance.parent_colors = parent.colors_for(&e.params, link.color_inheritance);
-            instance.emit_override_life = link.override_life.or(parent.life);
-            instance.emit_override_variation = if link.override_life.is_some() {
+            instance.resolved.emit_parent = parent.world;
+            instance.resolved.emit_offset = e.static_tf.pos;
+            instance.resolved.emit_rot = e.static_tf.rot;
+            instance.resolved.emit_scale = e.static_tf.scale;
+            instance.resolved.parent_colors = parent.colors_for(&e.params, link.color_inheritance);
+            instance.resolved.emit_override_life = link.override_life.or(parent.life);
+            instance.resolved.emit_override_variation = if link.override_life.is_some() {
                 link.override_variation
             } else {
                 parent.variation
             };
-            instance.initial_age_frames = link.start_frame;
-            instance.binder_index = parent.binder;
-            instance.binder_offset = parent
+            instance.resolved.initial_age_frames = link.start_frame;
+            instance.resolved.binder_index = parent.binder;
+            instance.resolved.binder_offset = parent
                 .binder
                 .and_then(|i| self.binders.get(i))
                 .map_or([0.0; 3], |b| b.position);
-            instance.timeline_mask = parent.timeline_mask;
-            let eff_life = instance.emit_override_life.unwrap_or(def.life_frames);
+            instance.resolved.timeline_mask = parent.timeline_mask;
+            let eff_life = instance
+                .resolved
+                .emit_override_life
+                .unwrap_or(def.curves.life_frames);
             let non_looping_finite =
-                eff_life >= 0.0 && def.loop_end_frames <= def.loop_start_frames;
+                eff_life >= 0.0 && def.curves.loop_end_frames <= def.curves.loop_start_frames;
             // Flatten continuous parent emitter -> immediate finite child emitter burst chains
             // (e.g. Message Book Stand sparkles) so the simulation keeps re-spawning them.
             if let Some(driver) = parent
@@ -136,21 +139,21 @@ impl Resolver<'_> {
                 .as_ref()
                 .filter(|_| link.spawn_on_start && def.simple.is_none() && non_looping_finite)
             {
-                instance.emit = driver.emit.clone();
-                instance.emit.start_frame = parent.start + link.start_frame;
-                instance.emit.create_prob =
+                instance.resolved.emit = driver.emit.clone();
+                instance.resolved.emit.start_frame = parent.start + link.start_frame;
+                instance.resolved.emit.create_prob =
                     (driver.create_prob * link.create_prob / 100.0).clamp(0.0, 100.0);
-                instance.spawn_on_start = false;
-                instance.emit_count = driver.count.saturating_mul(link.count.max(1));
+                instance.resolved.spawn_on_start = false;
+                instance.resolved.emit_count = driver.count.saturating_mul(link.count.max(1));
             } else {
-                instance.emit = e.params.clone();
-                instance.emit.start_frame = parent.start + link.start_frame;
-                instance.emit.create_prob = link.create_prob;
-                instance.spawn_on_start = link.spawn_on_start;
-                instance.emit_count = link.count;
+                instance.resolved.emit = e.params.clone();
+                instance.resolved.emit.start_frame = parent.start + link.start_frame;
+                instance.resolved.emit.create_prob = link.create_prob;
+                instance.resolved.spawn_on_start = link.spawn_on_start;
+                instance.resolved.emit_count = link.count;
             }
-            instance.emit.timeline_start_frame = parent.timeline_start_frame;
-            instance.emit.timeline_end_frame = parent.timeline_end_frame;
+            instance.resolved.emit.timeline_start_frame = parent.timeline_start_frame;
+            instance.resolved.emit.timeline_end_frame = parent.timeline_end_frame;
             if self.first[link.target_idx].is_none() {
                 self.first[link.target_idx] = Some(instance);
             } else {

@@ -720,3 +720,14 @@ impl Drop for NativeWindow {
         }
     }
 }
+
+/// Queries the current Windows user's default UI language identifier (LANGID).
+pub(crate) fn detect_win32_ui_lang_id() -> u16 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+
+    // SAFETY: `GetUserDefaultUILanguage` takes no arguments and returns a value-typed Win32 LANGID.
+    unsafe { GetUserDefaultUILanguage() }
+}

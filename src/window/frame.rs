@@ -51,6 +51,7 @@ pub(super) fn update_input(
     };
     let allows_wasd = state
         .editor
+        .viewport
         .arbitrator
         .allows_camera_wasd(state.ui.wants_keyboard(), mods);
 
@@ -76,7 +77,7 @@ pub(super) fn update_input(
 }
 
 pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, screenshot_dir: &Path) {
-    let lang = state.editor.ui_state.ui_lang;
+    let lang = state.editor.ui_state.prefs.ui_lang;
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     if state.pair_capture_requested {
         state.pair_capture_requested = false;
@@ -155,22 +156,21 @@ pub(super) fn overlay(
     window: &mut NativeWindow,
     timing: OverlayFrameTiming,
 ) -> Result<()> {
-    let mode = state.editor.arbitrator.mode();
+    let mode = state.editor.viewport.arbitrator.mode();
     if mode == WorkspaceMode::Edit {
-        state.editor.refresh_validation(renderer);
+        state.editor.refresh_validation();
         if state.editor.take_ghost_hover_dirty() {
             state.editor.refresh_ghost_hover_after_camera_move(
                 &state.camera,
                 renderer,
                 assets,
-                state.options.show_furniture,
+                state.options.scene.show_furniture,
                 &state.ui,
             );
         }
-        let overlay_frame =
-            state
-                .editor
-                .build_overlay_frame(&state.camera, renderer, state.options.show_furniture);
+        let overlay_frame = state
+            .editor
+            .build_overlay_frame(&state.camera, state.options.scene.show_furniture);
         state
             .editor
             .render_overlay(renderer, assets, &state.camera, &overlay_frame)?;
@@ -191,7 +191,7 @@ pub(super) fn overlay(
         state.editor.pump_icon_atlas(assets, &state.ui, &ctx)?;
     }
 
-    let furniture_was_visible = state.options.show_furniture;
+    let furniture_was_visible = state.options.scene.show_furniture;
     let crate::ui::ShellUiActions {
         ui: ui_actions,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -209,15 +209,16 @@ pub(super) fn overlay(
     }
     state
         .editor
+        .viewport
         .arbitrator
-        .set_wheel_mode(state.editor.ui_state.wheel_mode);
+        .set_wheel_mode(state.editor.ui_state.prefs.wheel_mode);
 
     if let Some(text) = ui_actions.platform.copy_text {
         let _ = clipboard::copy_text(window.hwnd, &text);
     }
     let (cw, ch) = window.client_size();
     let effective_ppp = state.ui.effective_pixels_per_point(cw, ch, dpi_scale);
-    state.editor.last_ui_ppp = effective_ppp;
+    state.editor.viewport.last_ui_ppp = effective_ppp;
     window.sync_ime(ui_actions.platform.ime, effective_ppp);
     window.apply_cursor_icon(ui_actions.platform.cursor_icon);
 
@@ -237,9 +238,9 @@ pub(super) fn overlay(
     if !ui_actions.editor_commands.is_empty() || state.editor.has_pending_preset() {
         dispatch_editor_commands(state, window, renderer, assets, ui_actions.editor_commands);
     }
-    if state.options.show_furniture != furniture_was_visible {
-        state.editor.hovered_owner = None;
-        state.editor.hovered_gizmo_handle = None;
+    if state.options.scene.show_furniture != furniture_was_visible {
+        state.editor.viewport.hovered_owner = None;
+        state.editor.viewport.hovered_gizmo_handle = None;
         state.editor.mark_ghost_hover_dirty();
     }
 
@@ -294,25 +295,25 @@ fn render_ui_pass(
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let _ = (timing.display_fps, timing.display_ms);
     let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
-    state.editor.last_viewport_size = [rw, rh];
+    state.editor.viewport.last_viewport_size = [rw, rh];
     let toast_data = state
         .editor
         .active_toast()
         .map(|(msg, is_warning)| (msg.to_owned(), is_warning));
     let active_ghost = state.editor.active_ghost();
-    let mode = state.editor.arbitrator.mode();
-    let tool = state.editor.arbitrator.tool();
-    let coord_space = state.editor.coord_space;
+    let mode = state.editor.viewport.arbitrator.mode();
+    let tool = state.editor.viewport.arbitrator.tool();
+    let coord_space = state.editor.view_flags.coord_space;
     let snap = state.editor.session.snap;
-    let show_light_helpers = state.editor.show_light_helpers;
-    let show_snap_grid = state.editor.show_snap_grid;
-    let show_validation_highlights = state.editor.show_validation_highlights;
-    let auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
+    let show_light_helpers = state.editor.view_flags.show_light_helpers;
+    let show_snap_grid = state.editor.view_flags.show_snap_grid;
+    let show_validation_highlights = state.editor.view_flags.show_validation_highlights;
+    let auto_attach_wall_mounted = state.editor.view_flags.auto_attach_wall_mounted;
     let frame_index = state.editor.frame_index;
-    let catalog_ref = state.editor.catalog.clone();
+    let catalog_ref = state.editor.assets.catalog.clone();
     let gizmo_overlay = state
         .editor
-        .build_gizmo_overlay_state(&state.camera, state.options.show_furniture);
+        .build_gizmo_overlay_state(&state.camera, state.options.scene.show_furniture);
 
     let ui_frame = UiRenderContext {
         device: dev,
@@ -337,13 +338,10 @@ fn render_ui_pass(
     };
     let mut editor_ctx = EditorUiContext {
         session: &state.editor.session,
-        repo: &state.editor.repo,
-        designs: &state.editor.designs,
-        placement_hint: state
-            .editor
-            .placement_target
-            .as_ref()
-            .map(|target| match target {
+        repo: &state.editor.library.repo,
+        designs: &state.editor.library.designs,
+        placement_hint: state.editor.viewport.placement_target.as_ref().map(
+            |target| match target {
                 crate::editor::designs::PlacementTarget::Furniture {
                     scope, catalog_id, ..
                 } => crate::ui::editor::PlacementHint::Furniture {
@@ -357,10 +355,11 @@ fn render_ui_pass(
                         count: d.items.len(),
                     }
                 }
-            }),
+            },
+        ),
         catalog: catalog_ref.as_deref(),
-        catalog_state: state.editor.catalog_loader.poll(),
-        icon_atlas: &mut state.editor.icon_atlas,
+        catalog_state: state.editor.assets.catalog_loader.poll(),
+        icon_atlas: &mut state.editor.assets.icon_atlas,
         icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
         frame_index,
         mode,
@@ -408,26 +407,27 @@ pub(super) fn record_user_render_edit(
         .editor
         .edit_atmosphere(renderer, assets, before, after, merge)
     {
-        if before.light_level != after.light_level {
-            state.options.light_level = before.light_level;
-            accepted.light_level = before.light_level;
+        if before.atmosphere.light_level != after.atmosphere.light_level {
+            state.options.atmosphere.light_level = before.atmosphere.light_level;
+            accepted.atmosphere.light_level = before.atmosphere.light_level;
         }
-        if before.eorzea_hour != after.eorzea_hour {
-            state.options.eorzea_hour = before.eorzea_hour;
-            accepted.eorzea_hour = before.eorzea_hour;
+        if before.atmosphere.eorzea_hour != after.atmosphere.eorzea_hour {
+            state.options.atmosphere.eorzea_hour = before.atmosphere.eorzea_hour;
+            accepted.atmosphere.eorzea_hour = before.atmosphere.eorzea_hour;
         }
-        if before.weather_id != after.weather_id {
-            state.options.weather_id = before.weather_id;
-            accepted.weather_id = before.weather_id;
+        if before.atmosphere.weather_id != after.atmosphere.weather_id {
+            state.options.atmosphere.weather_id = before.atmosphere.weather_id;
+            accepted.atmosphere.weather_id = before.atmosphere.weather_id;
         }
     }
-    if before.enable_housing_ssao != accepted.enable_housing_ssao {
+    if before.postfx.enable_housing_ssao != accepted.postfx.enable_housing_ssao {
         state
             .editor
             .preview
-            .set_graphics_housing_ssao(accepted.enable_housing_ssao);
-        state.options.enable_housing_ssao =
-            state.editor.session.document.atmosphere.enable_ssao && accepted.enable_housing_ssao;
+            .set_graphics_housing_ssao(accepted.postfx.enable_housing_ssao);
+        state.options.postfx.enable_housing_ssao =
+            state.editor.session.document.atmosphere.enable_ssao
+                && accepted.postfx.enable_housing_ssao;
     }
     state.cli_render.release_edited_options(before, accepted);
     crate::launch::record_graphics_edit(&mut state.settings, before, accepted);
@@ -489,8 +489,8 @@ fn handle_debug_compare_request(
 pub(super) fn pace(state: &WindowState, frame_start: Instant) {
     let target_fps = if !state.window_active && state.limit_inactive_fps {
         Some(15u32)
-    } else if state.options.max_fps > 0 {
-        Some(state.options.max_fps)
+    } else if state.options.scene.max_fps > 0 {
+        Some(state.options.scene.max_fps)
     } else {
         None
     };

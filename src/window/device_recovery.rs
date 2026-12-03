@@ -91,7 +91,7 @@ pub(super) fn finish_replacement(
                 trigger_source = incident.source, attempt_count = incident.attempts,
                 elapsed_ms, scene_reloaded = true,
                 "Graphics device restored");
-            let lang = editor.ui_state.ui_lang;
+            let lang = editor.ui_state.prefs.ui_lang;
             editor.show_toast(lang.t("device_recovery.restored"));
         }
         Err(error) => {
@@ -103,7 +103,7 @@ pub(super) fn finish_replacement(
                     "Graphics device recovery failed");
             }
             editor.recovery = Some(SceneRecovery::ReplaceDevice(incident));
-            let lang = editor.ui_state.ui_lang;
+            let lang = editor.ui_state.prefs.ui_lang;
             editor.show_warning_toast(lang.t("device_recovery.failed"));
         }
     }
@@ -136,7 +136,7 @@ fn replace_device(
     let device = next.present_ui_targets().0;
     let mut ui = UiOverlay::new(device)?;
     ui.visible = state.ui.visible;
-    ui.set_ui_scale_override(state.editor.ui_state.ui_scale_override);
+    ui.set_ui_scale_override(state.editor.ui_state.prefs.ui_scale_override);
     ui.set_pixels_per_point(w, h, window.dpi_scale());
     ui.ensure_icon_atlas(device)?;
     // SAFETY: GetFocus borrows this UI thread's focused window for a handle comparison.
@@ -148,9 +148,9 @@ fn replace_device(
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     state.debug_compare.restore_graphics(device)?;
     state.ui = ui;
-    state.editor.icon_atlas = Default::default();
+    state.editor.assets.icon_atlas = Default::default();
     state.editor.reset_graphics_for_new_device(&scene);
-    state.editor.last_viewport_size = [w, h];
+    state.editor.viewport.last_viewport_size = [w, h];
     *renderer = next;
     Ok(())
 }
@@ -159,7 +159,7 @@ fn replace_device(
 pub(super) fn input(state: &mut WindowState, window: &NativeWindow, event: InputEvent) {
     match event {
         InputEvent::CloseRequested if state.editor.session.is_dirty() => {
-            let lang = state.editor.ui_state.ui_lang;
+            let lang = state.editor.ui_state.prefs.ui_lang;
             let text = lang.t("device_recovery.close_save_prompt");
             // SAFETY: The HWND belongs to the UI thread and the UTF-16 strings live through the synchronous dialog.
             let choice = unsafe {

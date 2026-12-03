@@ -10,7 +10,7 @@ pub use crate::game_path::DEFAULT_GAME_DIR;
 pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
 
 #[derive(Debug)]
-pub struct CliArgs {
+pub struct SceneCliArgs {
     pub game_dir: PathBuf,
     pub game_dir_explicit: bool,
     pub db_path: Option<PathBuf>,
@@ -33,20 +33,79 @@ pub struct CliArgs {
     pub no_sgb_anim: bool,
     pub anim_time: f32,
     pub empty_room: bool,
-    pub screenshot: Option<PathBuf>,
+    pub eorzea_time: Option<f32>,
+    pub weather: Option<u16>,
+}
+
+impl Default for SceneCliArgs {
+    fn default() -> Self {
+        Self {
+            game_dir: PathBuf::from(DEFAULT_GAME_DIR),
+            game_dir_explicit: false,
+            db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
+            presets_dir: None,
+            preset: None,
+            estate_id: 34_000_003,
+            territory: None,
+            table_only: false,
+            catalog: None,
+            stain: 0,
+            window_style: None,
+            window_stain: None,
+            door_style: None,
+            door_stain: None,
+            material_key: 0,
+            aquarium_fish: Vec::new(),
+            aquarium_trim: 0,
+            aquarium_water: 0,
+            sgb_state: None,
+            no_sgb_anim: false,
+            anim_time: 0.0,
+            empty_room: false,
+            eorzea_time: None,
+            weather: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CameraCliArgs {
     pub cam: Option<Vec3>,
     pub look: Option<Vec3>,
     pub fov_deg: Option<f32>,
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    pub ref_image: Option<PathBuf>,
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    pub sync_ffxiv: bool,
+}
+
+#[derive(Debug)]
+pub struct WindowCliArgs {
+    pub screenshot: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub size_explicit: bool,
     pub frames: u32,
     pub benchmark: Option<u32>,
     pub profile_passes: bool,
+    pub max_fps: u32,
+    pub max_fps_explicit: bool,
+}
+
+impl Default for WindowCliArgs {
+    fn default() -> Self {
+        Self {
+            screenshot: None,
+            width: 1280,
+            height: 720,
+            size_explicit: false,
+            frames: 8,
+            benchmark: None,
+            profile_passes: false,
+            max_fps: 60,
+            max_fps_explicit: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RenderCliArgs {
     pub light_level: Option<u8>,
     pub debug_mode: u32,
     pub exposure: f32,
@@ -83,10 +142,66 @@ pub struct CliArgs {
     pub output_lut_explicit: bool,
     pub output_lut_strength: f32,
     pub output_lut_strength_explicit: bool,
-    pub max_fps: u32,
-    pub max_fps_explicit: bool,
-    pub eorzea_time: Option<f32>,
-    pub weather: Option<u16>,
+}
+
+impl Default for RenderCliArgs {
+    fn default() -> Self {
+        Self {
+            light_level: None,
+            debug_mode: 1,
+            exposure: 1.0,
+            gamma: 1.0,
+            gamma_explicit: false,
+            soft_focus: 0.0,
+            chromatic_aberration: 0.0,
+            no_point_lights: false,
+            no_gtao: false,
+            gtao_quality: GtaoQuality::High,
+            gtao_quality_explicit: false,
+            ssr_quality: SsrQuality::High,
+            ssr_quality_explicit: false,
+            no_shadows: false,
+            no_omni_shadows: false,
+            no_housing_ssao: false,
+            no_vfx: false,
+            legacy_vfx_hlsl: false,
+            no_lightshafts: false,
+            enable_flicker: false,
+            no_flicker: false,
+            no_bloom: false,
+            no_taa: false,
+            no_fxaa: false,
+            vignette: false,
+            auto_exposure: true,
+            dof: false,
+            dof_focus: 5.0,
+            dof_aperture: 2.8,
+            motion_blur: false,
+            motion_blur_strength: 0.5,
+            godrays: false,
+            output_lut: OutputLutMode::Off,
+            output_lut_explicit: false,
+            output_lut_strength: 1.0,
+            output_lut_strength_explicit: false,
+        }
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+#[derive(Debug, Default)]
+pub struct DebugCompareCliArgs {
+    pub ref_image: Option<PathBuf>,
+    pub sync_ffxiv: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct CliArgs {
+    pub scene: SceneCliArgs,
+    pub camera: CameraCliArgs,
+    pub window: WindowCliArgs,
+    pub render: RenderCliArgs,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub debug_compare: DebugCompareCliArgs,
 }
 
 fn print_help() {
@@ -176,6 +291,10 @@ OPTIONS:
     );
 }
 
+fn next_arg(flag: &str, it: &mut dyn Iterator<Item = String>) -> Result<String> {
+    it.next().ok_or_else(|| anyhow!("Missing value for {flag}"))
+}
+
 fn parse_vec3(s: &str) -> Result<Vec3> {
     let parts: Vec<&str> = s.split(',').collect();
     if parts.len() != 3 {
@@ -201,296 +320,263 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "remediation: keep the existing flag parsing and defaults together until the CLI parser is separated"
-)]
+fn parse_gtao_quality(q: &str) -> Result<GtaoQuality> {
+    if q.eq_ignore_ascii_case("high") {
+        Ok(GtaoQuality::High)
+    } else if q.eq_ignore_ascii_case("medium") {
+        Ok(GtaoQuality::Medium)
+    } else if q.eq_ignore_ascii_case("off") {
+        Ok(GtaoQuality::Off)
+    } else {
+        bail!("Invalid --gtao-quality value: {q} (expected high|medium|off)")
+    }
+}
+
+fn parse_ssr_quality(q: &str) -> Result<SsrQuality> {
+    if q.eq_ignore_ascii_case("high") {
+        Ok(SsrQuality::High)
+    } else if q.eq_ignore_ascii_case("low") {
+        Ok(SsrQuality::Low)
+    } else if q.eq_ignore_ascii_case("off") {
+        Ok(SsrQuality::Off)
+    } else {
+        bail!("Invalid --ssr-quality value: {q} (expected off|low|high)")
+    }
+}
+
+fn parse_output_lut(m: &str) -> Result<OutputLutMode> {
+    if m.eq_ignore_ascii_case("off") {
+        Ok(OutputLutMode::Off)
+    } else if m.eq_ignore_ascii_case("d") || m.eq_ignore_ascii_case("deuteranopia") {
+        Ok(OutputLutMode::Deuteranopia)
+    } else if m.eq_ignore_ascii_case("p") || m.eq_ignore_ascii_case("protanopia") {
+        Ok(OutputLutMode::Protanopia)
+    } else if m.eq_ignore_ascii_case("t") || m.eq_ignore_ascii_case("tritanopia") {
+        Ok(OutputLutMode::Tritanopia)
+    } else {
+        bail!("Invalid --output-lut value: {m} (expected off|d|p|t)")
+    }
+}
+
+fn try_parse_scene_flag(
+    flag: &str,
+    it: &mut dyn Iterator<Item = String>,
+    scene: &mut SceneCliArgs,
+) -> Result<bool> {
+    match flag {
+        "--game" => {
+            scene.game_dir = PathBuf::from(next_arg("--game", it)?);
+            scene.game_dir_explicit = true;
+        }
+        "--db" => {
+            let val = next_arg("--db", it)?;
+            scene.db_path = (!val.eq_ignore_ascii_case("none")).then(|| PathBuf::from(val));
+        }
+        "--presets-dir" => scene.presets_dir = Some(PathBuf::from(next_arg("--presets-dir", it)?)),
+        "--preset" => scene.preset = Some(next_arg("--preset", it)?),
+        "--estate" => scene.estate_id = next_arg("--estate", it)?.parse()?,
+        "--territory" => scene.territory = Some(next_arg("--territory", it)?.parse()?),
+        "--table-only" => scene.table_only = true,
+        "--catalog" => scene.catalog = Some(next_arg("--catalog", it)?.parse()?),
+        "--stain" => scene.stain = next_arg("--stain", it)?.parse()?,
+        "--window-style" => scene.window_style = Some(next_arg("--window-style", it)?.parse()?),
+        "--window-stain" => scene.window_stain = Some(next_arg("--window-stain", it)?.parse()?),
+        "--door-style" => scene.door_style = Some(next_arg("--door-style", it)?.parse()?),
+        "--door-stain" => scene.door_stain = Some(next_arg("--door-stain", it)?.parse()?),
+        "--material-key" => scene.material_key = next_arg("--material-key", it)?.parse()?,
+        "--aquarium-fish" => {
+            scene.aquarium_fish = next_arg("--aquarium-fish", it)?
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::parse)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+        }
+        "--aquarium-trim" => scene.aquarium_trim = next_arg("--aquarium-trim", it)?.parse()?,
+        "--aquarium-water" => scene.aquarium_water = next_arg("--aquarium-water", it)?.parse()?,
+        "--sgb-state" => scene.sgb_state = Some(next_arg("--sgb-state", it)?.parse()?),
+        "--no-sgb-anim" => scene.no_sgb_anim = true,
+        "--anim-time" => {
+            let t: f32 = next_arg("--anim-time", it)?.parse()?;
+            if !t.is_finite() || t < 0.0 {
+                bail!("Invalid --anim-time value: {t} (expected finite >= 0.0)");
+            }
+            scene.anim_time = t;
+        }
+        "--empty-room" => scene.empty_room = true,
+        "--eorzea-time" => {
+            let et: f32 = next_arg("--eorzea-time", it)?.parse()?;
+            scene.eorzea_time = Some(et.rem_euclid(24.0));
+        }
+        "--weather" => scene.weather = Some(next_arg("--weather", it)?.parse()?),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn try_parse_camera_or_window_flag(
+    flag: &str,
+    it: &mut dyn Iterator<Item = String>,
+    camera: &mut CameraCliArgs,
+    window: &mut WindowCliArgs,
+) -> Result<bool> {
+    match flag {
+        "--cam" => camera.cam = Some(parse_vec3(&next_arg("--cam", it)?)?),
+        "--look" => camera.look = Some(parse_vec3(&next_arg("--look", it)?)?),
+        "--fov" => {
+            let f: f32 = next_arg("--fov", it)?.parse()?;
+            camera.fov_deg = Some(f.clamp(HFOV_MIN_DEG, HFOV_MAX_DEG));
+        }
+        "--screenshot" => window.screenshot = Some(PathBuf::from(next_arg("--screenshot", it)?)),
+        "--size" => {
+            let (w, h) = parse_size(&next_arg("--size", it)?)?;
+            window.width = w;
+            window.height = h;
+            window.size_explicit = true;
+        }
+        "--frames" => window.frames = next_arg("--frames", it)?.parse()?,
+        "--benchmark" => window.benchmark = Some(next_arg("--benchmark", it)?.parse()?),
+        "--profile-passes" => window.profile_passes = true,
+        "--max-fps" => {
+            window.max_fps = next_arg("--max-fps", it)?.parse()?;
+            window.max_fps_explicit = true;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn try_parse_render_flag(
+    flag: &str,
+    it: &mut dyn Iterator<Item = String>,
+    render: &mut RenderCliArgs,
+) -> Result<bool> {
+    match flag {
+        "--light-level" => {
+            let ll: u8 = next_arg("--light-level", it)?.parse()?;
+            render.light_level = Some(ll.min(5));
+        }
+        "--debug-mode" => {
+            let m: u32 = next_arg("--debug-mode", it)?.parse()?;
+            render.debug_mode = m.clamp(1, 9);
+        }
+        "--exposure" => render.exposure = next_arg("--exposure", it)?.parse()?,
+        "--gamma" => {
+            let g: f32 = next_arg("--gamma", it)?.parse()?;
+            render.gamma = g.clamp(0.5, 2.0);
+            render.gamma_explicit = true;
+        }
+        "--soft-focus" => {
+            let sf: f32 = next_arg("--soft-focus", it)?.parse()?;
+            render.soft_focus = sf.clamp(0.0, 1.0);
+        }
+        "--chromatic-aberration" => {
+            let ca: f32 = next_arg("--chromatic-aberration", it)?.parse()?;
+            render.chromatic_aberration = ca.clamp(0.0, 1.0);
+        }
+        "--no-point-lights" => render.no_point_lights = true,
+        "--no-gtao" => render.no_gtao = true,
+        "--gtao-quality" => {
+            let quality = parse_gtao_quality(&next_arg("--gtao-quality", it)?)?;
+            render.gtao_quality = quality;
+            render.no_gtao |= quality == GtaoQuality::Off;
+            render.gtao_quality_explicit = true;
+        }
+        "--ssr-quality" => {
+            render.ssr_quality = parse_ssr_quality(&next_arg("--ssr-quality", it)?)?;
+            render.ssr_quality_explicit = true;
+        }
+        "--no-shadows" => render.no_shadows = true,
+        "--no-omni-shadows" => render.no_omni_shadows = true,
+        "--no-housing-ssao" => render.no_housing_ssao = true,
+        "--no-vfx" => render.no_vfx = true,
+        "--legacy-vfx-hlsl" => render.legacy_vfx_hlsl = true,
+        "--no-lightshafts" => render.no_lightshafts = true,
+        "--enable-flicker" => render.enable_flicker = true,
+        "--no-flicker" => render.no_flicker = true,
+        "--no-bloom" => render.no_bloom = true,
+        "--no-taa" => render.no_taa = true,
+        "--no-fxaa" => render.no_fxaa = true,
+        "--vignette" => render.vignette = true,
+        "--auto-exposure" => render.auto_exposure = true,
+        "--no-auto-exposure" => render.auto_exposure = false,
+        "--dof" => render.dof = true,
+        "--dof-focus" => {
+            let d: f32 = next_arg("--dof-focus", it)?.parse()?;
+            render.dof_focus = d.clamp(0.2, 200.0);
+        }
+        "--dof-aperture" => {
+            let f: f32 = next_arg("--dof-aperture", it)?.parse()?;
+            render.dof_aperture = f.clamp(1.0, 16.0);
+        }
+        "--motion-blur" => render.motion_blur = true,
+        "--motion-blur-strength" => {
+            let s: f32 = next_arg("--motion-blur-strength", it)?.parse()?;
+            render.motion_blur_strength = s.clamp(0.0, 2.0);
+        }
+        "--godrays" => render.godrays = true,
+        "--output-lut" => {
+            render.output_lut = parse_output_lut(&next_arg("--output-lut", it)?)?;
+            render.output_lut_explicit = true;
+        }
+        "--output-lut-strength" => {
+            let s: f32 = next_arg("--output-lut-strength", it)?.parse()?;
+            render.output_lut_strength = s.clamp(0.0, 1.0);
+            render.output_lut_strength_explicit = true;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+fn try_parse_debug_flag(
+    flag: &str,
+    it: &mut dyn Iterator<Item = String>,
+    debug: &mut DebugCompareCliArgs,
+) -> Result<bool> {
+    match flag {
+        "--ref-image" => debug.ref_image = Some(PathBuf::from(next_arg("--ref-image", it)?)),
+        "--sync-ffxiv" => debug.sync_ffxiv = true,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
-    let mut args = CliArgs {
-        game_dir: PathBuf::from(DEFAULT_GAME_DIR),
-        game_dir_explicit: false,
-        db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
-        presets_dir: None,
-        preset: None,
-        estate_id: 34_000_003,
-        territory: None,
-        table_only: false,
-        catalog: None,
-        stain: 0,
-        window_style: None,
-        window_stain: None,
-        door_style: None,
-        door_stain: None,
-        material_key: 0,
-        aquarium_fish: Vec::new(),
-        aquarium_trim: 0,
-        aquarium_water: 0,
-        sgb_state: None,
-        no_sgb_anim: false,
-        anim_time: 0.0,
-        empty_room: false,
-        screenshot: None,
-        cam: None,
-        look: None,
-        fov_deg: None,
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        ref_image: None,
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        sync_ffxiv: false,
-        width: 1280,
-        height: 720,
-        size_explicit: false,
-        frames: 8,
-        benchmark: None,
-        profile_passes: false,
-        light_level: None,
-        debug_mode: 1,
-        exposure: 1.0,
-        gamma: 1.0,
-        gamma_explicit: false,
-        soft_focus: 0.0,
-        chromatic_aberration: 0.0,
-        no_point_lights: false,
-        no_gtao: false,
-        gtao_quality: GtaoQuality::High,
-        gtao_quality_explicit: false,
-        ssr_quality: SsrQuality::High,
-        ssr_quality_explicit: false,
-        no_shadows: false,
-        no_omni_shadows: false,
-        no_housing_ssao: false,
-        no_vfx: false,
-        legacy_vfx_hlsl: false,
-        no_lightshafts: false,
-        enable_flicker: false,
-        no_flicker: false,
-        no_bloom: false,
-        no_taa: false,
-        no_fxaa: false,
-        vignette: false,
-        auto_exposure: true,
-        dof: false,
-        dof_focus: 5.0,
-        dof_aperture: 2.8,
-        motion_blur: false,
-        motion_blur_strength: 0.5,
-        godrays: false,
-        output_lut: OutputLutMode::Off,
-        output_lut_explicit: false,
-        output_lut_strength: 1.0,
-        output_lut_strength_explicit: false,
-        max_fps: 60,
-        max_fps_explicit: false,
-        eorzea_time: None,
-        weather: None,
-    };
+    let mut args = CliArgs::default();
 
     while let Some(flag) = it.next() {
-        let next = |f: &str, it: &mut dyn Iterator<Item = String>| -> Result<String> {
-            it.next().ok_or_else(|| anyhow!("Missing value for {f}"))
-        };
-        match flag.as_str() {
-            "-h" | "--help" => {
-                print_help();
-                std::process::exit(0);
-            }
-            "--game" => {
-                args.game_dir = PathBuf::from(next("--game", &mut it)?);
-                args.game_dir_explicit = true;
-            }
-            "--db" => {
-                let val = next("--db", &mut it)?;
-                args.db_path = if val.eq_ignore_ascii_case("none") {
-                    None
-                } else {
-                    Some(PathBuf::from(val))
-                };
-            }
-            "--presets-dir" => {
-                args.presets_dir = Some(PathBuf::from(next("--presets-dir", &mut it)?));
-            }
-            "--preset" => args.preset = Some(next("--preset", &mut it)?),
-            "--estate" => args.estate_id = next("--estate", &mut it)?.parse()?,
-            "--territory" => args.territory = Some(next("--territory", &mut it)?.parse()?),
-            "--table-only" => args.table_only = true,
-            "--catalog" => args.catalog = Some(next("--catalog", &mut it)?.parse()?),
-            "--stain" => args.stain = next("--stain", &mut it)?.parse()?,
-            "--window-style" => args.window_style = Some(next("--window-style", &mut it)?.parse()?),
-            "--window-stain" => args.window_stain = Some(next("--window-stain", &mut it)?.parse()?),
-            "--door-style" => args.door_style = Some(next("--door-style", &mut it)?.parse()?),
-            "--door-stain" => args.door_stain = Some(next("--door-stain", &mut it)?.parse()?),
-            "--material-key" => args.material_key = next("--material-key", &mut it)?.parse()?,
-            "--aquarium-fish" => {
-                let raw = next("--aquarium-fish", &mut it)?;
-                let mut ids = Vec::new();
-                for part in raw.split(',') {
-                    let s = part.trim();
-                    if !s.is_empty() {
-                        ids.push(s.parse()?);
-                    }
-                }
-                args.aquarium_fish = ids;
-            }
-            "--aquarium-trim" => args.aquarium_trim = next("--aquarium-trim", &mut it)?.parse()?,
-            "--aquarium-water" => {
-                args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?
-            }
-            "--sgb-state" => args.sgb_state = Some(next("--sgb-state", &mut it)?.parse()?),
-            "--no-sgb-anim" => args.no_sgb_anim = true,
-            "--anim-time" => {
-                let t: f32 = next("--anim-time", &mut it)?.parse()?;
-                if !t.is_finite() || t < 0.0 {
-                    bail!("Invalid --anim-time value: {t} (expected finite >= 0.0)");
-                }
-                args.anim_time = t;
-            }
-            "--empty-room" => args.empty_room = true,
-            "--screenshot" => args.screenshot = Some(PathBuf::from(next("--screenshot", &mut it)?)),
-            "--cam" => args.cam = Some(parse_vec3(&next("--cam", &mut it)?)?),
-            "--look" => args.look = Some(parse_vec3(&next("--look", &mut it)?)?),
-            "--fov" => {
-                let f: f32 = next("--fov", &mut it)?.parse()?;
-                args.fov_deg = Some(f.clamp(HFOV_MIN_DEG, HFOV_MAX_DEG));
-            }
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            "--ref-image" => args.ref_image = Some(PathBuf::from(next("--ref-image", &mut it)?)),
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            "--sync-ffxiv" => args.sync_ffxiv = true,
-            "--size" => {
-                let (w, h) = parse_size(&next("--size", &mut it)?)?;
-                args.width = w;
-                args.height = h;
-                args.size_explicit = true;
-            }
-            "--frames" => args.frames = next("--frames", &mut it)?.parse()?,
-            "--benchmark" => args.benchmark = Some(next("--benchmark", &mut it)?.parse()?),
-            "--profile-passes" => args.profile_passes = true,
-            "--light-level" => {
-                let ll: u8 = next("--light-level", &mut it)?.parse()?;
-                args.light_level = Some(ll.min(5));
-            }
-            "--eorzea-time" => {
-                let et: f32 = next("--eorzea-time", &mut it)?.parse()?;
-                args.eorzea_time = Some(et.rem_euclid(24.0));
-            }
-            "--weather" => args.weather = Some(next("--weather", &mut it)?.parse()?),
-            "--debug-mode" => {
-                let m: u32 = next("--debug-mode", &mut it)?.parse()?;
-                args.debug_mode = m.clamp(1, 9);
-            }
-            "--exposure" => args.exposure = next("--exposure", &mut it)?.parse()?,
-            "--gamma" => {
-                let g: f32 = next("--gamma", &mut it)?.parse()?;
-                args.gamma = g.clamp(0.5, 2.0);
-                args.gamma_explicit = true;
-            }
-            "--soft-focus" => {
-                let sf: f32 = next("--soft-focus", &mut it)?.parse()?;
-                args.soft_focus = sf.clamp(0.0, 1.0);
-            }
-            "--chromatic-aberration" => {
-                let ca: f32 = next("--chromatic-aberration", &mut it)?.parse()?;
-                args.chromatic_aberration = ca.clamp(0.0, 1.0);
-            }
-            "--no-point-lights" => args.no_point_lights = true,
-            "--no-gtao" => args.no_gtao = true,
-            "--gtao-quality" => {
-                let q = next("--gtao-quality", &mut it)?;
-                if q.eq_ignore_ascii_case("high") {
-                    args.gtao_quality = GtaoQuality::High;
-                } else if q.eq_ignore_ascii_case("medium") {
-                    args.gtao_quality = GtaoQuality::Medium;
-                } else if q.eq_ignore_ascii_case("off") {
-                    args.gtao_quality = GtaoQuality::Off;
-                    args.no_gtao = true;
-                } else {
-                    bail!("Invalid --gtao-quality value: {q} (expected high|medium|off)");
-                }
-                args.gtao_quality_explicit = true;
-            }
-            "--ssr-quality" => {
-                let q = next("--ssr-quality", &mut it)?;
-                if q.eq_ignore_ascii_case("high") {
-                    args.ssr_quality = SsrQuality::High;
-                } else if q.eq_ignore_ascii_case("low") {
-                    args.ssr_quality = SsrQuality::Low;
-                } else if q.eq_ignore_ascii_case("off") {
-                    args.ssr_quality = SsrQuality::Off;
-                } else {
-                    bail!("Invalid --ssr-quality value: {q} (expected off|low|high)");
-                }
-                args.ssr_quality_explicit = true;
-            }
-            "--max-fps" => {
-                args.max_fps = next("--max-fps", &mut it)?.parse()?;
-                args.max_fps_explicit = true;
-            }
-            "--no-shadows" => args.no_shadows = true,
-            "--no-omni-shadows" => args.no_omni_shadows = true,
-            "--no-housing-ssao" => args.no_housing_ssao = true,
-            "--no-vfx" => args.no_vfx = true,
-            "--legacy-vfx-hlsl" => args.legacy_vfx_hlsl = true,
-            "--no-lightshafts" => args.no_lightshafts = true,
-            "--enable-flicker" => args.enable_flicker = true,
-            "--no-flicker" => args.no_flicker = true,
-            "--no-bloom" => args.no_bloom = true,
-            "--no-taa" => args.no_taa = true,
-            "--no-fxaa" => args.no_fxaa = true,
-            "--vignette" => args.vignette = true,
-            "--auto-exposure" => args.auto_exposure = true,
-            "--no-auto-exposure" => args.auto_exposure = false,
-            "--dof" => args.dof = true,
-            "--dof-focus" => {
-                let d: f32 = next("--dof-focus", &mut it)?.parse()?;
-                args.dof_focus = d.clamp(0.2, 200.0);
-            }
-            "--dof-aperture" => {
-                let f: f32 = next("--dof-aperture", &mut it)?.parse()?;
-                args.dof_aperture = f.clamp(1.0, 16.0);
-            }
-            "--motion-blur" => args.motion_blur = true,
-            "--motion-blur-strength" => {
-                let s: f32 = next("--motion-blur-strength", &mut it)?.parse()?;
-                args.motion_blur_strength = s.clamp(0.0, 2.0);
-            }
-            "--godrays" => args.godrays = true,
-            "--output-lut" => {
-                let m = next("--output-lut", &mut it)?;
-                args.output_lut = if m.eq_ignore_ascii_case("off") {
-                    OutputLutMode::Off
-                } else if m.eq_ignore_ascii_case("d") || m.eq_ignore_ascii_case("deuteranopia") {
-                    OutputLutMode::Deuteranopia
-                } else if m.eq_ignore_ascii_case("p") || m.eq_ignore_ascii_case("protanopia") {
-                    OutputLutMode::Protanopia
-                } else if m.eq_ignore_ascii_case("t") || m.eq_ignore_ascii_case("tritanopia") {
-                    OutputLutMode::Tritanopia
-                } else {
-                    bail!("Invalid --output-lut value: {m} (expected off|d|p|t)");
-                };
-                args.output_lut_explicit = true;
-            }
-            "--output-lut-strength" => {
-                let s: f32 = next("--output-lut-strength", &mut it)?.parse()?;
-                args.output_lut_strength = s.clamp(0.0, 1.0);
-                args.output_lut_strength_explicit = true;
-            }
-            other => bail!("Unknown CLI flag: {other}"),
+        if matches!(flag.as_str(), "-h" | "--help") {
+            print_help();
+            std::process::exit(0);
         }
+        if try_parse_scene_flag(&flag, &mut it, &mut args.scene)?
+            || try_parse_camera_or_window_flag(&flag, &mut it, &mut args.camera, &mut args.window)?
+            || try_parse_render_flag(&flag, &mut it, &mut args.render)?
+        {
+            continue;
+        }
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if try_parse_debug_flag(&flag, &mut it, &mut args.debug_compare)? {
+            continue;
+        }
+        bail!("Unknown CLI flag: {flag}");
     }
     Ok(args)
 }
 
 pub fn default_camera(args: &CliArgs) -> Camera {
-    let mut cam = if args.table_only {
-        let pos = args.cam.unwrap_or(Vec3::new(1.2, 1.1, 1.2));
-        let look = args.look.unwrap_or(Vec3::new(0.0, 0.4, 0.0));
+    let mut cam = if args.scene.table_only {
+        let pos = args.camera.cam.unwrap_or(Vec3::new(1.2, 1.1, 1.2));
+        let look = args.camera.look.unwrap_or(Vec3::new(0.0, 0.4, 0.0));
         Camera::look_at(pos, look)
     } else {
-        let pos = args.cam.unwrap_or(Vec3::new(0.0, 3.2, 10.5));
-        let look = args.look.unwrap_or(Vec3::new(0.0, 2.5, -6.0));
+        let pos = args.camera.cam.unwrap_or(Vec3::new(0.0, 3.2, 10.5));
+        let look = args.camera.look.unwrap_or(Vec3::new(0.0, 2.5, -6.0));
         Camera::look_at(pos, look)
     };
-    if let Some(hfov) = args.fov_deg {
+    if let Some(hfov) = args.camera.fov_deg {
         cam.set_hfov_deg(hfov);
     }
     cam

@@ -1,0 +1,502 @@
+use windows::Win32::Foundation::HWND;
+
+use super::{CommandDispatchEnv, EditorRuntime};
+use crate::editor::EditorSession;
+use crate::settings::{AppSettings, DisplayModeSetting};
+use crate::ui::WindowCommand;
+use crate::ui::editor::{SettingsCmd, WorkspaceCmd};
+use crate::window::arbitration::ArbitrationEvent;
+use crate::window::file_dialog::{FileFilter, open_file_dialog, pick_folder_dialog};
+
+impl EditorRuntime {
+    pub(super) fn handle_workspace_cmd(
+        &mut self,
+        cmd: WorkspaceCmd,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        match cmd {
+            WorkspaceCmd::SetWorkspaceMode(mode) => {
+                let mut vp = env.viewport_env();
+                self.set_workspace_mode(mode, &mut vp);
+            }
+            WorkspaceCmd::SetTool(tool) => {
+                let _ = self
+                    .viewport
+                    .arbitrator
+                    .handle(ArbitrationEvent::SetTool(tool));
+            }
+            WorkspaceCmd::SetCoordSpace(space) => self.view_flags.coord_space = space,
+            WorkspaceCmd::SetSnapSettings(snap) => {
+                self.view_flags.snap_memory.remember(snap);
+                self.session.snap = snap;
+                if let Some(mut g) = self.active_ghost() {
+                    g.surface_snap = !snap.free_float;
+                    let _ = self
+                        .viewport
+                        .arbitrator
+                        .handle(ArbitrationEvent::ArmGhost(g));
+                }
+            }
+            WorkspaceCmd::SetActiveScope(scope) => self.switch_active_scope(scope, env),
+            WorkspaceCmd::SetShowLightHelpers(v) => self.view_flags.show_light_helpers = v,
+            WorkspaceCmd::SetShowSnapGrid(v) => self.view_flags.show_snap_grid = v,
+            WorkspaceCmd::SetShowValidationHighlights(v) => {
+                self.view_flags.show_validation_highlights = v;
+                env.settings.interface.show_validation_highlights = v;
+                *env.settings_save_now = true;
+            }
+            WorkspaceCmd::SetAutoAttachWallMounted(v) => {
+                self.view_flags.auto_attach_wall_mounted = v;
+                env.settings.interface.auto_attach_wall_mounted = v;
+                *env.settings_save_now = true;
+            }
+            WorkspaceCmd::Undo => self.step_history(true, 1, env),
+            WorkspaceCmd::Redo => self.step_history(false, 1, env),
+            WorkspaceCmd::UndoSteps(steps) => self.step_history(true, steps, env),
+            WorkspaceCmd::RedoSteps(steps) => self.step_history(false, steps, env),
+        }
+    }
+
+    pub(super) fn handle_settings_cmd(
+        &mut self,
+        cmd: SettingsCmd,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        match cmd {
+            SettingsCmd::SetUiScale(scale) => {
+                self.ui_state.prefs.ui_scale_override = scale;
+                env.ui.set_ui_scale_override(scale);
+                env.settings.interface.ui_scale_override = scale;
+                *env.settings_save_now = true;
+            }
+            SettingsCmd::SetUiLanguage(lang) => {
+                self.ui_state.prefs.ui_lang = lang;
+                env.settings.interface.ui_language = Some(lang);
+                *env.settings_save_now = true;
+            }
+            SettingsCmd::SetWheelMode(mode) => {
+                self.viewport.arbitrator.set_wheel_mode(mode);
+                self.ui_state.prefs.wheel_mode = mode;
+                env.settings.camera.wheel_mode = mode;
+                *env.settings_save_now = true;
+            }
+            SettingsCmd::SetKeyBinding(action, combo) => {
+                self.apply_set_key_binding(action, combo, env);
+            }
+            SettingsCmd::ResetKeyBinding(action) => {
+                let restored = env.settings.keybinds.reset_action(action);
+                self.ui_state.prefs.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let lang = self.ui_state.prefs.ui_lang;
+                let name = action.label(lang);
+                let key = restored.display_label();
+                self.show_toast(lang.tf("cmd.keybind_reset", &[("name", name), ("key", &key)]));
+            }
+            SettingsCmd::ClearKeyBinding(action) => {
+                env.settings.keybinds.clear_action(action);
+                self.ui_state.prefs.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let lang = self.ui_state.prefs.ui_lang;
+                let name = action.label(lang);
+                self.show_toast(lang.tf("cmd.keybind_cleared", &[("name", name)]));
+            }
+            SettingsCmd::ResetAllKeyBindings => {
+                env.settings.keybinds.reset_all();
+                self.ui_state.prefs.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                self.show_toast(self.ui_state.prefs.ui_lang.t("cmd.keybind_reset_all"));
+            }
+            SettingsCmd::PickGameInstallDir => self.pick_game_install_dir(env),
+            SettingsCmd::PickExtraGameDir => self.pick_extra_game_dir(env),
+            SettingsCmd::RemoveExtraGameDir(path) => self.remove_extra_game_dir(&path, env),
+            SettingsCmd::PreviewFfxivCfgPath(path) => self.preview_ffxiv_cfg(&path, env),
+            SettingsCmd::PickFfxivCfgFile => self.pick_ffxiv_cfg_file(env),
+            SettingsCmd::ApplyFfxivCfgImport { include_display } => {
+                self.apply_ffxiv_cfg_import(include_display, env);
+            }
+            SettingsCmd::CancelFfxivCfgImport => self.ui_state.modals.ffxiv_cfg_import = None,
+            SettingsCmd::OpenLogsFolder => self.open_logs_folder(env.hwnd),
+            SettingsCmd::SetVerboseLogging(verbose) => {
+                self.ui_state.infra.verbose_logging = verbose;
+                env.settings.interface.verbose_logging = verbose;
+                *env.settings_save_now = true;
+            }
+            SettingsCmd::RestartApp => self.restart_app(env),
+            SettingsCmd::ResetAppSettings => self.reset_app_settings(env),
+            SettingsCmd::RequestExitApp => self.prompt_exit_app(),
+            SettingsCmd::ConfirmQuitApp => {
+                self.ui_state.modals.quit_confirm_open = false;
+                *env.quit = true;
+            }
+        }
+    }
+
+    fn step_history(&mut self, undo: bool, steps: usize, env: &mut CommandDispatchEnv<'_>) {
+        for _ in 0..steps {
+            let can_step = if undo {
+                self.session.history.can_undo()
+            } else {
+                self.session.history.can_redo()
+            };
+            if !can_step {
+                break;
+            }
+            let ok = if undo {
+                self.transition_session(env, EditorSession::undo)
+            } else {
+                self.transition_session(env, EditorSession::redo)
+            };
+            if !ok {
+                break;
+            }
+        }
+    }
+
+    fn reset_app_settings(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let fav_stains = env.settings.interface.favorite_stains.clone();
+        let fav_furniture = env.settings.interface.favorite_furniture.clone();
+        let mut defaults = AppSettings::default();
+        defaults.interface.favorite_stains = fav_stains;
+        defaults.interface.favorite_furniture = fav_furniture;
+
+        self.preview
+            .reset_graphics_housing_ssao(defaults.graphics.enable_housing_ssao);
+        defaults.graphics.apply_to_render_options(env.options);
+        env.options.scene.max_fps = defaults.display.max_fps;
+        *env.limit_inactive_fps = defaults.display.limit_inactive_fps;
+        env.cli_render.apply_to_options(env.options, true);
+        self.preview.apply_atmosphere(
+            self.session.document.atmosphere,
+            env.renderer.weather_catalog(),
+            env.renderer.default_weather_id(),
+            env.options,
+        );
+
+        env.camera.move_speed = defaults.camera.move_speed;
+        if let Some(fov) = env.cli_render.fov_deg {
+            env.camera.set_hfov_deg(fov);
+        } else {
+            env.camera.reset_retail_fov();
+        }
+        self.viewport
+            .arbitrator
+            .set_wheel_mode(defaults.camera.wheel_mode);
+
+        let resolved_lang = defaults.resolved_ui_language();
+        self.ui_state.prefs.ui_lang = resolved_lang;
+        self.ui_state.infra.verbose_logging = defaults.interface.verbose_logging;
+        self.ui_state
+            .set_font_size_px(defaults.interface.font_size_px);
+        self.ui_state.prefs.ui_scale_override = defaults.interface.ui_scale_override;
+        self.ui_state.prefs.wheel_mode = defaults.camera.wheel_mode;
+        self.ui_state.prefs.keybinds = defaults.keybinds.clone();
+        self.ui_state.prefs.capturing_keybind = None;
+        self.ui_state.modals.ffxiv_cfg_import = None;
+        self.view_flags.show_validation_highlights = defaults.interface.show_validation_highlights;
+        self.view_flags.auto_attach_wall_mounted = defaults.interface.auto_attach_wall_mounted;
+        env.ui
+            .set_ui_scale_override(defaults.interface.ui_scale_override);
+
+        self.reload_catalog(env.assets.fast_sqpack(), None);
+        *env.pending_window_cmd = Some(WindowCommand::SetBorderlessFullscreen(
+            defaults.display.mode == DisplayModeSetting::BorderlessWindowed,
+        ));
+        *env.settings = defaults;
+        *env.settings_save_now = true;
+        self.show_toast(resolved_lang.t("cmd.settings_reset"));
+    }
+
+    fn pick_game_install_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.prefs.ui_lang;
+        let initial = self
+            .ui_state
+            .infra
+            .configured_game_dir
+            .as_deref()
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                (!self.ui_state.infra.active_game_dir.as_os_str().is_empty()
+                    && self.ui_state.infra.active_game_dir.is_dir())
+                .then_some(self.ui_state.infra.active_game_dir.as_path())
+            });
+        let title = lang.t("cmd.game_dir_dialog_title");
+        let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, initial) else {
+            return;
+        };
+        match crate::game_path::inspect_game_dir(&picked) {
+            Ok(info) => {
+                env.settings.game_dir = Some(info.game_dir.clone());
+                env.settings.onboarding_completed = true;
+                self.ui_state.infra.configured_game_dir = Some(info.game_dir);
+                self.refresh_detected_ffxiv_cfgs();
+                *env.settings_save_now = true;
+                self.show_toast(lang.t("cmd.game_dir_saved"));
+            }
+            Err(crate::game_path::GameDirError::PreDawntrail { version }) => {
+                let ver = version.as_deref().unwrap_or("unknown");
+                self.show_warning_toast(lang.tf("cmd.game_dir_pre_dawntrail", &[("ver", ver)]));
+            }
+            Err(_) => {
+                self.show_warning_toast(lang.t("cmd.game_dir_sqpack_missing"));
+            }
+        }
+    }
+
+    fn preview_ffxiv_cfg(&mut self, path: &std::path::Path, env: &CommandDispatchEnv<'_>) {
+        use mirage_housing::ffxiv_cfg::{
+            FfxivCfgEdition, build_ffxiv_cfg_import_plan, load_ffxiv_cfg,
+        };
+        let lang = self.ui_state.prefs.ui_lang;
+        match load_ffxiv_cfg(path) {
+            Ok(raw) => {
+                let edition = FfxivCfgEdition::from_path(path);
+                let plan = build_ffxiv_cfg_import_plan(
+                    path,
+                    edition,
+                    &raw,
+                    env.settings.display,
+                    env.settings.graphics,
+                );
+                self.ui_state.modals.ffxiv_cfg_import =
+                    Some(crate::ui::editor::FfxivCfgImportUiState {
+                        plan,
+                        include_display: true,
+                    });
+            }
+            Err(err) => {
+                crate::logging::report_input_error("ffxiv_cfg_read", &err);
+                let err_str = err.to_string();
+                self.show_warning_toast(
+                    lang.tf("cmd.ffxiv_cfg_load_failed", &[("error", err_str.as_str())]),
+                );
+            }
+        }
+    }
+
+    fn pick_ffxiv_cfg_file(&mut self, env: &CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.prefs.ui_lang;
+        let filters = [FileFilter {
+            label: lang.t("cmd.ffxiv_cfg_filter"),
+            pattern: "*.cfg",
+        }];
+        let title = lang.t("cmd.ffxiv_cfg_dialog_title");
+        let initial_dir = self
+            .ui_state
+            .infra
+            .detected_ffxiv_cfgs
+            .first()
+            .and_then(|d| d.path.parent());
+        if let Some(picked) = open_file_dialog(Some(env.hwnd), title, &filters, initial_dir) {
+            self.preview_ffxiv_cfg(&picked, env);
+        }
+    }
+
+    fn apply_ffxiv_cfg_import(&mut self, include_display: bool, env: &mut CommandDispatchEnv<'_>) {
+        let Some(import_state) = self.ui_state.modals.ffxiv_cfg_import.take() else {
+            return;
+        };
+        let lang = self.ui_state.prefs.ui_lang;
+        let before = *env.options;
+        let target_graphics = import_state.plan.target_graphics.sanitized();
+        let prev_housing_ssao = env.settings.graphics.enable_housing_ssao;
+        env.settings.graphics = target_graphics;
+        env.settings.graphics.apply_to_render_options(env.options);
+        if env.settings.graphics.enable_housing_ssao != prev_housing_ssao {
+            self.preview
+                .set_graphics_housing_ssao(env.settings.graphics.enable_housing_ssao);
+        }
+        self.preview.apply_atmosphere(
+            self.session.document.atmosphere,
+            env.renderer.weather_catalog(),
+            env.renderer.default_weather_id(),
+            env.options,
+        );
+
+        let mut applied_count = import_state.plan.graphics_changes.len();
+        if include_display {
+            let target_display = import_state.plan.target_display.sanitized();
+            env.settings.display = target_display;
+            env.options.scene.max_fps = target_display.max_fps;
+            *env.limit_inactive_fps = target_display.limit_inactive_fps;
+            *env.pending_window_cmd = Some(match target_display.mode {
+                DisplayModeSetting::BorderlessWindowed => {
+                    WindowCommand::SetBorderlessFullscreen(true)
+                }
+                DisplayModeSetting::Windowed => WindowCommand::SetWindowedResolution(
+                    target_display.windowed_width,
+                    target_display.windowed_height,
+                ),
+            });
+            applied_count += import_state.plan.display_changes.len();
+        }
+
+        env.cli_render.release_edited_options(before, *env.options);
+        *env.settings_save_now = true;
+        let count_str = applied_count.to_string();
+        self.show_toast(lang.tf("cmd.ffxiv_cfg_applied", &[("count", count_str.as_str())]));
+    }
+
+    fn pick_extra_game_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.prefs.ui_lang;
+        let title = lang.t("cmd.extra_game_dir_dialog_title");
+        let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, None) else {
+            return;
+        };
+        let info = match crate::game_path::inspect_language_client_dir(&picked) {
+            Ok(info) => info,
+            Err(_) => {
+                self.show_warning_toast(lang.t("cmd.game_dir_sqpack_missing"));
+                return;
+            }
+        };
+        if info.languages.is_empty() {
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_no_exd"));
+            return;
+        }
+        let same_as_primary = !self.ui_state.infra.active_game_dir.as_os_str().is_empty()
+            && crate::game_path::paths_same(&self.ui_state.infra.active_game_dir, &info.game_dir);
+        if same_as_primary
+            || self
+                .assets
+                .extra_sqpacks
+                .iter()
+                .any(|(p, _)| crate::game_path::paths_same(p, &info.game_dir))
+        {
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_duplicate"));
+            return;
+        }
+        let Some(pack) = crate::game_path::open_fast_sqpack(&info.game_dir) else {
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_open_failed"));
+            return;
+        };
+        let langs_summary = crate::game_path::format_languages_summary(&info.languages);
+        self.assets
+            .extra_sqpacks
+            .push((info.game_dir.clone(), pack));
+        self.ui_state
+            .infra
+            .extra_game_dirs
+            .push((info.game_dir.clone(), info.languages));
+        env.settings.extra_game_dirs.push(info.game_dir);
+        self.refresh_detected_ffxiv_cfgs();
+        *env.settings_save_now = true;
+        self.reload_catalog(
+            env.assets.fast_sqpack(),
+            env.settings.interface.game_language,
+        );
+        self.show_toast(lang.tf("cmd.extra_game_dir_added", &[("langs", &langs_summary)]));
+    }
+
+    fn remove_extra_game_dir(&mut self, path: &std::path::Path, env: &mut CommandDispatchEnv<'_>) {
+        self.assets
+            .extra_sqpacks
+            .retain(|(p, _)| !crate::game_path::paths_same(p, path));
+        self.ui_state
+            .infra
+            .extra_game_dirs
+            .retain(|(p, _)| !crate::game_path::paths_same(p, path));
+        env.settings
+            .extra_game_dirs
+            .retain(|p| !crate::game_path::paths_same(p, path));
+        self.refresh_detected_ffxiv_cfgs();
+        *env.settings_save_now = true;
+        self.reload_catalog(
+            env.assets.fast_sqpack(),
+            env.settings.interface.game_language,
+        );
+        self.show_toast(self.ui_state.prefs.ui_lang.t("cmd.extra_game_dir_removed"));
+    }
+
+    fn open_logs_folder(&mut self, hwnd: HWND) {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+
+        let Some(directory) = crate::logging::log_dir() else {
+            return;
+        };
+        let path = HSTRING::from(directory.as_os_str());
+        let opened =
+            // SAFETY: hwnd belongs to this window; the verb and folder path live throughout the call.
+            unsafe { ShellExecuteW(Some(hwnd), w!("open"), &path, None, None, SW_SHOWNORMAL) };
+        if opened.0 as isize <= 32 {
+            tracing::warn!(target: "mirage_prism::editor::commands", operation = "open_log_folder",
+                shell_code = opened.0 as isize, "Could not open log folder");
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_logs_failed"));
+        }
+    }
+
+    fn restart_app(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.prefs.ui_lang;
+        if self.session.is_dirty() {
+            self.show_warning_toast(lang.t("cmd.restart_unsaved"));
+            return;
+        }
+        if let Err(err) = crate::settings::save_settings(self.library.repo.root(), env.settings) {
+            tracing::error!(target: "mirage_prism::editor::commands", operation = "settings_save_before_restart", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
+            self.show_warning_toast(lang.t("cmd.restart_save_settings_failed"));
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.show_warning_toast(lang.t("cmd.restart_exe_not_found"));
+            return;
+        };
+        if let Err(err) = std::process::Command::new(exe).spawn() {
+            tracing::error!(target: "mirage_prism::editor::commands", operation = "restart_spawn", os_error = err.raw_os_error(), "Editor operation failed");
+            self.show_warning_toast(lang.t("cmd.restart_spawn_failed"));
+            return;
+        }
+        tracing::info!(target: "mirage_prism::editor::commands", operation = "restart_spawn", "Application restarting");
+        *env.quit = true;
+    }
+
+    fn apply_set_key_binding(
+        &mut self,
+        action: crate::keybinds::ShortcutAction,
+        combo: crate::keybinds::KeyCombo,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let lang = self.ui_state.prefs.ui_lang;
+        match env.settings.keybinds.assign(action, combo) {
+            crate::keybinds::RebindOutcome::RejectedModifierRequired => {
+                self.show_warning_toast(lang.t("cmd.keybind_camera_single_key"));
+            }
+            crate::keybinds::RebindOutcome::RejectedReserved => {
+                self.show_warning_toast(lang.t("cmd.keybind_reserved"));
+            }
+            crate::keybinds::RebindOutcome::Bound {
+                combo: bound,
+                moved_from,
+                swapped,
+            } => {
+                self.ui_state.prefs.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let target_name = action.label(lang);
+                let key = bound.display_label();
+                let msg = match moved_from {
+                    Some(other) => {
+                        let other_name = other.label(lang);
+                        let template = if swapped {
+                            "cmd.keybind_bound_swapped"
+                        } else {
+                            "cmd.keybind_bound_unbound"
+                        };
+                        lang.tf(
+                            template,
+                            &[
+                                ("target", target_name),
+                                ("key", &key),
+                                ("other", other_name),
+                            ],
+                        )
+                    }
+                    None => lang.tf(
+                        "cmd.keybind_bound",
+                        &[("target", target_name), ("key", &key)],
+                    ),
+                };
+                self.show_toast(msg);
+            }
+        }
+    }
+}

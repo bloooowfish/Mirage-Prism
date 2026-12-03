@@ -1,8 +1,71 @@
 use bytemuck::cast_slice;
 use glam::Mat4;
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11BlendState, ID3D11Buffer, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11VertexShader,
+};
 
 use super::DOF_COC_LUT_RANGE;
+use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
+
+pub(in crate::posteffect) struct DofCocLutCall<'a> {
+    pub post_vs: &'a ID3D11VertexShader,
+    pub bs_opaque: &'a ID3D11BlendState,
+    pub cam_near: f32,
+    pub cam_far: f32,
+    pub focus_dist: f32,
+    pub aperture_fstop: f32,
+}
+
+pub(in crate::posteffect) struct DofPassFrame<'a> {
+    pub post_vs: &'a ID3D11VertexShader,
+    pub cb_common_tex: &'a ID3D11Buffer,
+    pub hdr_rtv: &'a ID3D11RenderTargetView,
+    pub hdr_srv: &'a ID3D11ShaderResourceView,
+    pub view_pos_srv: &'a ID3D11ShaderResourceView,
+    pub depth_copy_srv: &'a ID3D11ShaderResourceView,
+    pub depth_prev_srv: &'a ID3D11ShaderResourceView,
+    pub velocity_srv: &'a ID3D11ShaderResourceView,
+    pub dof_mask_srv: &'a ID3D11ShaderResourceView,
+    pub linear_clamp: &'a ID3D11SamplerState,
+    pub point_clamp: &'a ID3D11SamplerState,
+    pub bs_opaque: &'a ID3D11BlendState,
+    pub bs_rgb_only: &'a ID3D11BlendState,
+    pub prev_proj_inv: Mat4,
+    pub cam_near: f32,
+    pub cam_far: f32,
+    pub focus_dist: f32,
+    pub aperture_fstop: f32,
+    pub depth_prev_valid: bool,
+    pub enable_taa: bool,
+}
+
+pub(in crate::posteffect) struct GodraysPassFrame<'a> {
+    pub post_vs: &'a ID3D11VertexShader,
+    pub cb_common_tex: &'a ID3D11Buffer,
+    pub hdr_rtv: &'a ID3D11RenderTargetView,
+    pub bright_q_srv: &'a ID3D11ShaderResourceView,
+    pub view_depth_srv: &'a ID3D11ShaderResourceView,
+    pub linear_clamp: &'a ID3D11SamplerState,
+    pub point_clamp: &'a ID3D11SamplerState,
+    pub bs_opaque: &'a ID3D11BlendState,
+    pub env: &'a EvaluatedEnv,
+    pub view: Mat4,
+    pub proj: Mat4,
+}
+
+pub(in crate::posteffect) struct MotionBlurPassFrame<'a> {
+    pub post_vs: &'a ID3D11VertexShader,
+    pub depth_copy_srv: &'a ID3D11ShaderResourceView,
+    pub src_srv: &'a ID3D11ShaderResourceView,
+    pub dst_rtv: &'a ID3D11RenderTargetView,
+    pub linear_clamp: &'a ID3D11SamplerState,
+    pub point_clamp: &'a ID3D11SamplerState,
+    pub bs_opaque: &'a ID3D11BlendState,
+    pub cam_vel_mat: Mat4,
+    pub strength: f32,
+}
 
 /// Packs the 192-byte (`12 * float4`) retail `cWeightSamplingParam` CB for DoF shaders.
 #[expect(

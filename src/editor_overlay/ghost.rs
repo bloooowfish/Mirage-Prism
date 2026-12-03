@@ -25,7 +25,7 @@ use crate::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
 use crate::housing_assets::HousingAssetTables;
 use crate::housing_scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::d3d_helpers::{
-    create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
+    RasterizerDescSpec, create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
 };
 use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::shaders::{ShaderCache, compile_hlsl};
@@ -173,13 +173,15 @@ impl GhostPass {
         let cb_param = create_dynamic_cb(device, std::mem::size_of::<GhostCbData>() as u32)?;
         let rs_bias_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            24,
-            0.002,
-            1.0,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_NONE,
+                front_ccw: true,
+                scissor: false,
+                depth_bias: 24,
+                depth_bias_clamp: 0.002,
+                slope_bias: 1.0,
+            },
         )?;
 
         Ok(Self {

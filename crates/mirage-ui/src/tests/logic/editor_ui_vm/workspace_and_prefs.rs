@@ -1,0 +1,685 @@
+use super::*;
+
+#[test]
+fn drawer_switching_and_collapsing_invariants() {
+    let mut state = EditorUiState::new();
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(!state.dock.bottom_dock_open);
+    assert_eq!(state.dock.right_tab, RightDockTab::Scene);
+    assert!(state.dock.right_dock_open);
+    assert!(!state.dock.inspector_collapsed);
+
+    // Toggling catalog from startup default opens catalog overlay without disturbing right HUD
+    state.toggle_tab(LeftDrawerTab::Catalog);
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.dock.right_dock_open);
+
+    // Clicking active bottom tab collapses overlay
+    state.toggle_tab(LeftDrawerTab::Catalog);
+    assert!(!state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.dock.right_dock_open);
+
+    // Clicking another bottom tab re-opens overlay and switches tab
+    state.toggle_tab(LeftDrawerTab::Presets);
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Presets);
+
+    state.select_tab(LeftDrawerTab::Fixtures);
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Fixtures);
+
+    // Focus catalog search always opens Bottom Overlay on Catalog and arms focus flag
+    state.toggle_tab(LeftDrawerTab::Fixtures);
+    assert!(!state.dock.bottom_dock_open);
+    state.focus_catalog_search();
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.dock.focus_catalog_search);
+
+    // Right dock routing via Outliner / RenderCam / DebugCompare
+    state.toggle_tab(LeftDrawerTab::Outliner);
+    assert!(!state.dock.right_dock_open);
+    assert_eq!(state.dock.right_tab, RightDockTab::Scene);
+
+    state.toggle_tab(LeftDrawerTab::RenderCam);
+    assert!(state.dock.right_dock_open);
+    assert_eq!(state.dock.right_tab, RightDockTab::Atmosphere);
+
+    // DebugCompare falls back cleanly to Scene when no debug closure is provided
+    state.select_tab(LeftDrawerTab::DebugCompare);
+    assert_eq!(state.effective_right_tab(true), RightDockTab::DebugCompare);
+    assert_eq!(state.effective_right_tab(false), RightDockTab::Scene);
+}
+
+#[test]
+fn floating_rail_and_esc_overlay_dismissal_invariants() {
+    let mut state = EditorUiState::new();
+    assert!(!state.dock.bottom_dock_open);
+
+    // Category launcher role toggle: open role -> switch role -> click active role closes overlay
+    state.toggle_catalog_role(CatalogRole::Lighting);
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(!state.catalog.favorites_only);
+    assert_eq!(state.catalog.role, Some(CatalogRole::Lighting));
+
+    state.toggle_catalog_role(CatalogRole::SeatingBeds);
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.catalog.role, Some(CatalogRole::SeatingBeds));
+
+    state.toggle_catalog_role(CatalogRole::SeatingBeds);
+    assert!(!state.dock.bottom_dock_open);
+
+    // Favorites rail button toggles Catalog filtered to Favorites
+    state.toggle_catalog_favorites();
+    assert!(state.dock.bottom_dock_open);
+    assert_eq!(state.dock.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.catalog.favorites_only);
+    assert_eq!(state.catalog.role, None);
+
+    state.toggle_catalog_favorites();
+    assert!(!state.dock.bottom_dock_open);
+
+    // Esc floating overlay dismissal priority: bottom overlay first, then non-Scene right panel
+    state.select_right_tab(RightDockTab::Atmosphere);
+    state.select_bottom_tab(BottomDockTab::Catalog);
+    assert!(state.dismiss_floating_overlay());
+    assert!(!state.dock.bottom_dock_open);
+    assert_eq!(state.dock.right_tab, RightDockTab::Atmosphere);
+
+    assert!(state.dismiss_floating_overlay());
+    assert_eq!(state.dock.right_tab, RightDockTab::Scene);
+    assert!(state.dock.right_dock_open);
+
+    assert!(!state.dismiss_floating_overlay());
+}
+
+#[test]
+fn modal_lifecycle_and_dismiss_cascade() {
+    let mut state = EditorUiState::new();
+    assert!(!state.has_open_modal());
+    assert!(!state.dismiss_top_modal());
+
+    state.modals.options_modal_open = true;
+    state.prefs.ui_lang = UiLanguage::Ko;
+    state.open_new_preset_modal(HouseSize::Medium, HousingDistrict::Mist);
+    state.open_save_as_modal("My House");
+    state.modals.quit_confirm_open = true;
+    state.prompt_unsaved(PendingUnsavedAction::CloseApp);
+    assert!(state.has_open_modal());
+    assert_eq!(state.modals.save_as_modal.name, "My House (사본)");
+
+    state.prefs.ui_lang = UiLanguage::En;
+    state.open_save_as_modal("My House");
+    assert_eq!(state.modals.save_as_modal.name, "My House (Copy)");
+    state.prefs.ui_lang = UiLanguage::Ja;
+    state.open_save_as_modal("My House");
+    assert_eq!(state.modals.save_as_modal.name, "My House (コピー)");
+
+    // Cascade order: unsaved -> quit_confirm -> save_as -> new_preset -> options
+    assert!(state.dismiss_top_modal());
+    assert!(state.modals.unsaved_prompt.is_none());
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.modals.quit_confirm_open);
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.modals.save_as_modal.open);
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.modals.new_preset_modal.open);
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.modals.options_modal_open);
+    assert!(!state.has_open_modal());
+    assert!(!state.dismiss_top_modal());
+
+    // Context menu dismissal clears both dye and catalog favorite menus
+    state.modals.dye_fav_menu = Some(DyeFavMenuState {
+        popup_salt: "s".to_owned(),
+        stain_id: 5,
+        pos: Pos2::ZERO,
+    });
+    state.modals.catalog_fav_menu = Some(CatalogFavMenuState {
+        scope: ZoneScope::Interior,
+        catalog_id: 10,
+        pos: Pos2::ZERO,
+    });
+    assert!(state.dismiss_context_menus());
+    assert!(state.modals.dye_fav_menu.is_none());
+    assert!(state.modals.catalog_fav_menu.is_none());
+    assert!(!state.dismiss_context_menus());
+}
+
+#[test]
+fn floors_gating_and_dye_metadata_helpers() {
+    assert_eq!(
+        floors_for_size(HouseSize::Apartment),
+        &[FixtureFloorTab::Ground]
+    );
+    assert_eq!(
+        floors_for_size(HouseSize::FcRoom),
+        &[FixtureFloorTab::Ground]
+    );
+    assert_eq!(
+        floors_for_size(HouseSize::Small),
+        &[FixtureFloorTab::Ground, FixtureFloorTab::Cellar]
+    );
+    assert_eq!(
+        floors_for_size(HouseSize::Medium),
+        &[
+            FixtureFloorTab::Ground,
+            FixtureFloorTab::Top,
+            FixtureFloorTab::Cellar
+        ]
+    );
+    assert_eq!(
+        floors_for_size(HouseSize::Large),
+        &[
+            FixtureFloorTab::Ground,
+            FixtureFloorTab::Top,
+            FixtureFloorTab::Cellar
+        ]
+    );
+
+    assert_eq!(shade_group_label(2), "백 · 회 · 흑");
+    assert_eq!(shade_group_label(10), "특수 · 메탈릭");
+    assert_eq!(stain_display_name(0, None), "염색 없음");
+    assert_eq!(stain_display_name(42, None), "염료 #42");
+    assert_ne!(stain_color32(0, None), stain_color32(1, None));
+}
+
+#[test]
+fn filter_state_and_command_invariants() {
+    let mut state = EditorUiState::new();
+    state.outliner.filter = OutlinerFilter::Locked;
+    state.set_recovery_prompt(Some(RecoveryPromptState {
+        preset_id: PresetId::new("test-house").expect("valid"),
+        preset_name: "Test House".to_owned(),
+        autosaved_at_unix: 1_700_000_000,
+        object_count: 12,
+    }));
+    assert!(state.modals.recovery_prompt.is_some());
+
+    state.presets.trash_needs_refresh = false;
+    state.invalidate_trash_cache();
+    assert!(state.presets.trash_needs_refresh);
+
+    let cmd_a: EditorUiCommand = CatalogCmd::ArmPlacementGhost {
+        scope: ZoneScope::Interior,
+        catalog_id: 101,
+        item_id: 5001,
+    }
+    .into();
+    let cmd_b = cmd_a.clone();
+    assert_eq!(cmd_a, cmd_b);
+}
+
+#[test]
+fn headless_view_mode_is_zero_hud() {
+    let (_tmp, repo, session) = setup_test_session("view");
+    let egui_ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+
+    let mut view_rect = Rect::NOTHING;
+    let mut view_cmds = Vec::new();
+    let _ = egui_ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            let mut data = EditorUiContext {
+                session: &session,
+                repo: &repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: None,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 1,
+                mode: WorkspaceMode::View,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: true,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            let out = draw_editor_workspace(ctx, &mut ui_state, &mut data, |_| {}, None);
+            view_rect = out.viewport_rect;
+            view_cmds = out.commands;
+        },
+    );
+    assert_eq!(view_rect, screen);
+    assert!(view_cmds.is_empty());
+}
+
+#[test]
+fn headless_edit_mode_renders_all_tabs_and_inspector() {
+    let (_tmp, repo, mut session) = setup_test_session("edit");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 100)
+        .expect("spawn 1");
+    let (id2, _) = session
+        .spawn_object(
+            2,
+            1002,
+            Transform3D {
+                pos: [1.5, 0.0, -2.0],
+                rotation_rad: 0.5,
+            },
+            200,
+        )
+        .expect("spawn 2");
+
+    let egui_ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.set_recovery_prompt(Some(RecoveryPromptState {
+        preset_id: PresetDocument::default().meta.id,
+        preset_name: "Recovered".to_owned(),
+        autosaved_at_unix: 1_700_000_123,
+        object_count: 2,
+    }));
+
+    let tabs = [
+        LeftDrawerTab::Presets,
+        LeftDrawerTab::Catalog,
+        LeftDrawerTab::Outliner,
+        LeftDrawerTab::Fixtures,
+        LeftDrawerTab::RenderCam,
+        LeftDrawerTab::DebugCompare,
+    ];
+    for (frame_idx, tab) in tabs.into_iter().enumerate() {
+        ui_state.select_tab(tab);
+        if frame_idx % 2 == 0 {
+            session.select(&[id1], SelectionMode::Replace, true);
+        } else {
+            session.select(&[id1, id2], SelectionMode::Replace, true);
+        }
+
+        let mut edit_rect = Rect::NOTHING;
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: frame_idx as u64 + 2,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings {
+                        grid_step: Some(0.25),
+                        angle_step_deg: Some(15.0),
+                        free_float: false,
+                    },
+                    active_ghost: Some(GhostState {
+                        yaw_rad: 0.0,
+                        elev_y: 0.0,
+                        surface_snap: true,
+                    }),
+                    show_light_helpers: true,
+                    show_snap_grid: true,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.25,
+                    status_toast: Some(crate::ui::editor::StatusToast {
+                        message: "Saved · Warning",
+                        is_warning: true,
+                    }),
+                    gizmo_overlay: None,
+                };
+                let dbg: Option<DebugTabDrawer<'_>> = if tab == LeftDrawerTab::DebugCompare {
+                    Some(Box::new(|ui: &mut egui::Ui| {
+                        ui.label("AB Panel");
+                    }))
+                } else {
+                    None
+                };
+                let out = draw_editor_workspace(
+                    ctx,
+                    &mut ui_state,
+                    &mut data,
+                    |ui| {
+                        ui.label("Render Tab");
+                    },
+                    dbg,
+                );
+                edit_rect = out.viewport_rect;
+            },
+        );
+
+        assert_eq!(edit_rect, screen);
+    }
+    // Headless render without user click must NOT persist ui_settings.json
+    assert!(!prefs_path(repo.root()).exists());
+}
+
+#[test]
+fn font_size_clamping_and_dynamic_text_styles() {
+    assert_eq!(clamp_font_size(5.0), MIN_FONT_SIZE_PX);
+    assert_eq!(clamp_font_size(14.0), 14.0);
+    assert_eq!(clamp_font_size(42.0), MAX_FONT_SIZE_PX);
+    assert_eq!(clamp_font_size(f32::NAN), DEFAULT_FONT_SIZE_PX);
+    assert_eq!(clamp_font_size(f32::INFINITY), DEFAULT_FONT_SIZE_PX);
+
+    let mut state = EditorUiState::new();
+    assert_eq!(state.prefs.font_size_px, DEFAULT_FONT_SIZE_PX);
+    state.set_font_size_px(2.0);
+    assert_eq!(state.prefs.font_size_px, MIN_FONT_SIZE_PX);
+    state.set_font_size_px(99.0);
+    assert_eq!(state.prefs.font_size_px, MAX_FONT_SIZE_PX);
+
+    let ctx = egui::Context::default();
+    let mut prev_bar_h = 0.0f32;
+    for px in [11.0f32, 14.0, 16.0, 18.0, 20.0] {
+        let mut style = egui::Style::default();
+        apply_font_size_to_style(&mut style, px);
+        assert_eq!(style.text_styles[&TextStyle::Body].size, px);
+        assert_eq!(
+            style.text_styles[&TextStyle::Body].family,
+            FontFamily::Proportional
+        );
+        assert_eq!(style.text_styles[&TextStyle::Button].size, px);
+        assert_eq!(
+            style.text_styles[&TextStyle::Monospace].size,
+            (px - 1.0).max(10.0)
+        );
+        assert_eq!(
+            style.text_styles[&TextStyle::Monospace].family,
+            FontFamily::Monospace
+        );
+        assert_eq!(
+            style.text_styles[&TextStyle::Small].size,
+            small_font_size(px)
+        );
+        assert_eq!(
+            style.text_styles[&TextStyle::Heading].size,
+            (px * 1.25).round()
+        );
+
+        apply_font_size_to_context(&ctx, px);
+        assert_eq!(ctx.style().text_styles[&TextStyle::Body].size, px);
+
+        let bar_h = top_bar_height(px);
+        assert!(bar_h >= 36.0);
+        assert!(bar_h >= prev_bar_h);
+        prev_bar_h = bar_h;
+    }
+
+    let mut compact_style = egui::Style::default();
+    apply_panel_compact_style(&mut compact_style, DEFAULT_FONT_SIZE_PX);
+    assert!(compact_style.text_styles[&TextStyle::Small].size >= 11.0);
+}
+
+#[test]
+fn ui_prefs_round_trip_and_corrupt_handling() {
+    let tmp = TempRepoDir::new("ui_prefs");
+    assert!(load_ui_prefs(&tmp.0).is_none());
+
+    let prefs = UiPreferences {
+        font_size_px: 17.0,
+        ui_scale_override: Some(1.25),
+        favorite_stains: vec![42, 7, 101],
+        favorite_furniture: vec![1200, 42, 888],
+    };
+    save_ui_prefs(&tmp.0, &prefs);
+    assert!(prefs_path(&tmp.0).exists());
+    assert_eq!(load_ui_prefs(&tmp.0), Some(prefs));
+
+    // Out-of-bounds values, zeros, duplicates, and >limit favorites are sanitized cleanly
+    let mut noisy_favs = vec![0, 15, 3, 15, 0, 9];
+    for id in 10..=100u8 {
+        noisy_favs.push(id);
+    }
+    let mut noisy_furn = vec![0, 500, 12, 500, 0, 77];
+    for id in 100..=500u16 {
+        noisy_furn.push(id);
+    }
+    let extreme = UiPreferences {
+        font_size_px: 99.0,
+        ui_scale_override: Some(8.0),
+        favorite_stains: noisy_favs,
+        favorite_furniture: noisy_furn,
+    };
+    save_ui_prefs(&tmp.0, &extreme);
+    let loaded = load_ui_prefs(&tmp.0).expect("load sanitized");
+    assert_eq!(loaded.font_size_px, MAX_FONT_SIZE_PX);
+    assert_eq!(loaded.ui_scale_override, Some(2.5));
+    assert_eq!(loaded.favorite_stains.len(), MAX_FAVORITE_STAINS);
+    assert_eq!(&loaded.favorite_stains[..4], &[15, 3, 9, 10]);
+    assert!(!loaded.favorite_stains.contains(&0));
+    assert_eq!(loaded.favorite_furniture.len(), MAX_FAVORITE_FURNITURE);
+    assert_eq!(&loaded.favorite_furniture[..4], &[500, 12, 77, 100]);
+    assert!(!loaded.favorite_furniture.contains(&0));
+
+    // Legacy JSON without `favorite_stains` / `favorite_furniture` deserializes backwards-compatibly
+    fs::write(
+        prefs_path(&tmp.0),
+        r#"{"font_size_px": 15.0, "ui_scale_override": 1.15}"#,
+    )
+    .expect("write legacy");
+    assert_eq!(
+        load_ui_prefs(&tmp.0),
+        Some(UiPreferences {
+            font_size_px: 15.0,
+            ui_scale_override: Some(1.15),
+            favorite_stains: Vec::new(),
+            favorite_furniture: Vec::new(),
+        })
+    );
+
+    // Toggling favorites updates in-memory state cleanly (deduped, zero ignored)
+    let mut state = EditorUiState::new();
+    state.set_font_size_px(16.0);
+    state.prefs.ui_scale_override = Some(1.25);
+    state.toggle_favorite_stain(0);
+    assert!(state.prefs.favorite_stains.is_empty());
+    state.toggle_favorite_stain(12);
+    state.toggle_favorite_stain(5);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 0);
+    assert!(state.prefs.favorite_furniture.entries.is_empty());
+    state.toggle_favorite_furniture(ZoneScope::Interior, 420);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 88);
+    assert_eq!(state.prefs.favorite_stains, vec![12, 5]);
+    assert_eq!(
+        state
+            .prefs
+            .favorite_furniture
+            .entries
+            .iter()
+            .map(|k| k.catalog_id)
+            .collect::<Vec<_>>(),
+        vec![420, 88]
+    );
+    state.toggle_favorite_stain(12);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 420);
+    assert_eq!(state.prefs.favorite_stains, vec![5]);
+    assert_eq!(state.prefs.favorite_furniture.entries.len(), 1);
+    assert_eq!(state.prefs.favorite_furniture.entries[0].catalog_id, 88);
+
+    // Corrupt JSON is ignored silently
+    fs::write(prefs_path(&tmp.0), "{not valid json").expect("write corrupt");
+    assert!(load_ui_prefs(&tmp.0).is_none());
+}
+
+#[test]
+fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
+    let defs = build_ui_font_definitions();
+    let has_malgun = std::path::Path::new(r"C:\Windows\Fonts\malgun.ttf").exists();
+    let has_yugothm = std::path::Path::new(r"C:\Windows\Fonts\YuGothM.ttc").exists();
+    let has_jp_font = [
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists());
+    let has_seguisym = std::path::Path::new(r"C:\Windows\Fonts\seguisym.ttf").exists();
+
+    let mut expected_prefix: Vec<&str> = Vec::new();
+    if has_malgun {
+        expected_prefix.push("malgun");
+    }
+    if has_jp_font {
+        expected_prefix.push("jp_ui");
+        let idx = defs.font_data.get("jp_ui").expect("jp_ui font data").index;
+        if has_yugothm {
+            assert_eq!(idx, 1, "YuGothM should select Yu Gothic UI Regular face");
+        }
+    }
+    if has_seguisym {
+        expected_prefix.push("seguisym");
+    }
+
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let list = defs
+            .families
+            .get(&family)
+            .unwrap_or_else(|| panic!("missing font family {family:?}"));
+        let actual_prefix: Vec<&str> = list
+            .iter()
+            .take(expected_prefix.len())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            actual_prefix, expected_prefix,
+            "unexpected priority order in {family:?}"
+        );
+    }
+
+    if has_jp_font {
+        let ja_defs = crate::ui::build_ui_font_definitions_for_lang(UiLanguage::Ja);
+        let prop = ja_defs
+            .families
+            .get(&FontFamily::Proportional)
+            .expect("proportional family for Ja");
+        assert_eq!(prop.first().map(String::as_str), Some("jp_ui"));
+    }
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(defs);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+    let samples = [
+        "金屏風EX",
+        "星芒祭のポスター2022",
+        "星芒祭の卓上絵画2025",
+        "守護天節のポスター2016",
+        "インターフェース・独立検当強択戻",
+        "한국어 맑은고딕",
+        "äöüßÄÖÜ",
+        "éèêàçœÉÀ",
+    ];
+
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui_ctx.fonts(|fonts| {
+                for font_id in [FontId::proportional(14.0), FontId::monospace(13.0)] {
+                    // Noncharacter U+FFFF always maps to epaint's replacement glyph ('◻').
+                    let _ = fonts.glyph_width(&font_id, '\u{FFFF}');
+                    let repl_uv = fonts.lock().fonts.font(&font_id).uv_rect('\u{FFFF}');
+                    for sample in samples {
+                        assert!(
+                            fonts.has_glyphs(&font_id, sample),
+                            "missing glyph in {sample:?} for {font_id:?}"
+                        );
+                        for ch in sample.chars().filter(|c| !c.is_whitespace()) {
+                            assert!(
+                                fonts.has_glyph(&font_id, ch),
+                                "missing glyph {ch:?} (U+{:04X}) in {sample:?} for {font_id:?}",
+                                u32::from(ch)
+                            );
+                            let width = fonts.glyph_width(&font_id, ch);
+                            assert!(
+                                width > 0.0,
+                                "zero glyph width for {ch:?} (U+{:04X}) in {font_id:?}",
+                                u32::from(ch)
+                            );
+                            let uv = fonts.lock().fonts.font(&font_id).uv_rect(ch);
+                            assert!(
+                                !uv.is_nothing() && uv != repl_uv,
+                                "replacement/empty UV rect for {ch:?} (U+{:04X}) in {font_id:?}",
+                                u32::from(ch)
+                            );
+                        }
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[test]
+fn default_ui_scale_is_auto_and_presets_updated() {
+    assert_eq!(DEFAULT_UI_SCALE_OVERRIDE, None);
+    assert_eq!(EditorUiState::new().prefs.ui_scale_override, None);
+    assert_eq!(UiPreferences::default().ui_scale_override, None);
+    assert_eq!(
+        UI_SCALE_PRESETS,
+        [
+            (None, "자동"),
+            (Some(1.0), "100%"),
+            (Some(1.25), "125%"),
+            (Some(1.5), "150%"),
+            (Some(1.75), "175%"),
+            (Some(2.0), "200%"),
+        ]
+    );
+
+    let tmp = TempRepoDir::new("ui_scale_default");
+    // Missing ui_scale_override field falls back to default None (Auto).
+    fs::write(prefs_path(&tmp.0), r#"{"font_size_px": 14.0}"#).expect("write omitted scale");
+    assert_eq!(
+        load_ui_prefs(&tmp.0)
+            .expect("load omitted")
+            .ui_scale_override,
+        None
+    );
+    // Explicit scale override is preserved.
+    fs::write(
+        prefs_path(&tmp.0),
+        r#"{"font_size_px": 14.0, "ui_scale_override": 1.5}"#,
+    )
+    .expect("write explicit scale");
+    assert_eq!(
+        load_ui_prefs(&tmp.0)
+            .expect("load explicit")
+            .ui_scale_override,
+        Some(1.5)
+    );
+}

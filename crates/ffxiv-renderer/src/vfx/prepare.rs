@@ -4,7 +4,9 @@ use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable
 use crate::renderer::vfx::native_apricot::NativeApricotShaders;
 use crate::renderer::vfx::shader::VfxVertex;
 use crate::renderer::vfx::sim::VfxClock;
-use crate::renderer::vfx::{VfxGpuMesh, VfxRenderer, bucket_bit};
+use crate::renderer::vfx::{
+    VfxGpuMesh, VfxGpuResources, VfxRenderer, VfxSceneState, VfxScratchBuffers, bucket_bit,
+};
 use crate::scene::VfxInstance;
 use anyhow::{Result, anyhow};
 use bytemuck::cast_slice;
@@ -18,6 +20,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 mod apricot;
 mod emitters;
+mod prefetch;
 mod resources;
 use super::blend::BlendStates;
 use super::{VfxDecalDraw, VfxModelDraw, VfxQuadEmitter};
@@ -34,14 +37,14 @@ pub(super) fn compute_vfx_masks(
     for md in model_draws {
         let bit = bucket_bit(md.render_bucket);
         bucket_mask |= bit;
-        if md.desc.tc1.use_screen_copy {
+        if md.desc.textures.tc[0].binding.use_screen_copy {
             bucket_hdr_copy_mask |= bit;
         }
     }
     for em in quad_emitters {
         let bit = bucket_bit(em.render_bucket);
         bucket_mask |= bit;
-        if em.desc.tc1.use_screen_copy {
+        if em.desc.textures.tc[0].binding.use_screen_copy {
             bucket_hdr_copy_mask |= bit;
         }
     }
@@ -52,7 +55,7 @@ pub(super) fn compute_vfx_masks(
         } else {
             let bit = bucket_bit(dd.render_bucket);
             bucket_mask |= bit;
-            if dd.desc.tc1.use_screen_copy {
+            if dd.desc.textures.tc[0].binding.use_screen_copy {
                 bucket_hdr_copy_mask |= bit;
             }
         }
@@ -130,47 +133,41 @@ impl VfxRenderer {
             compute_vfx_masks(&model_draws, &quad_emitters, &decal_draws);
         let emitter_count = model_draws.len() + quad_emitters.len() + decal_draws.len();
         Ok(Self {
-            vs,
-            ps,
-            layout,
-            dynamic_vb,
-            draw_id_vb,
-            cb_frame,
-            draw_buf,
-            draw_srv,
+            gpu_res: VfxGpuResources {
+                vs,
+                ps,
+                layout,
+                dynamic_vb,
+                draw_id_vb,
+                cb_frame,
+                draw_buf,
+                draw_srv,
+                flat_dist_srv,
+                flat_normal_srv,
+                samplers,
+                depth_write_state: crate::renderer::d3d_helpers::create_reverse_depth_ds(
+                    device,
+                    windows::Win32::Graphics::Direct3D11::D3D11_DEPTH_WRITE_MASK_ALL,
+                )?,
+                blend_states,
+            },
             white_srv,
-            flat_dist_srv,
-            flat_normal_srv,
-            samplers,
-            depth_write_state: crate::renderer::d3d_helpers::create_reverse_depth_ds(
-                device,
-                windows::Win32::Graphics::Direct3D11::D3D11_DEPTH_WRITE_MASK_ALL,
-            )?,
-            blend_states,
             native_apricot,
-            sim_clock: VfxClock::default(),
+            scene_state: VfxSceneState {
+                sim_clock: VfxClock::default(),
+                free_parent_anims: Vec::new(),
+                owner_map: std::collections::HashMap::new(),
+                last_parent_anim_eval: None,
+                model_draws,
+                bucket_mask,
+                bucket_hdr_copy_mask,
+                has_gbuffer_decals_flag,
+            },
             parent_anims,
-            free_parent_anims: Vec::new(),
-            owner_map: std::collections::HashMap::new(),
             next_live_seed_idx,
-            last_parent_anim_eval: None,
-            model_draws,
             quad_emitters,
             decal_draws,
-            bucket_mask,
-            bucket_hdr_copy_mask,
-            has_gbuffer_decals_flag,
-            scratch_verts: Vec::with_capacity(512),
-            draw_data_scratch: Vec::with_capacity(512),
-            model_cmd_scratch: Vec::with_capacity(256),
-            quad_cmd_scratch: Vec::with_capacity(256),
-            model_evals_scratch: Vec::with_capacity(64),
-            powder_verts_scratch: Vec::with_capacity(512),
-            shape_verts_scratch: Vec::with_capacity(512),
-            powder_ranges_scratch: Vec::with_capacity(128),
-            shape_ranges_scratch: Vec::with_capacity(128),
-            morph_vb: None,
-            morph_scratch: Vec::new(),
+            scratch: VfxScratchBuffers::default(),
             decal_cmd_scratch: Vec::with_capacity(64),
             decal_frame: Default::default(),
             emitter_count,

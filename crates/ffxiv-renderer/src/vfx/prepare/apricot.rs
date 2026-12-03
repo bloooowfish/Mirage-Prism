@@ -51,8 +51,13 @@ impl SceneEmitters {
         for md in &self.model_draws {
             // Light selection happens at the model's animated world position on the draw frame.
             // Prepare the base selector here; a newly encountered nonzero count can fail per effect.
-            let request =
-                build_apricot_request(&md.desc, &md.extra, md.desc.dir_light_enabled, 0, false);
+            let request = build_apricot_request(
+                &md.desc,
+                &md.extra,
+                md.desc.render.dir_light_enabled,
+                0,
+                false,
+            );
             native.prepare_variant(
                 device,
                 if md.is_light_model { LightModel } else { Model },

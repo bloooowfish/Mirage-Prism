@@ -75,10 +75,7 @@ impl ErrorReport {
             code: crate::diagnostics::io_error(err)
                 .and_then(|e| e.raw_os_error())
                 .or_else(|| hresult(err).map(|code| code.0))
-                .or_else(|| match err.downcast_ref::<physis::Error>()? {
-                    physis::Error::Zlib(code) => Some(*code),
-                    _ => None,
-                })
+                .or_else(|| crate::diagnostics::physis_zlib_code(err))
                 .or_else(|| err.downcast_ref::<ClassifiedError>()?.sqlite_code()),
         }
     }

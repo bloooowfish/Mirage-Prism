@@ -1,8 +1,10 @@
-use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind, parse_avfx};
-use crate::assets::{GameAssets, SqPackLocation, normalize_path};
-use crate::renderer::gpu_cache::{GpuCache, load_cubemap_array_srv};
+use super::prefetch::{
+    AssetInputs, ReflectionCache, particle_needs_textures, prefetch_avfx_assets,
+};
+use crate::assets::GameAssets;
+use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::vfx::material::blend_sort_rank;
-use crate::renderer::vfx::prepare::upload_avfx_model;
 use crate::renderer::vfx::sim::EmitterPoolState;
 use crate::renderer::vfx::{
     CachedAvfxGpu, VfxDecalDraw, VfxExtraTexSrvs, VfxModelDraw, VfxParentAnim, VfxQuadEmitter,
@@ -10,7 +12,7 @@ use crate::renderer::vfx::{
 use crate::scene::VfxInstance;
 use anyhow::Result;
 use glam::{EulerRot, Mat4, Vec3, Vec4};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView};
 
 #[derive(Default)]
@@ -20,12 +22,6 @@ pub(in crate::vfx) struct SceneEmitters {
     pub(in crate::vfx) quad_emitters: Vec<VfxQuadEmitter>,
     pub(in crate::vfx) decal_draws: Vec<VfxDecalDraw>,
 }
-struct AssetInputs<'a> {
-    device: &'a ID3D11Device,
-    assets: &'a mut GameAssets,
-    gpu: &'a mut GpuCache,
-    white_srv: &'a ID3D11ShaderResourceView,
-}
 struct InstanceInputs<'a> {
     inst_idx: usize,
     inst: &'a VfxInstance,
@@ -33,185 +29,6 @@ struct InstanceInputs<'a> {
     eff_world: Mat4,
     parent_anim_idx: Option<usize>,
     cached: &'a CachedAvfxGpu,
-}
-type ReflectionCache = HashMap<String, Option<ID3D11ShaderResourceView>>;
-impl AssetInputs<'_> {
-    fn textures(
-        &mut self,
-        desc: &AvfxParticleDesc,
-        tr_cube_cache: &mut ReflectionCache,
-    ) -> Result<Option<(ID3D11ShaderResourceView, VfxExtraTexSrvs)>> {
-        let device = self.device;
-        let gpu = &mut *self.gpu;
-        let assets = &mut *self.assets;
-        let white_srv = self.white_srv;
-        fn load_opt_2d(
-            device: &ID3D11Device,
-            gpu: &mut GpuCache,
-            assets: &mut GameAssets,
-            path: Option<&str>,
-        ) -> Result<Option<ID3D11ShaderResourceView>> {
-            match path {
-                Some(p) if !p.is_empty() => Ok(Some(gpu.get_or_load_texture(device, assets, p)?)),
-                _ => Ok(None),
-            }
-        }
-        let has_geom = matches!(
-            desc.kind,
-            AvfxParticleKind::Polyline
-                | AvfxParticleKind::Line
-                | AvfxParticleKind::Laser
-                | AvfxParticleKind::Disc
-                | AvfxParticleKind::DecalRing { .. }
-        );
-        let has_any_extra = desc.tc2.enabled
-            || desc.tc3.enabled
-            || desc.tc4.enabled
-            || desc.tn.enabled
-            || desc.tr.enabled
-            || desc.tp.enabled
-            || matches!(
-                desc.kind,
-                AvfxParticleKind::Model { is_light_model, .. }
-                    if desc.fresnel.fresnel_type != 0 || is_light_model
-            );
-        if desc.texture_path.is_empty() && !desc.tc1.use_screen_copy && !has_any_extra && !has_geom
-        {
-            return Ok(None);
-        }
-        let tc1_srv = if desc.texture_path.is_empty() {
-            white_srv.clone()
-        } else {
-            gpu.get_or_load_texture(device, assets, &desc.texture_path)?
-        };
-        let tr_srv = match desc.tr_texture_path.as_deref() {
-            Some(path) if !path.is_empty() => {
-                if let Some(cached_tr) = tr_cube_cache.get(path) {
-                    cached_tr.clone()
-                } else {
-                    let loaded = load_cubemap_array_srv(device, assets, path)
-                        .ok()
-                        .map(|(_, cube)| cube);
-                    tr_cube_cache.insert(path.to_string(), loaded.clone());
-                    loaded
-                }
-            }
-            _ => None,
-        };
-        let extra = VfxExtraTexSrvs {
-            tc2: load_opt_2d(device, gpu, assets, desc.tc2_texture_path.as_deref())?,
-            tc3: load_opt_2d(device, gpu, assets, desc.tc3_texture_path.as_deref())?,
-            tc4: load_opt_2d(device, gpu, assets, desc.tc4_texture_path.as_deref())?,
-            td: load_opt_2d(device, gpu, assets, desc.td_texture_path.as_deref())?,
-            tn: load_opt_2d(device, gpu, assets, desc.tn_texture_path.as_deref())?,
-            tr: tr_srv,
-            tp: load_opt_2d(device, gpu, assets, desc.tp_texture_path.as_deref())?,
-        };
-        Ok(Some((tc1_srv, extra)))
-    }
-}
-fn particle_needs_textures(desc: &AvfxParticleDesc) -> bool {
-    let has_geom = matches!(
-        desc.kind,
-        AvfxParticleKind::Polyline
-            | AvfxParticleKind::Line
-            | AvfxParticleKind::Laser
-            | AvfxParticleKind::Disc
-            | AvfxParticleKind::DecalRing { .. }
-    );
-    let has_any_extra = desc.tc2.enabled
-        || desc.tc3.enabled
-        || desc.tc4.enabled
-        || desc.tn.enabled
-        || desc.tr.enabled
-        || desc.tp.enabled
-        || matches!(
-            desc.kind,
-            AvfxParticleKind::Model { is_light_model, .. }
-                if desc.fresnel.fresnel_type != 0 || is_light_model
-        );
-    !desc.texture_path.is_empty() || desc.tc1.use_screen_copy || has_any_extra || has_geom
-}
-
-fn prefetch_avfx_assets(
-    device: &ID3D11Device,
-    assets: &GameAssets,
-    instances: &[VfxInstance],
-) -> Result<HashMap<String, CachedAvfxGpu>> {
-    let mut unique_paths: Vec<String> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for inst in instances {
-        if seen.insert(inst.asset_path.as_str()) {
-            unique_paths.push(inst.asset_path.clone());
-        }
-    }
-    if unique_paths.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let fast = assets.fast_sqpack();
-    let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique_paths
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let loc = fast.locate(&normalize_path(&p));
-            (i, p, loc)
-        })
-        .collect();
-    jobs.sort_by(|a, b| {
-        let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-        let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
-    });
-
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(8)
-        .min(jobs.len());
-    let chunk_size = jobs.len().div_ceil(workers);
-    let mut results: Vec<(usize, String, Result<CachedAvfxGpu>)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for chunk in jobs.chunks(chunk_size) {
-            let fast_ref = &fast;
-            handles.push(s.spawn(move || {
-                let mut pool = fast_ref.new_reader_pool();
-                let mut out = Vec::with_capacity(chunk.len());
-                for (orig_idx, path, loc) in chunk {
-                    let bytes = loc
-                        .as_ref()
-                        .and_then(|l| fast_ref.read_location(l, &mut pool).ok());
-                    let parsed = bytes.as_deref().map(parse_avfx).unwrap_or_default();
-                    let upload_res = (|| -> Result<CachedAvfxGpu> {
-                        let mut meshes = Vec::with_capacity(parsed.models.len());
-                        for mdl in &parsed.models {
-                            meshes.push(upload_avfx_model(device, mdl)?);
-                        }
-                        Ok(CachedAvfxGpu { parsed, meshes })
-                    })();
-                    out.push((*orig_idx, path.clone(), upload_res));
-                }
-                out
-            }));
-        }
-        let mut all = Vec::with_capacity(jobs.len());
-        for h in handles {
-            all.extend(h.join().expect("AVFX prefetch worker panicked"));
-        }
-        all
-    });
-    results.sort_by_key(|(idx, _, _)| *idx);
-
-    let mut avfx_cache = HashMap::with_capacity(results.len());
-    let mut link_warning_count = 0;
-    for (_, path, res) in results {
-        let cached = res?;
-        link_warning_count += cached.parsed.link_warnings.len();
-        avfx_cache.insert(path, cached);
-    }
-    if link_warning_count > 0 {
-        tracing::warn!(target: "mirage_prism::renderer::d3d11",
-            count = link_warning_count, "AVFX resources have unresolved links");
-    }
-    Ok(avfx_cache)
 }
 
 impl SceneEmitters {
@@ -242,23 +59,8 @@ impl SceneEmitters {
                 if !particle_needs_textures(desc) {
                     continue;
                 }
-                if !desc.texture_path.is_empty() {
-                    vfx_texs.insert(desc.texture_path.clone());
-                }
-                for opt in [
-                    desc.tc2_texture_path.as_deref(),
-                    desc.tc3_texture_path.as_deref(),
-                    desc.tc4_texture_path.as_deref(),
-                    desc.td_texture_path.as_deref(),
-                    desc.tn_texture_path.as_deref(),
-                    desc.tp_texture_path.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if !opt.is_empty() {
-                        vfx_texs.insert(opt.to_string());
-                    }
+                for path in desc.textures.all_2d_paths() {
+                    vfx_texs.insert(path.to_string());
                 }
             }
         }
@@ -346,19 +148,34 @@ impl SceneEmitters {
         }
         // Draw alpha/multiply VFX first (sorted by DpOf ascending), then subtract/screen/additive glow VFX on top
         scene.model_draws.sort_by(|a, b| {
-            blend_sort_rank(a.desc.blend_kind)
-                .cmp(&blend_sort_rank(b.desc.blend_kind))
-                .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+            blend_sort_rank(a.desc.render.blend_kind)
+                .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+                .then_with(|| {
+                    a.desc
+                        .render
+                        .depth_offset
+                        .total_cmp(&b.desc.render.depth_offset)
+                })
         });
         scene.quad_emitters.sort_by(|a, b| {
-            blend_sort_rank(a.desc.blend_kind)
-                .cmp(&blend_sort_rank(b.desc.blend_kind))
-                .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+            blend_sort_rank(a.desc.render.blend_kind)
+                .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+                .then_with(|| {
+                    a.desc
+                        .render
+                        .depth_offset
+                        .total_cmp(&b.desc.render.depth_offset)
+                })
         });
         scene.decal_draws.sort_by(|a, b| {
-            blend_sort_rank(a.desc.blend_kind)
-                .cmp(&blend_sort_rank(b.desc.blend_kind))
-                .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+            blend_sort_rank(a.desc.render.blend_kind)
+                .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+                .then_with(|| {
+                    a.desc
+                        .render
+                        .depth_offset
+                        .total_cmp(&b.desc.render.depth_offset)
+                })
         });
         Ok(scene)
     }
@@ -370,152 +187,210 @@ impl SceneEmitters {
         desc: &AvfxParticleDesc,
         tr_cube_cache: &mut ReflectionCache,
     ) -> Result<()> {
-        let InstanceInputs {
-            inst_idx,
-            inst,
-            eff_tint,
-            eff_world,
-            parent_anim_idx,
-            cached,
-        } = *info;
         let Some((tc1_srv, extra)) = io.textures(desc, tr_cube_cache)? else {
             return Ok(());
         };
-        let phase = (inst_idx as f32 * 0.73 + ei as f32 * 1.37) % std::f32::consts::TAU;
-        let seed = ((inst_idx as u32).wrapping_mul(0x9E37_79B9))
+        let phase = (info.inst_idx as f32 * 0.73 + ei as f32 * 1.37) % std::f32::consts::TAU;
+        let seed = ((info.inst_idx as u32).wrapping_mul(0x9E37_79B9))
             ^ ((ei as u32).wrapping_mul(0x85EB_CA6B))
             ^ 0x1B87_3593;
-        let Placement {
-            binder_vec,
-            base_world,
-            emit_mat,
-            emitter_world,
-            world_origin,
-            axis_max_scale,
-        } = Placement::new(eff_world, desc);
+        let placement = Placement::new(info.eff_world, desc);
+        let ctx = EmitterBuildCtx {
+            info,
+            desc,
+            placement: &placement,
+            tc1_srv,
+            extra,
+            phase,
+            seed,
+        };
         if let AvfxParticleKind::Model {
             model_index,
             is_light_model,
         } = desc.kind
         {
-            if let Some(Some(mesh)) = cached.meshes.get(model_index) {
-                let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
-                let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
-                let morph_targets =
-                    collect_morph_targets(cached, desc, model_index, is_light_model);
-                self.model_draws.push(VfxModelDraw {
-                    owner: inst.owner,
-                    local_in_owner: eff_world,
-                    base_world,
-                    inst_world: emitter_world,
-                    world_origin,
-                    bound_radius,
-                    is_light_model,
-                    mesh: mesh.clone(),
-                    morph_targets,
-                    tc1_srv,
-                    extra,
-                    desc: desc.clone(),
-                    render_bucket: desc.render_bucket,
-                    tint_rgba: eff_tint,
-                    from_furniture: inst.from_furniture,
-                    is_chandelier: inst.is_chandelier,
-                    parent_anim_idx,
-                    binder_vec,
-                    static_emit_mat: emit_mat,
-                    base_visible: inst.visible
-                        || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
-                    editor_hidden: inst.editor_hidden,
-                    visible: inst.visible && !inst.editor_hidden,
-                    phase,
-                    seed,
-                    pool,
-                });
-            }
+            self.push_model_emitter(ctx, model_index, is_light_model);
             return Ok(());
         }
-
         if let Some((gbuffer_decal, scale_mul)) = decal_scale(desc) {
-            let area = desc
-                .simple
-                .as_ref()
-                .map_or(Vec3::ZERO, |simple| Vec3::from(simple.area).abs());
-            let spawn_extent = emitter_world.x_axis.truncate().abs() * area.x
-                + emitter_world.y_axis.truncate().abs() * area.y
-                + emitter_world.z_axis.truncate().abs() * area.z;
-            let bound_radius =
-                (axis_max_scale * scale_mul * 2.0 + 1.5 + spawn_extent.length()).max(1.5);
-            let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
-            self.decal_draws.push(VfxDecalDraw {
-                owner: inst.owner,
-                local_in_owner: eff_world,
-                base_world,
-                inst_world: emitter_world,
-                world_origin,
-                bound_radius,
-                gbuffer_decal,
-                scaling_scale: scale_mul,
-                tc1_srv,
-                extra,
-                desc: desc.clone(),
-                render_bucket: desc.render_bucket,
-                tint_rgba: eff_tint,
-                from_furniture: inst.from_furniture,
-                is_chandelier: inst.is_chandelier,
-                parent_anim_idx,
-                binder_vec,
-                static_emit_mat: emit_mat,
-                base_visible: inst.visible
-                    || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
-                editor_hidden: inst.editor_hidden,
-                visible: inst.visible && !inst.editor_hidden,
-                phase,
-                seed,
-                pool,
-            });
-
+            self.push_decal_emitter(ctx, gbuffer_decal, scale_mul);
             return Ok(());
         }
+        self.push_quad_emitter(ctx);
+        Ok(())
+    }
 
-        let inst_scale_x = emitter_world.x_axis.truncate().length().clamp(0.05, 4.0);
-        let inst_scale_y = emitter_world.y_axis.truncate().length().clamp(0.05, 4.0);
-        let world_pos = (emitter_world
-            * Vec4::new(desc.offset[0], desc.offset[1], desc.offset[2], 1.0))
+    fn push_model_emitter(
+        &mut self,
+        ctx: EmitterBuildCtx<'_>,
+        model_index: usize,
+        is_light_model: bool,
+    ) {
+        let InstanceInputs {
+            inst,
+            eff_tint,
+            eff_world,
+            parent_anim_idx,
+            cached,
+            ..
+        } = *ctx.info;
+        let Some(Some(mesh)) = cached.meshes.get(model_index) else {
+            return;
+        };
+        let p = ctx.placement;
+        let bound_radius = (p.axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
+        let pool = EmitterPoolState::new_prewarmed(ctx.desc, 1, ctx.seed);
+        let morph_targets = collect_morph_targets(cached, ctx.desc, model_index, is_light_model);
+        self.model_draws.push(VfxModelDraw {
+            owner: inst.owner,
+            local_in_owner: eff_world,
+            base_world: p.base_world,
+            inst_world: p.emitter_world,
+            world_origin: p.world_origin,
+            bound_radius,
+            is_light_model,
+            mesh: mesh.clone(),
+            morph_targets,
+            tc1_srv: ctx.tc1_srv,
+            extra: ctx.extra,
+            desc: ctx.desc.clone(),
+            render_bucket: ctx.desc.render.render_bucket,
+            tint_rgba: eff_tint,
+            from_furniture: inst.from_furniture,
+            is_chandelier: inst.is_chandelier,
+            parent_anim_idx,
+            binder_vec: p.binder_vec,
+            static_emit_mat: p.emit_mat,
+            base_visible: inst.visible
+                || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
+            editor_hidden: inst.editor_hidden,
+            visible: inst.visible && !inst.editor_hidden,
+            phase: ctx.phase,
+            seed: ctx.seed,
+            pool,
+        });
+    }
+
+    fn push_decal_emitter(
+        &mut self,
+        ctx: EmitterBuildCtx<'_>,
+        gbuffer_decal: bool,
+        scale_mul: f32,
+    ) {
+        let InstanceInputs {
+            inst,
+            eff_tint,
+            eff_world,
+            parent_anim_idx,
+            ..
+        } = *ctx.info;
+        let p = ctx.placement;
+        let area = ctx
+            .desc
+            .simple
+            .as_ref()
+            .map_or(Vec3::ZERO, |simple| Vec3::from(simple.area).abs());
+        let spawn_extent = p.emitter_world.x_axis.truncate().abs() * area.x
+            + p.emitter_world.y_axis.truncate().abs() * area.y
+            + p.emitter_world.z_axis.truncate().abs() * area.z;
+        let bound_radius =
+            (p.axis_max_scale * scale_mul * 2.0 + 1.5 + spawn_extent.length()).max(1.5);
+        let pool = EmitterPoolState::new_prewarmed(ctx.desc, 1, ctx.seed);
+        self.decal_draws.push(VfxDecalDraw {
+            owner: inst.owner,
+            local_in_owner: eff_world,
+            base_world: p.base_world,
+            inst_world: p.emitter_world,
+            world_origin: p.world_origin,
+            bound_radius,
+            gbuffer_decal,
+            scaling_scale: scale_mul,
+            tc1_srv: ctx.tc1_srv,
+            extra: ctx.extra,
+            desc: ctx.desc.clone(),
+            render_bucket: ctx.desc.render.render_bucket,
+            tint_rgba: eff_tint,
+            from_furniture: inst.from_furniture,
+            is_chandelier: inst.is_chandelier,
+            parent_anim_idx,
+            binder_vec: p.binder_vec,
+            static_emit_mat: p.emit_mat,
+            base_visible: inst.visible
+                || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
+            editor_hidden: inst.editor_hidden,
+            visible: inst.visible && !inst.editor_hidden,
+            phase: ctx.phase,
+            seed: ctx.seed,
+            pool,
+        });
+    }
+
+    fn push_quad_emitter(&mut self, ctx: EmitterBuildCtx<'_>) {
+        let InstanceInputs {
+            inst,
+            eff_tint,
+            eff_world,
+            parent_anim_idx,
+            ..
+        } = *ctx.info;
+        let p = ctx.placement;
+        let inst_scale_x = p.emitter_world.x_axis.truncate().length().clamp(0.05, 4.0);
+        let inst_scale_y = p.emitter_world.y_axis.truncate().length().clamp(0.05, 4.0);
+        let world_pos = (p.emitter_world
+            * Vec4::new(
+                ctx.desc.render.offset[0],
+                ctx.desc.render.offset[1],
+                ctx.desc.render.offset[2],
+                1.0,
+            ))
         .truncate();
-        let spawn_count = desc.count.max(desc.emit_count).clamp(1, 8);
-        let bound_radius = quad_bound_radius(desc, inst_scale_x, inst_scale_y);
-        let pool = EmitterPoolState::new_prewarmed(desc, spawn_count, seed);
+        let spawn_count = ctx
+            .desc
+            .render
+            .count
+            .max(ctx.desc.resolved.emit_count)
+            .clamp(1, 8);
+        let bound_radius = quad_bound_radius(ctx.desc, inst_scale_x, inst_scale_y);
+        let pool = EmitterPoolState::new_prewarmed(ctx.desc, spawn_count, ctx.seed);
         self.quad_emitters.push(VfxQuadEmitter {
             owner: inst.owner,
             local_in_owner: eff_world,
-            base_world,
-            inst_world: emitter_world,
+            base_world: p.base_world,
+            inst_world: p.emitter_world,
             world_pos,
             bound_radius,
             inst_scale_x,
             inst_scale_y,
-            tc1_srv,
-            extra,
-            desc: desc.clone(),
-            render_bucket: desc.render_bucket,
+            tc1_srv: ctx.tc1_srv,
+            extra: ctx.extra,
+            desc: ctx.desc.clone(),
+            render_bucket: ctx.desc.render.render_bucket,
             tint_rgba: eff_tint,
             count: spawn_count,
             from_furniture: inst.from_furniture,
             is_chandelier: inst.is_chandelier,
             parent_anim_idx,
-            binder_vec,
-            static_emit_mat: emit_mat,
+            binder_vec: p.binder_vec,
+            static_emit_mat: p.emit_mat,
             base_visible: inst.visible
                 || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
             editor_hidden: inst.editor_hidden,
             visible: inst.visible && !inst.editor_hidden,
-            phase,
-            seed,
+            phase: ctx.phase,
+            seed: ctx.seed,
             pool,
         });
-
-        Ok(())
     }
+}
+
+struct EmitterBuildCtx<'a> {
+    info: &'a InstanceInputs<'a>,
+    desc: &'a AvfxParticleDesc,
+    placement: &'a Placement,
+    tc1_srv: ID3D11ShaderResourceView,
+    extra: VfxExtraTexSrvs,
+    phase: f32,
+    seed: u32,
 }
 
 struct Placement {
@@ -528,16 +403,12 @@ struct Placement {
 }
 impl Placement {
     fn new(eff_world: Mat4, desc: &AvfxParticleDesc) -> Self {
-        let binder_vec = Vec3::from(desc.binder_offset);
-        let base_world = eff_world * Mat4::from_translation(binder_vec) * desc.emit_parent;
-        let emit_mat = Mat4::from_translation(Vec3::from(desc.emit_offset))
-            * Mat4::from_euler(
-                EulerRot::YXZ,
-                desc.emit_rot[1],
-                desc.emit_rot[0],
-                desc.emit_rot[2],
-            )
-            * Mat4::from_scale(Vec3::from(desc.emit_scale));
+        let r = &desc.resolved;
+        let binder_vec = Vec3::from(r.binder_offset);
+        let base_world = eff_world * Mat4::from_translation(binder_vec) * r.emit_parent;
+        let emit_mat = Mat4::from_translation(Vec3::from(r.emit_offset))
+            * Mat4::from_euler(EulerRot::YXZ, r.emit_rot[1], r.emit_rot[0], r.emit_rot[2])
+            * Mat4::from_scale(Vec3::from(r.emit_scale));
         let emitter_world = base_world * emit_mat;
         let world_origin = (emitter_world * Vec4::W).truncate();
         let axis_max_scale = emitter_world
@@ -565,7 +436,10 @@ fn collect_morph_targets(
     model_index: usize,
     is_light_model: bool,
 ) -> Vec<Vec<u8>> {
-    if is_light_model || desc.morph_model_indices.len() < 2 || desc.morph_curve.keys.is_empty() {
+    if is_light_model
+        || desc.curves.morph_model_indices.len() < 2
+        || desc.curves.morph_curve.keys.is_empty()
+    {
         return Vec::new();
     }
     let expected_len = cached
@@ -577,6 +451,7 @@ fn collect_morph_targets(
         return Vec::new();
     }
     let targets: Vec<Vec<u8>> = desc
+        .curves
         .morph_model_indices
         .iter()
         .filter_map(|&mi| cached.parsed.models.get(mi))
@@ -619,12 +494,15 @@ pub(crate) fn quad_bound_radius(
         .simple
         .as_ref()
         .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
-    let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
+    let ptcl_scale = desc.render.scale[0]
+        .max(desc.render.scale[1])
+        .clamp(0.1, 8.0);
     let simple_positions = desc
         .simple
         .as_ref()
         .map_or(&[][..], |s| s.inject_positions.as_slice());
     let emit_model_extent = desc
+        .resolved
         .emit
         .model_positions
         .iter()

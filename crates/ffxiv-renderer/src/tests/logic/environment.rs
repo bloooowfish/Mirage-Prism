@@ -16,30 +16,32 @@ fn water_param_cb_size_and_layout() {
 fn r18_multi_envspace_64_obb_sort_and_pack() {
     use glam::{Mat4, Vec3};
 
-    use crate::assets::env::{GlobalLightingKey, ZoneEnvSpace, ZoneEnvironment};
+    use crate::assets::env::{GlobalLightingKey, ZoneEnvSpace, ZoneEnvironment, ZoneWeatherPreset};
     use crate::renderer::pack_ambient_param_array_multi;
 
-    let mut sub_env = ZoneEnvironment {
-        lighting_keys: vec![GlobalLightingKey {
-            time_sec: 43200.0,
-            sunlight_rgb: [0.8, 0.6, 0.4],
-            sunlight_intensity: 2.0,
-            moonlight_rgb: [0.1, 0.1, 0.2],
-            moonlight_intensity: 0.2,
-            ambient_scale: 2.4,
-            ambient_saturation: 0.8,
-            ambient_attenuation: 0.0,
-            extra_ambient_rgb: [0.0; 3],
-            extra_ambient_intensity: 0.0,
-            extra_ambient_weight: 0.5,
-            extra_param: 1.0,
-            param0: 50.0,
-            param1: 0.01,
-            hue_shift: 0.5,
-        }],
+    let sub_env = ZoneEnvironment {
+        active: ZoneWeatherPreset {
+            lighting_keys: vec![GlobalLightingKey {
+                time_sec: 43200.0,
+                sunlight_rgb: [0.8, 0.6, 0.4],
+                sunlight_intensity: 2.0,
+                moonlight_rgb: [0.1, 0.1, 0.2],
+                moonlight_intensity: 0.2,
+                ambient_scale: 2.4,
+                ambient_saturation: 0.8,
+                ambient_attenuation: 0.0,
+                extra_ambient_rgb: [0.0; 3],
+                extra_ambient_intensity: 0.0,
+                extra_ambient_weight: 0.5,
+                extra_param: 1.0,
+                param0: 50.0,
+                param1: 0.01,
+                hue_shift: 0.5,
+            }],
+            ..ZoneWeatherPreset::default()
+        },
         ..ZoneEnvironment::default()
     };
-    sub_env.ambient_scale = 2.4;
 
     let mut env_spaces = Vec::with_capacity(70);
     for i in 0..70u32 {
@@ -119,7 +121,7 @@ fn r18_multi_envspace_64_obb_sort_and_pack() {
 
 #[test]
 fn water_ambient_single_cb_160b_layout() {
-    use crate::assets::env::{GlobalLightingKey, ZoneEnvironment};
+    use crate::assets::env::{GlobalLightingKey, ZoneEnvironment, ZoneWeatherPreset};
     use crate::renderer::{pack_ambient_param_array, pack_ambient_param_single};
     use glam::Mat4;
 
@@ -142,16 +144,20 @@ fn water_ambient_single_cb_160b_layout() {
     };
     let indoor_zone = ZoneEnvironment {
         is_indoor_housing: true,
-        ambient_scale: 1.5,
-        sky_vis_sh_l0: 0.75,
-        lighting_keys: vec![key],
+        active: ZoneWeatherPreset {
+            sky_vis_sh_l0: 0.75,
+            lighting_keys: vec![key],
+            ..ZoneWeatherPreset::default()
+        },
         ..ZoneEnvironment::default()
     };
     let outdoor_zone = ZoneEnvironment {
         is_indoor_housing: false,
-        ambient_scale: 1.5,
-        sky_vis_sh_l0: 0.75,
-        lighting_keys: vec![key],
+        active: ZoneWeatherPreset {
+            sky_vis_sh_l0: 0.75,
+            lighting_keys: vec![key],
+            ..ZoneWeatherPreset::default()
+        },
         ..ZoneEnvironment::default()
     };
     let indoor_eval = indoor_zone.evaluate(12.0);
@@ -345,9 +351,12 @@ fn make_weather_test_presets() -> (
         ..ZoneWeatherPreset::default()
     };
     let sub_env = ZoneEnvironment {
-        active_weather_slot: 0,
-        active_weather_id: 1,
-        lighting_keys: vec![make_test_lighting_key(2.5, 1.6)],
+        active: ZoneWeatherPreset {
+            slot: 0,
+            weather_id: 1,
+            lighting_keys: vec![make_test_lighting_key(2.5, 1.6)],
+            ..ZoneWeatherPreset::default()
+        },
         weather_presets: vec![
             ZoneWeatherPreset {
                 slot: 0,
@@ -376,11 +385,7 @@ fn zone_environment_select_weather_switches_all_channels_and_env_spaces() {
     let (clear_preset, rain_preset, sub_env) = make_weather_test_presets();
     let mut zone = ZoneEnvironment {
         is_indoor_housing: false,
-        active_weather_slot: 0,
-        active_weather_id: 1,
-        lighting_keys: clear_preset.lighting_keys.clone(),
-        rain_keys: clear_preset.rain_keys.clone(),
-        wind_keys: clear_preset.wind_keys.clone(),
+        active: clear_preset.clone(),
         weather_presets: vec![clear_preset, rain_preset],
         env_spaces: vec![ZoneEnvSpace {
             shape: 2,
@@ -412,11 +417,11 @@ fn zone_environment_select_weather_switches_all_channels_and_env_spaces() {
         !zone.select_weather(99),
         "unsupported weather must return false without mutating"
     );
-    assert_eq!(zone.active_weather_id, 1);
+    assert_eq!(zone.active.weather_id, 1);
 
     assert!(zone.select_weather(7));
-    assert_eq!(zone.active_weather_id, 7);
-    assert_eq!(zone.active_weather_slot, 1);
+    assert_eq!(zone.active.weather_id, 7);
+    assert_eq!(zone.active.slot, 1);
     assert!(!zone.select_weather(7), "repeated switch is a no-op");
 
     let rain_eval = zone.evaluate(12.0);

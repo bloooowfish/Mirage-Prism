@@ -20,6 +20,7 @@ use crate::renderer::{RenderOptions, Renderer};
 impl EditorRuntime {
     pub(super) fn item_category(&self, scope: ZoneScope, catalog_id: u16) -> PlacementCategory {
         if let Some(entry) = self
+            .assets
             .catalog
             .as_ref()
             .and_then(|c| c.furniture_by_catalog(scope, catalog_id))
@@ -34,7 +35,6 @@ impl EditorRuntime {
 
     pub(super) fn check_object_shell_collision(
         &self,
-        renderer: &Renderer,
         scope: ZoneScope,
         catalog_id: u16,
         tf: Transform3D,
@@ -51,14 +51,14 @@ impl EditorRuntime {
             category: self.item_category(scope, catalog_id),
             radius,
         };
-        check_shell_fixture_collision(input, renderer.shell_collision())
+        check_shell_fixture_collision(input, self.live.shell_collision())
     }
 
-    pub(super) fn build_drag_collision_ghosts(&self, renderer: &Renderer) -> Vec<GhostPreviewSpec> {
-        let drag_ids: &[ObjectId] = if let Some(drag) = self.active_gizmo_drag.as_ref() {
+    pub(super) fn build_drag_collision_ghosts(&self) -> Vec<GhostPreviewSpec> {
+        let drag_ids: &[ObjectId] = if let Some(drag) = self.viewport.active_gizmo_drag.as_ref() {
             &drag.ids
-        } else if !self.active_gesture_ids.is_empty() {
-            &self.active_gesture_ids
+        } else if !self.viewport.active_gesture_ids.is_empty() {
+            &self.viewport.active_gesture_ids
         } else {
             return Vec::new();
         };
@@ -70,7 +70,7 @@ impl EditorRuntime {
                 continue;
             };
             if self
-                .check_object_shell_collision(renderer, scope, obj.catalog_id, obj.transform)
+                .check_object_shell_collision(scope, obj.catalog_id, obj.transform)
                 .is_colliding()
             {
                 ghosts.push(GhostPreviewSpec {
@@ -159,7 +159,7 @@ impl EditorRuntime {
             category: self.item_category(scope, catalog_id),
             radius,
         };
-        let shell = renderer.shell_collision();
+        let shell = self.live.shell_collision();
         if !check_shell_fixture_collision(input, shell).is_colliding() {
             return Some((tf, false));
         }
@@ -202,7 +202,7 @@ impl EditorRuntime {
                     .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id),
             });
         }
-        let snapped = plan_design_shell_snap(&inputs, renderer.shell_collision(), anchor)?;
+        let snapped = plan_design_shell_snap(&inputs, self.live.shell_collision(), anchor)?;
         Some(
             entries
                 .iter()
@@ -336,7 +336,7 @@ impl EditorRuntime {
         if commit && plan.is_none() {
             self.show_placement_failure();
         }
-        let mut pending_attach = self.moved_ids_pending_wall_attach.clone();
+        let mut pending_attach = self.viewport.moved_ids_pending_wall_attach.clone();
         let now = self.now_ms();
         let result = self
             .session
@@ -345,7 +345,7 @@ impl EditorRuntime {
         match result {
             Ok(()) => {
                 self.gesture_checkpoint = None;
-                self.moved_ids_pending_wall_attach = pending_attach;
+                self.viewport.moved_ids_pending_wall_attach = pending_attach;
             }
             Err(error) => self.abandon_transform(renderer, assets, error),
         }
@@ -354,6 +354,7 @@ impl EditorRuntime {
     pub(super) fn show_placement_failure(&mut self) {
         self.show_warning_toast(
             self.ui_state
+                .prefs
                 .ui_lang
                 .t("shell_snap.placement_out_of_bounds"),
         );
@@ -436,6 +437,6 @@ impl EditorRuntime {
                     .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id),
             })
             .collect::<Vec<_>>();
-        plan_design_shell_snap(&inputs, renderer.shell_collision(), camera_pos)
+        plan_design_shell_snap(&inputs, self.live.shell_collision(), camera_pos)
     }
 }

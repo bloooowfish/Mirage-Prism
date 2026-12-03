@@ -19,6 +19,7 @@ pub mod collision;
 pub mod lighting;
 pub mod obsb;
 pub mod owner;
+pub mod picking;
 pub mod render_types;
 pub mod sgb;
 pub use sgb as sgb_timeline;
@@ -361,6 +362,22 @@ impl SingleObjectScene {
     }
 }
 
+/// Distinguishes distinct scene-level shader/dither compilation requirements per material path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SceneMtrlManifestEntry {
+    pub path: String,
+    pub any_clip: bool,
+    pub bounded_dither: bool,
+    pub movable: bool,
+}
+
+/// Models and materials discovered during `SceneBuilder::finish` for batch GPU prefetching.
+#[derive(Debug, Clone, Default)]
+pub struct ScenePrefetchManifest {
+    pub mdls: Vec<String>,
+    pub mtrls: Vec<SceneMtrlManifestEntry>,
+}
+
 pub struct Scene {
     pub draw_items: Vec<DrawItem>,
     pub characters: Vec<character::CharacterSpawnSpec>,
@@ -385,6 +402,7 @@ pub struct Scene {
     pub summary: String,
     pub mdl_meta_cache: HashMap<String, MdlQuickMeta>,
     pub procedural_models: HashMap<String, RawMdl>,
+    pub prefetch_manifest: ScenePrefetchManifest,
 }
 
 #[derive(Clone, Debug)]
@@ -401,7 +419,6 @@ pub struct MdlQuickMeta {
 impl Scene {
     /// Builds a generic FFXIV territory scene directly from its `TerritoryType` LGB + environment.
     // Core standalone library entrypoint consumed by core tests and downstream crate users.
-    #[allow(dead_code)]
     pub fn build_territory(assets: &mut GameAssets, territory_id: u16) -> Result<Self> {
         let (bg_name, lgb_path, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, territory_id)?;
         let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
@@ -426,7 +443,6 @@ impl Scene {
 
     /// Builds a standalone scene containing a single SGB asset at the origin.
     // Core standalone library entrypoint consumed by core tests and downstream crate users.
-    #[allow(dead_code)]
     pub fn build_sgb(
         assets: &mut GameAssets,
         sgb_path: &str,

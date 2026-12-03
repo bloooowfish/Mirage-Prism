@@ -3,15 +3,14 @@ use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_BIND_VERTEX_BUFFER,
-    D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_WRITE, D3D11_DEPTH_STENCIL_DESC,
+    D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_DEPTH_STENCIL_DESC,
     D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DSV_DIMENSION_TEXTURE2D,
-    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, ID3D11Buffer,
+    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D,
+    D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE, ID3D11Buffer,
     ID3D11ComputeShader, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView, ID3D11VertexShader,
+    ID3D11InputLayout, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11UnorderedAccessView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8_UNORM,
@@ -386,41 +385,10 @@ pub(super) fn load_vs_pos4(
     ))
 }
 
-pub(super) fn load_ps(
-    device: &ID3D11Device,
-    assets: &mut GameAssets,
-    path: &str,
-) -> Result<ID3D11PixelShader> {
-    let bytes = assets
-        .read_bytes(path)
-        .with_context(|| format!("Reading pixel ShCd {path}"))?;
-    let prog = ShcdProgram::parse(path, &bytes)?;
-    let mut ps = None;
-    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
-    unsafe {
-        device
-            .CreatePixelShader(&prog.bytecode, None, Some(&mut ps))
-            .with_context(|| format!("CreatePixelShader failed for {path}"))?;
-    }
-    ps.ok_or_else(|| anyhow!("CreatePixelShader returned null for {path}"))
-}
-
-pub(super) fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: byte_width,
-        Usage: D3D11_USAGE_DYNAMIC,
-        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buf = None;
-    // SAFETY: The descriptor and output slot are valid for buffer creation; no initial CPU data is requested.
-    unsafe {
-        device.CreateBuffer(&desc, None, Some(&mut buf))?;
-    }
-    buf.ok_or_else(|| anyhow!("CreateBuffer (gtao CB) returned null"))
-}
+pub(super) use crate::renderer::d3d_helpers::{
+    create_dynamic_cb as create_dyn_cb, load_shcd_ps as load_ps,
+    update_dynamic_buffer as write_dyn_cb,
+};
 
 pub(super) fn create_immutable_cb(device: &ID3D11Device, data: &[u8]) -> Result<ID3D11Buffer> {
     create_immutable_raw(device, data, D3D11_BIND_CONSTANT_BUFFER.0 as u32)
@@ -453,19 +421,4 @@ fn create_immutable_raw(
         device.CreateBuffer(&desc, Some(&sub), Some(&mut buf))?;
     }
     buf.ok_or_else(|| anyhow!("CreateBuffer (immutable gtao buffer) returned null"))
-}
-
-pub(super) fn write_dyn_cb(
-    ctx: &ID3D11DeviceContext,
-    buf: &ID3D11Buffer,
-    data: &[u8],
-) -> Result<()> {
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
-    unsafe {
-        ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast::<u8>(), data.len());
-        ctx.Unmap(buf, 0);
-    }
-    Ok(())
 }

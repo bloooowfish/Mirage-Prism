@@ -75,7 +75,6 @@ pub(super) struct SceneGpuData {
     pub(super) reflection_mapping: gpu_cache::EnvSlicePlan,
     pub(super) bounds_min: Vec3,
     pub(super) bounds_max: Vec3,
-    pub(super) shell_collision: crate::scene::collision::ShellCollisionData,
     pub(super) territory_id: u16,
     pub(super) reflection_srv: ID3D11ShaderResourceView,
     pub(super) reflection_cube_srv: ID3D11ShaderResourceView,
@@ -90,6 +89,29 @@ pub(super) struct SceneGpuData {
     pub(super) animated_lights: Vec<usize>,
     pub(super) dynamic_scene: Option<dynamic_scene::DynamicSceneRuntime>,
     pub(super) characters: Option<character::CharacterGpuRuntime>,
+}
+
+pub(crate) fn load_scene_cubemaps(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    cube_paths: &[String],
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    gpu_cache::EnvSlicePlan,
+)> {
+    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            tracing::warn!(target: "mirage_prism::renderer::d3d11",
+                error_kind = crate::diag::classify_core_error(&err), probes = cube_paths.len(),
+                "Falling back to black scene cubemap");
+            let (arr_srv, cube_srv) = create_black_cube_array_srv(device)?;
+            Ok((arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default()))
+        }
+    }
 }
 
 pub(super) fn load_light_gobos(

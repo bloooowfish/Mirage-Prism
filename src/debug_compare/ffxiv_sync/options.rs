@@ -144,8 +144,8 @@ pub fn evaluate_option_parity(
             &mut report,
             "Housing SSAO",
             on_off(ssao).to_string(),
-            on_off(options.enable_housing_ssao).to_string(),
-            matched_or_diff(ssao == options.enable_housing_ssao),
+            on_off(options.postfx.enable_housing_ssao).to_string(),
+            matched_or_diff(ssao == options.postfx.enable_housing_ssao),
         );
     }
 
@@ -165,17 +165,17 @@ fn push_graphics_parity_rows(
         report,
         "Gamma",
         format!("{} ({client_gamma:.2})", g.gamma_raw),
-        format!("{:.2}", options.gamma),
-        matched_or_diff((client_gamma - options.gamma).abs() <= 0.025),
+        format!("{:.2}", options.postfx.gamma),
+        matched_or_diff((client_gamma - options.postfx.gamma).abs() <= 0.025),
     );
 
     let (c_gtao_on, c_gtao_q) = map_ffxiv_ssao(g.ssao);
-    let a_gtao_q = if options.enable_gtao {
-        options.gtao_quality
+    let a_gtao_q = if options.postfx.enable_gtao {
+        options.postfx.gtao_quality
     } else {
         GtaoQuality::Off
     };
-    let a_gtao_on = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
+    let a_gtao_on = options.postfx.enable_gtao && options.postfx.gtao_quality != GtaoQuality::Off;
     push_row(
         report,
         "SSAO / GTAO",
@@ -193,8 +193,8 @@ fn push_graphics_parity_rows(
         report,
         "SSR / Reflection",
         ffxiv_reflection_label(g.reflection_type).to_string(),
-        format!("{:?}", options.ssr_quality),
-        matched_or_diff(c_ssr == options.ssr_quality),
+        format!("{:?}", options.postfx.ssr_quality),
+        matched_or_diff(c_ssr == options.postfx.ssr_quality),
     );
 
     let c_bloom = g.glare > 0;
@@ -202,24 +202,24 @@ fn push_graphics_parity_rows(
         report,
         "Glare / Bloom",
         ffxiv_glare_label(g.glare, g.glare_strong).to_string(),
-        on_off(options.enable_bloom).to_string(),
-        matched_or_diff(c_bloom == options.enable_bloom),
+        on_off(options.postfx.enable_bloom).to_string(),
+        matched_or_diff(c_bloom == options.postfx.enable_bloom),
     );
 
     push_row(
         report,
         "Depth of Field",
         on_off(g.depth_of_field).to_string(),
-        on_off(options.enable_dof).to_string(),
-        matched_or_diff(g.depth_of_field == options.enable_dof),
+        on_off(options.postfx.enable_dof).to_string(),
+        matched_or_diff(g.depth_of_field == options.postfx.enable_dof),
     );
 
     push_row(
         report,
         "Vignetting",
         on_off(g.vignetting).to_string(),
-        on_off(options.enable_vignette).to_string(),
-        matched_or_diff(g.vignetting == options.enable_vignette),
+        on_off(options.postfx.enable_vignette).to_string(),
+        matched_or_diff(g.vignetting == options.postfx.enable_vignette),
     );
 
     let c_housing_ssao = sample
@@ -230,8 +230,8 @@ fn push_graphics_parity_rows(
         report,
         "Housing SSAO",
         on_off(c_housing_ssao).to_string(),
-        on_off(options.enable_housing_ssao).to_string(),
-        matched_or_diff(c_housing_ssao == options.enable_housing_ssao),
+        on_off(options.postfx.enable_housing_ssao).to_string(),
+        matched_or_diff(c_housing_ssao == options.postfx.enable_housing_ssao),
     );
 
     // Strictly neutral informational rows (NEVER Diff, NEVER in diff_count).
@@ -250,8 +250,8 @@ fn push_graphics_parity_rows(
         ffxiv_aa_label(g.anti_aliasing).to_string(),
         format!(
             "TAA {} / FXAA {}",
-            on_off(options.enable_taa),
-            on_off(options.enable_fxaa)
+            on_off(options.postfx.enable_taa),
+            on_off(options.postfx.enable_fxaa)
         ),
         OptionParityState::InfoOnly,
     );
@@ -281,7 +281,7 @@ fn push_weather_and_env_rows(
     if let Some(c_wid) = sample.weather_id {
         let supported = catalog.supports(c_wid);
         let state = if supported {
-            matched_or_diff(options.weather_id == c_wid)
+            matched_or_diff(options.atmosphere.weather_id == c_wid)
         } else {
             OptionParityState::InfoOnly
         };
@@ -294,7 +294,7 @@ fn push_weather_and_env_rows(
             report,
             "Weather",
             format!("{}{suffix}", catalog.label(c_wid)),
-            catalog.label(options.weather_id),
+            catalog.label(options.atmosphere.weather_id),
             state,
         );
     }
@@ -352,7 +352,7 @@ fn push_diagnostic_info_rows(
                 "{:.2} -> {:.2}",
                 indoor.brightness_current, indoor.brightness_target
             ),
-            format!("lv {}", options.light_level),
+            format!("lv {}", options.atmosphere.light_level),
             OptionParityState::InfoOnly,
         );
     }
@@ -370,7 +370,7 @@ fn push_diagnostic_info_rows(
             (None, Some(i)) => i.to_string(),
             (None, None) => "-".to_string(),
         };
-        let app_val = if options.is_indoor {
+        let app_val = if options.atmosphere.is_indoor {
             "Indoor"
         } else {
             "Outdoor"
@@ -395,19 +395,19 @@ pub fn apply_client_options_to_app(
     let mut report = MatchApplyReport::default();
 
     if let Some(g) = sample.graphics {
-        options.gamma = decode_ffxiv_gamma(g.gamma_raw).clamp(0.5, 2.0);
+        options.postfx.gamma = decode_ffxiv_gamma(g.gamma_raw).clamp(0.5, 2.0);
         let (enable_gtao, gtao_quality) = map_ffxiv_ssao(g.ssao);
-        options.enable_gtao = enable_gtao;
-        options.gtao_quality = gtao_quality;
-        options.ssr_quality = map_ffxiv_reflection(g.reflection_type);
-        options.enable_bloom = g.glare > 0;
-        options.glare_quality = match (g.glare, g.glare_strong) {
+        options.postfx.enable_gtao = enable_gtao;
+        options.postfx.gtao_quality = gtao_quality;
+        options.postfx.ssr_quality = map_ffxiv_reflection(g.reflection_type);
+        options.postfx.enable_bloom = g.glare > 0;
+        options.postfx.glare_quality = match (g.glare, g.glare_strong) {
             (0, _) => GlareQuality::Off,
             (1, false) => GlareQuality::Normal,
             (_, true) | (2.., _) => GlareQuality::High,
         };
-        options.enable_vignette = g.vignetting;
-        options.enable_dof = g.depth_of_field;
+        options.postfx.enable_vignette = g.vignetting;
+        options.postfx.enable_dof = g.depth_of_field;
         report.applied_count += 6;
     }
 
@@ -417,13 +417,13 @@ pub fn apply_client_options_to_app(
         .or_else(|| sample.graphics.map(|g| g.housing_ssao_enable))
         .or(sample.housing_ssao)
     {
-        options.enable_housing_ssao = ssao;
+        options.postfx.enable_housing_ssao = ssao;
         report.applied_count += 1;
     }
 
     if let Some(wid) = sample.weather_id {
         if catalog.supports(wid) {
-            options.weather_id = wid;
+            options.atmosphere.weather_id = wid;
             report.applied_count += 1;
         } else {
             report.weather_skipped_unsupported = Some(wid);
@@ -434,12 +434,12 @@ pub fn apply_client_options_to_app(
         .eorzea_hour
         .or_else(|| sample.env.and_then(|e| e.day_time_hour()))
     {
-        options.eorzea_hour = hour.rem_euclid(24.0);
+        options.atmosphere.eorzea_hour = hour.rem_euclid(24.0);
         report.applied_count += 1;
     }
 
     if let Some(ll) = sample.light_level {
-        options.light_level = ll.min(5);
+        options.atmosphere.light_level = ll.min(5);
         report.applied_count += 1;
     }
 

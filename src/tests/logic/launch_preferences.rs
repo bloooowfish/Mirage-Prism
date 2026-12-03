@@ -3,7 +3,7 @@ use crate::editor::document::AtmosphereSettings;
 use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::housing_scene::ids::{ObjectId, ZoneScope};
 use crate::launch::PreviewOverrides;
-use crate::renderer::RenderOptions;
+use crate::renderer::{AtmosphereOptions, PostFxOptions, RenderOptions, SceneFilterOptions};
 use crate::settings::AppSettings;
 
 fn args(flags: &[&str]) -> crate::cli::CliArgs {
@@ -82,7 +82,7 @@ fn preview_overrides_preserve_authored_document() {
     assert_eq!(visible.territory_id, 342);
     doc.shell.active_scope = ZoneScope::Exterior;
     let still_authored = doc.clone();
-    let empty = preview.scene_input(&doc, !args.empty_room);
+    let empty = preview.scene_input(&doc, !args.scene.empty_room);
     assert!(
         empty.objects.is_empty(),
         "external empty room skips yard object preparation"
@@ -94,10 +94,16 @@ fn preview_overrides_preserve_authored_document() {
 fn ui_edit_does_not_persist_unrelated_launch_options() {
     let mut prefs = AppSettings::default();
     let before = RenderOptions {
-        show_furniture: false,
-        enable_vfx: false,
-        enable_bloom: false,
-        max_fps: 144,
+        scene: SceneFilterOptions {
+            show_furniture: false,
+            enable_vfx: false,
+            max_fps: 144,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_bloom: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut after = before;
@@ -115,7 +121,9 @@ fn ui_edit_does_not_persist_unrelated_launch_options() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    current = ui.checkbox(&mut after.enable_taa, "Temporal AA").rect;
+                    current = ui
+                        .checkbox(&mut after.postfx.enable_taa, "Temporal AA")
+                        .rect;
                 });
             },
         );
@@ -137,7 +145,7 @@ fn ui_edit_does_not_persist_unrelated_launch_options() {
         pressed: false,
         modifiers: Default::default(),
     }]);
-    assert!(!after.enable_taa);
+    assert!(!after.postfx.enable_taa);
     crate::launch::record_graphics_edit(&mut prefs, before, after);
     assert!(!prefs.graphics.enable_taa);
     assert!(
@@ -165,11 +173,23 @@ fn authored_weather_and_time_use_the_same_rules_on_open_and_rebuild() {
     let mut options = RenderOptions::default();
     let omitted = PreviewOverrides::from_cli(&args(&[]), true);
     omitted.apply_atmosphere(base, &catalog, 2, &mut options);
-    assert_eq!((options.eorzea_hour, options.weather_id), (4.0, 7));
+    assert_eq!(
+        (
+            options.atmosphere.eorzea_hour,
+            options.atmosphere.weather_id
+        ),
+        (4.0, 7)
+    );
     let explicit =
         PreviewOverrides::from_cli(&args(&["--eorzea-time", "12", "--weather", "8"]), true);
     explicit.apply_atmosphere(base, &catalog, 2, &mut options);
-    assert_eq!((options.eorzea_hour, options.weather_id), (12.0, 2));
+    assert_eq!(
+        (
+            options.atmosphere.eorzea_hour,
+            options.atmosphere.weather_id
+        ),
+        (12.0, 2)
+    );
     omitted.apply_atmosphere(
         AtmosphereSettings {
             weather_id: None,
@@ -179,7 +199,7 @@ fn authored_weather_and_time_use_the_same_rules_on_open_and_rebuild() {
         2,
         &mut options,
     );
-    assert_eq!(options.weather_id, 2);
+    assert_eq!(options.atmosphere.weather_id, 2);
     assert_eq!(base.weather_id, Some(7));
 }
 
@@ -291,12 +311,21 @@ fn stage5_housing_ssao_edit_is_preference_only_and_preserves_undo() {
     assert!(!preview.allows_housing_ssao());
 
     let before = RenderOptions {
-        light_level: 1,
-        enable_housing_ssao: false,
+        atmosphere: AtmosphereOptions {
+            light_level: 1,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let after = RenderOptions {
-        enable_housing_ssao: true,
+        postfx: PostFxOptions {
+            enable_housing_ssao: true,
+            ..before.postfx
+        },
         ..before
     };
     assert!(
@@ -309,8 +338,14 @@ fn stage5_housing_ssao_edit_is_preference_only_and_preserves_undo() {
     assert!(preview.allows_housing_ssao());
 
     let after_light = RenderOptions {
-        light_level: 4,
-        enable_housing_ssao: true,
+        atmosphere: AtmosphereOptions {
+            light_level: 4,
+            ..before.atmosphere
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: true,
+            ..before.postfx
+        },
         ..before
     };
     let next = preview
@@ -357,16 +392,19 @@ fn stage5_launch_render_and_preview_overrides_preserve_unedited_cli_flags() {
     let mut opts = RenderOptions::default();
     render_cli.apply_to_options(&mut opts, true);
     assert!(
-        !opts.show_furniture
-            && !opts.enable_vfx
-            && !opts.enable_shadows
-            && !opts.enable_housing_ssao
-            && opts.gtao_quality == GtaoQuality::Medium
-            && opts.max_fps == 144
+        !opts.scene.show_furniture
+            && !opts.scene.enable_vfx
+            && !opts.shadow.enabled
+            && !opts.postfx.enable_housing_ssao
+            && opts.postfx.gtao_quality == GtaoQuality::Medium
+            && opts.scene.max_fps == 144
     );
 
     let edited = RenderOptions {
-        enable_vfx: true,
+        scene: SceneFilterOptions {
+            enable_vfx: true,
+            ..opts.scene
+        },
         ..opts
     };
     render_cli.release_edited_options(opts, edited);
@@ -376,11 +414,11 @@ fn stage5_launch_render_and_preview_overrides_preserve_unedited_cli_flags() {
     let mut reset_opts = RenderOptions::default();
     render_cli.apply_to_options(&mut reset_opts, true);
     assert!(
-        !reset_opts.show_furniture
-            && reset_opts.enable_vfx
-            && !reset_opts.enable_shadows
-            && !reset_opts.enable_housing_ssao
-            && reset_opts.max_fps == 144
+        !reset_opts.scene.show_furniture
+            && reset_opts.scene.enable_vfx
+            && !reset_opts.shadow.enabled
+            && !reset_opts.postfx.enable_housing_ssao
+            && reset_opts.scene.max_fps == 144
     );
     assert_eq!(render_cli.fov_deg, Some(105.0));
     render_cli.release_fov();

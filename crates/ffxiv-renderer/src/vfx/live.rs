@@ -39,45 +39,38 @@ impl PreparedVfxInstances {
 }
 
 fn update_model_from_eff_world(md: &mut VfxModelDraw, eff_world: Mat4) {
-    md.base_world = eff_world * Mat4::from_translation(md.binder_vec) * md.desc.emit_parent;
+    md.base_world =
+        eff_world * Mat4::from_translation(md.binder_vec) * md.desc.resolved.emit_parent;
     md.inst_world = md.base_world * md.static_emit_mat;
     md.world_origin = (md.inst_world * Vec4::W).truncate();
 }
 
 fn update_decal_from_eff_world(dd: &mut VfxDecalDraw, eff_world: Mat4) {
-    dd.base_world = eff_world * Mat4::from_translation(dd.binder_vec) * dd.desc.emit_parent;
+    dd.base_world =
+        eff_world * Mat4::from_translation(dd.binder_vec) * dd.desc.resolved.emit_parent;
     dd.inst_world = dd.base_world * dd.static_emit_mat;
     dd.world_origin = (dd.inst_world * Vec4::W).truncate();
 }
 
 fn update_quad_from_eff_world(em: &mut VfxQuadEmitter, eff_world: Mat4) {
-    em.base_world = eff_world * Mat4::from_translation(em.binder_vec) * em.desc.emit_parent;
+    em.base_world =
+        eff_world * Mat4::from_translation(em.binder_vec) * em.desc.resolved.emit_parent;
     em.inst_world = em.base_world * em.static_emit_mat;
     em.inst_scale_x = em.inst_world.x_axis.truncate().length().clamp(0.05, 4.0);
     em.inst_scale_y = em.inst_world.y_axis.truncate().length().clamp(0.05, 4.0);
     em.world_pos = (em.inst_world
-        * Vec4::new(em.desc.offset[0], em.desc.offset[1], em.desc.offset[2], 1.0))
+        * Vec4::new(
+            em.desc.render.offset[0],
+            em.desc.render.offset[1],
+            em.desc.render.offset[2],
+            1.0,
+        ))
     .truncate();
 }
 
 fn collect_desc_textures(desc: &AvfxParticleDesc, out: &mut HashSet<String>) {
-    if !desc.texture_path.is_empty() {
-        out.insert(desc.texture_path.clone());
-    }
-    for path in [
-        desc.tc2_texture_path.as_deref(),
-        desc.tc3_texture_path.as_deref(),
-        desc.tc4_texture_path.as_deref(),
-        desc.td_texture_path.as_deref(),
-        desc.tn_texture_path.as_deref(),
-        desc.tp_texture_path.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !path.is_empty() {
-            out.insert(path.to_string());
-        }
+    for path in desc.textures.all_2d_paths() {
+        out.insert(path.to_string());
     }
 }
 
@@ -87,19 +80,34 @@ fn sort_vfx_draws(
     decals: &mut [VfxDecalDraw],
 ) {
     models.sort_by(|a, b| {
-        blend_sort_rank(a.desc.blend_kind)
-            .cmp(&blend_sort_rank(b.desc.blend_kind))
-            .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+        blend_sort_rank(a.desc.render.blend_kind)
+            .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+            .then_with(|| {
+                a.desc
+                    .render
+                    .depth_offset
+                    .total_cmp(&b.desc.render.depth_offset)
+            })
     });
     quads.sort_by(|a, b| {
-        blend_sort_rank(a.desc.blend_kind)
-            .cmp(&blend_sort_rank(b.desc.blend_kind))
-            .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+        blend_sort_rank(a.desc.render.blend_kind)
+            .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+            .then_with(|| {
+                a.desc
+                    .render
+                    .depth_offset
+                    .total_cmp(&b.desc.render.depth_offset)
+            })
     });
     decals.sort_by(|a, b| {
-        blend_sort_rank(a.desc.blend_kind)
-            .cmp(&blend_sort_rank(b.desc.blend_kind))
-            .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+        blend_sort_rank(a.desc.render.blend_kind)
+            .cmp(&blend_sort_rank(b.desc.render.blend_kind))
+            .then_with(|| {
+                a.desc
+                    .render
+                    .depth_offset
+                    .total_cmp(&b.desc.render.depth_offset)
+            })
     });
 }
 
@@ -113,35 +121,54 @@ fn safe_inverse(m: Mat4) -> Mat4 {
 
 impl VfxRenderer {
     fn refresh_live_metadata(&mut self) {
-        let (bucket_mask, bucket_hdr_copy_mask, has_gbuffer_decals_flag) =
-            compute_vfx_masks(&self.model_draws, &self.quad_emitters, &self.decal_draws);
-        self.bucket_mask = bucket_mask;
-        self.bucket_hdr_copy_mask = bucket_hdr_copy_mask;
-        self.has_gbuffer_decals_flag = has_gbuffer_decals_flag;
+        let (bucket_mask, bucket_hdr_copy_mask, has_gbuffer_decals_flag) = compute_vfx_masks(
+            &self.scene_state.model_draws,
+            &self.quad_emitters,
+            &self.decal_draws,
+        );
+        self.scene_state.bucket_mask = bucket_mask;
+        self.scene_state.bucket_hdr_copy_mask = bucket_hdr_copy_mask;
+        self.scene_state.has_gbuffer_decals_flag = has_gbuffer_decals_flag;
         self.emitter_count =
-            self.model_draws.len() + self.quad_emitters.len() + self.decal_draws.len();
+            self.scene_state.model_draws.len() + self.quad_emitters.len() + self.decal_draws.len();
         self.rebuild_owner_map();
     }
 
     fn rebuild_owner_map(&mut self) {
-        self.owner_map.clear();
+        self.scene_state.owner_map.clear();
         for (idx, pa) in self.parent_anims.iter().enumerate() {
             if pa.alive {
-                self.owner_map
+                self.scene_state
+                    .owner_map
                     .entry(pa.owner)
                     .or_default()
                     .parent_anims
                     .push(idx);
             }
         }
-        for (idx, md) in self.model_draws.iter().enumerate() {
-            self.owner_map.entry(md.owner).or_default().models.push(idx);
+        for (idx, md) in self.scene_state.model_draws.iter().enumerate() {
+            self.scene_state
+                .owner_map
+                .entry(md.owner)
+                .or_default()
+                .models
+                .push(idx);
         }
         for (idx, em) in self.quad_emitters.iter().enumerate() {
-            self.owner_map.entry(em.owner).or_default().quads.push(idx);
+            self.scene_state
+                .owner_map
+                .entry(em.owner)
+                .or_default()
+                .quads
+                .push(idx);
         }
         for (idx, dd) in self.decal_draws.iter().enumerate() {
-            self.owner_map.entry(dd.owner).or_default().decals.push(idx);
+            self.scene_state
+                .owner_map
+                .entry(dd.owner)
+                .or_default()
+                .decals
+                .push(idx);
         }
     }
 
@@ -158,7 +185,7 @@ impl VfxRenderer {
                 pa.local_root_in_owner = inv_for(pa.owner) * pa.root_world;
             }
         }
-        for md in &mut self.model_draws {
+        for md in &mut self.scene_state.model_draws {
             md.local_in_owner = inv_for(md.owner) * md.local_in_owner;
         }
         for em in &mut self.quad_emitters {
@@ -171,11 +198,11 @@ impl VfxRenderer {
     }
 
     pub(crate) fn has_owner(&self, owner: OwnerTag) -> bool {
-        self.owner_map.contains_key(&owner)
+        self.scene_state.owner_map.contains_key(&owner)
     }
 
     pub(crate) fn set_owner_transform(&mut self, owner: OwnerTag, new_owner_world: Mat4) {
-        let Some(slots) = self.owner_map.get(&owner) else {
+        let Some(slots) = self.scene_state.owner_map.get(&owner) else {
             return;
         };
         let mut touched_anim = false;
@@ -187,7 +214,7 @@ impl VfxRenderer {
             }
         }
         for &idx in &slots.models {
-            let md = &mut self.model_draws[idx];
+            let md = &mut self.scene_state.model_draws[idx];
             if md.parent_anim_idx.is_none() {
                 let eff_world = new_owner_world * md.local_in_owner;
                 update_model_from_eff_world(md, eff_world);
@@ -208,12 +235,12 @@ impl VfxRenderer {
             }
         }
         if touched_anim {
-            self.last_parent_anim_eval = None;
+            self.scene_state.last_parent_anim_eval = None;
         }
     }
 
     pub(crate) fn set_owner_hidden(&mut self, owner: OwnerTag, hidden: bool) {
-        let Some(slots) = self.owner_map.get(&owner) else {
+        let Some(slots) = self.scene_state.owner_map.get(&owner) else {
             return;
         };
         let mut touched_anim = false;
@@ -226,7 +253,7 @@ impl VfxRenderer {
             }
         }
         for &idx in &slots.models {
-            let md = &mut self.model_draws[idx];
+            let md = &mut self.scene_state.model_draws[idx];
             md.editor_hidden = hidden;
             md.visible = md.base_visible && !hidden;
         }
@@ -241,12 +268,12 @@ impl VfxRenderer {
             dd.visible = dd.base_visible && !hidden;
         }
         if touched_anim {
-            self.last_parent_anim_eval = None;
+            self.scene_state.last_parent_anim_eval = None;
         }
     }
 
     pub(crate) fn remove_owner(&mut self, owner: OwnerTag) -> bool {
-        let Some(slots) = self.owner_map.remove(&owner) else {
+        let Some(slots) = self.scene_state.owner_map.remove(&owner) else {
             return false;
         };
         for pidx in slots.parent_anims {
@@ -255,14 +282,14 @@ impl VfxRenderer {
                 pa.alive = false;
                 pa.visible = false;
                 pa.anim_chain.clear();
-                self.free_parent_anims.push(pidx);
+                self.scene_state.free_parent_anims.push(pidx);
             }
         }
-        self.model_draws.retain(|md| md.owner != owner);
+        self.scene_state.model_draws.retain(|md| md.owner != owner);
         self.quad_emitters.retain(|em| em.owner != owner);
         self.decal_draws.retain(|dd| dd.owner != owner);
         self.refresh_live_metadata();
-        self.last_parent_anim_eval = None;
+        self.scene_state.last_parent_anim_eval = None;
         true
     }
 
@@ -311,7 +338,7 @@ impl VfxRenderer {
             pa.owner = owner;
             pa.local_root_in_owner = inv_owner * pa.root_world;
             pa.alive = true;
-            let dst_idx = if let Some(slot) = self.free_parent_anims.pop() {
+            let dst_idx = if let Some(slot) = self.scene_state.free_parent_anims.pop() {
                 self.parent_anims[slot] = pa;
                 slot
             } else {
@@ -327,7 +354,7 @@ impl VfxRenderer {
             md.owner = owner;
             md.local_in_owner = inv_owner * md.local_in_owner;
             md.parent_anim_idx = md.parent_anim_idx.map(|i| anim_remap[i]);
-            self.model_draws.push(md);
+            self.scene_state.model_draws.push(md);
         }
         let added_quads = !prepared.quad_emitters.is_empty();
         for mut em in prepared.quad_emitters.drain(..) {
@@ -346,12 +373,12 @@ impl VfxRenderer {
 
         if added_models || added_quads || added_decals {
             sort_vfx_draws(
-                &mut self.model_draws,
+                &mut self.scene_state.model_draws,
                 &mut self.quad_emitters,
                 &mut self.decal_draws,
             );
             self.refresh_live_metadata();
-            self.last_parent_anim_eval = None;
+            self.scene_state.last_parent_anim_eval = None;
             return true;
         }
         false
@@ -365,17 +392,17 @@ impl VfxRenderer {
         self.next_live_seed_idx = prepared.next_seed;
         let prepared = prepared.emitters;
         self.parent_anims = prepared.parent_anims;
-        self.free_parent_anims.clear();
-        self.model_draws = prepared.model_draws;
+        self.scene_state.free_parent_anims.clear();
+        self.scene_state.model_draws = prepared.model_draws;
         self.quad_emitters = prepared.quad_emitters;
         self.decal_draws = prepared.decal_draws;
-        self.last_parent_anim_eval = None;
+        self.scene_state.last_parent_anim_eval = None;
         self.init_live_owner_index(owner_worlds);
         self.refresh_live_metadata();
     }
 
     pub(crate) fn collect_active_texture_paths(&self, out: &mut HashSet<String>) {
-        for md in &self.model_draws {
+        for md in &self.scene_state.model_draws {
             collect_desc_textures(&md.desc, out);
         }
         for em in &self.quad_emitters {

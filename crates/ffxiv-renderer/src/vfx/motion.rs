@@ -21,7 +21,7 @@ pub(crate) fn quad_basis(
 ) -> (Vec3, Vec3) {
     let screen_z = cam.cam_right.cross(cam.cam_true_up).normalize_or(Vec3::Z);
     let (rx, ry, rz) = (rot_euler.x, rot_euler.y, rot_euler.z);
-    let bb_axes = match desc.rot_base_dir {
+    let bb_axes = match desc.render.rot_base_dir {
         // World Y-axis cylindrical billboard
         4 | 8 => {
             let to_cam = cam.camera_pos - center;
@@ -85,20 +85,20 @@ pub(crate) fn eval_smpl_quad_placement(
 ) -> (Vec3, f32, f32) {
     let ptcl_off = eval_ptcl_pos_offset(desc, ptcl_frame);
     let ptcl_rot = Vec3::new(
-        desc.rot_curves[0].eval(ptcl_frame, 0.0),
-        desc.rot_curves[1].eval(ptcl_frame, 0.0),
-        desc.rot_curves[2].eval(ptcl_frame, 0.0),
+        desc.curves.rot[0].eval(ptcl_frame, 0.0),
+        desc.curves.rot[1].eval(ptcl_frame, 0.0),
+        desc.curves.rot[2].eval(ptcl_frame, 0.0),
     );
     let ptcl_scl = Vec3::new(
-        desc.scl_curves[0]
+        desc.curves.scl[0]
             .eval(ptcl_frame, 1.0)
             .abs()
             .clamp(0.01, 10.0),
-        desc.scl_curves[1]
+        desc.curves.scl[1]
             .eval(ptcl_frame, 1.0)
             .abs()
             .clamp(0.01, 10.0),
-        desc.scl_curves[2]
+        desc.curves.scl[2]
             .eval(ptcl_frame, 1.0)
             .abs()
             .clamp(0.01, 10.0),
@@ -142,8 +142,12 @@ pub(super) fn eval_sim_particle_quad(
         (frac * lf, 1.0, center, sx, sy)
     } else {
         let pf = p.authored_frame(&em.desc);
-        let base_sx = em.desc.scl_curves[0].eval(pf, em.desc.scale[0]).abs();
-        let base_sy = em.desc.scl_curves[1].eval(pf, em.desc.scale[1]).abs();
+        let base_sx = em.desc.curves.scl[0]
+            .eval(pf, em.desc.render.scale[0])
+            .abs();
+        let base_sy = em.desc.curves.scl[1]
+            .eval(pf, em.desc.render.scale[1])
+            .abs();
         let ptcl_off = eval_ptcl_pos_offset(&em.desc, pf);
         let local = p.pos_local + ptcl_off;
         let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
@@ -155,16 +159,17 @@ pub(super) fn eval_sim_particle_quad(
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
             let rot = Vec3::new(
-                em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x,
-                em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y,
-                em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z,
+                em.desc.curves.rot[0].eval(p_frame, 0.0) + p.rot.x,
+                em.desc.curves.rot[1].eval(p_frame, 0.0) + p.rot.y,
+                em.desc.curves.rot[2].eval(p_frame, 0.0) + p.rot.z,
             );
             quad_basis(&em.desc, emit_world, center, rot, cam)
         }
         AvfxParticleKind::Windmill => {
             spin_z = p.rot.z
-                + em.desc.rot_curves[2].eval(p_frame, 0.0)
+                + em.desc.curves.rot[2].eval(p_frame, 0.0)
                 + em.desc
+                    .textures
                     .uv_sets
                     .first()
                     .map(|u| u.rot.eval(p_frame, 0.0))
@@ -224,15 +229,16 @@ pub(super) fn eval_quad_motion(
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
             let rot = Vec3::new(
-                em.desc.rot_curves[0].eval(frame, 0.0),
-                em.desc.rot_curves[1].eval(frame, 0.0),
-                em.desc.rot_curves[2].eval(frame, 0.0),
+                em.desc.curves.rot[0].eval(frame, 0.0),
+                em.desc.curves.rot[1].eval(frame, 0.0),
+                em.desc.curves.rot[2].eval(frame, 0.0),
             );
             quad_basis(&em.desc, em.inst_world, center, rot, cam)
         }
         AvfxParticleKind::Windmill => {
-            spin_z = em.desc.rot_curves[2].eval(frame, 0.0)
+            spin_z = em.desc.curves.rot[2].eval(frame, 0.0)
                 + em.desc
+                    .textures
                     .uv_sets
                     .first()
                     .map(|u| u.rot.eval(frame, 0.0))

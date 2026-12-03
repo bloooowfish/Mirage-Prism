@@ -427,22 +427,22 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
         let b = assets.read_bytes(&vfx.asset_path).unwrap();
         let p = parse_avfx(&b);
         for (pi, pt) in p.particles.iter().enumerate() {
-            if pt.tn.enabled {
+            if pt.textures.tn.binding.enabled {
                 saw_tn = true;
             }
-            if pt.tr.enabled {
+            if pt.textures.tr.binding.enabled {
                 saw_tr = true;
             }
-            if pt.tn.enabled || pt.tr.enabled {
+            if pt.textures.tn.binding.enabled || pt.textures.tr.binding.enabled {
                 println!(
                     "[r17 test] cat=111 pt[{pi}] kind={:?} dir_lt={} pt_lt={} tn={:?} tr={:?} c3={} c4={}",
                     pt.kind,
-                    pt.dir_light_enabled,
-                    pt.point_light_enabled,
-                    pt.tn_texture_path,
-                    pt.tr_texture_path,
-                    pt.tc3.enabled,
-                    pt.tc4.enabled
+                    pt.render.dir_light_enabled,
+                    pt.render.point_light_enabled,
+                    pt.textures.tn.path,
+                    pt.textures.tr.path,
+                    pt.textures.tc[2].binding.enabled,
+                    pt.textures.tc[3].binding.enabled
                 );
             }
         }

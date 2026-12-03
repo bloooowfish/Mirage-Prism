@@ -123,7 +123,7 @@ impl Renderer {
                 rs_cull_none: &self.states.raster.cull_none,
                 rs_wireframe: &self.states.raster.wireframe,
             };
-            let debug_wireframe = frame.options.debug_mode == 7;
+            let debug_wireframe = frame.options.scene.debug_mode == 7;
 
             let mut draws = 0usize;
             for actor_idx in 0..rt.actors.len() {

@@ -36,7 +36,7 @@ pub(crate) fn eval_fresnel_params(
     frame: f32,
     is_model: bool,
 ) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    let blend_enc = match desc.blend_kind {
+    let blend_enc = match desc.render.blend_kind {
         AvfxBlendMode::Alpha
         | AvfxBlendMode::Opaque
         | AvfxBlendMode::Min
@@ -46,12 +46,13 @@ pub(crate) fn eval_fresnel_params(
         AvfxBlendMode::Screen => 2.0,
         AvfxBlendMode::Multiply => 3.0,
     };
-    if is_model && desc.fresnel.fresnel_type != 0 {
-        let exp = desc.fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0);
-        let c_b = desc.fresnel.col_begin_rgb.eval(frame, [1.0, 1.0, 1.0]);
-        let a_b = desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
-        let c_e = desc.fresnel.col_end_rgb.eval(frame, [1.0, 1.0, 1.0]);
-        let a_e = desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+    let fresnel = &desc.render.fresnel;
+    if is_model && fresnel.fresnel_type != 0 {
+        let exp = fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0);
+        let c_b = fresnel.col_begin_rgb.eval(frame, [1.0, 1.0, 1.0]);
+        let a_b = fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+        let c_e = fresnel.col_end_rgb.eval(frame, [1.0, 1.0, 1.0]);
+        let a_e = fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
         // Retail `lerp(edge, center, pow(|N.V|, exp))`: ColB at |N.V|=0 (edge), ColE at |N.V|=1 (center).
         (
             [c_b[0].max(0.0), c_b[1].max(0.0), c_b[2].max(0.0), a_b],
@@ -78,16 +79,19 @@ pub(super) fn eval_fx_params(
     frame: f32,
     is_model: bool,
 ) -> FxParamsEval {
-    let uv1_st = eval_uv_set(&desc.uv_sets, desc.tc1.uv_set, frame);
-    let uv2_st = eval_uv_set(&desc.uv_sets, desc.tc2.uv_set, frame);
-    let uvd_st = eval_uv_set(&desc.uv_sets, desc.td.uv_set, frame);
-    let (cos1, sin1) = eval_uv_rot(&desc.uv_sets, desc.tc1.uv_set, frame);
-    let (cos2, sin2) = eval_uv_rot(&desc.uv_sets, desc.tc2.uv_set, frame);
+    let tc1 = &desc.textures.tc[0].binding;
+    let tc2 = &desc.textures.tc[1].binding;
+    let td = &desc.textures.td.binding;
+    let uv1_st = eval_uv_set(&desc.textures.uv_sets, tc1.uv_set, frame);
+    let uv2_st = eval_uv_set(&desc.textures.uv_sets, tc2.uv_set, frame);
+    let uvd_st = eval_uv_set(&desc.textures.uv_sets, td.uv_set, frame);
+    let (cos1, sin1) = eval_uv_rot(&desc.textures.uv_sets, tc1.uv_set, frame);
+    let (cos2, sin2) = eval_uv_rot(&desc.textures.uv_sets, tc2.uv_set, frame);
 
-    let tc2_mode = if desc.tc2.enabled && has_tc2 {
-        if desc.tc2.color_op == 2 {
+    let tc2_mode = if tc2.enabled && has_tc2 {
+        if tc2.color_op == 2 {
             2.0
-        } else if desc.tc2.color_op != 0 {
+        } else if tc2.color_op != 0 {
             1.0
         } else {
             3.0
@@ -95,37 +99,37 @@ pub(super) fn eval_fx_params(
     } else {
         0.0
     };
-    let dist_power = if desc.td.enabled && has_td {
-        (desc.td.power.eval(frame, 0.08).abs() * 0.18).clamp(0.0, 0.35)
+    let dist_power = if td.enabled && has_td {
+        (td.power.eval(frame, 0.08).abs() * 0.18).clamp(0.0, 0.35)
     } else {
         0.0
     };
     let mut dist_flags = 0u32;
-    if desc.td.affect_t1 {
+    if td.affect_t1 {
         dist_flags |= 1;
     }
-    if desc.td.affect_t2 {
+    if td.affect_t2 {
         dist_flags |= 2;
     }
-    if desc.additive {
+    if desc.render.additive {
         dist_flags |= 4;
     }
     if is_model {
         dist_flags |= 8;
     }
     let mut c2a_flags = 0u32;
-    if desc.tc1.color_to_alpha {
+    if tc1.color_to_alpha {
         c2a_flags |= 16;
-    } else if desc.additive && desc.tc1.alpha_op == 0 {
+    } else if desc.render.additive && tc1.alpha_op == 0 {
         c2a_flags |= 1;
     }
-    if desc.tc2.color_to_alpha {
+    if tc2.color_to_alpha {
         c2a_flags |= 2;
     }
-    if desc.tc2.enabled && desc.tc2.alpha_op == 0 {
+    if tc2.enabled && tc2.alpha_op == 0 {
         c2a_flags |= 4;
     }
-    if desc.tc1.color_op == 0 {
+    if tc1.color_op == 0 {
         c2a_flags |= 8;
     }
     FxParamsEval {

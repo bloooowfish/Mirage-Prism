@@ -7,12 +7,15 @@ use crate::renderer::vfx::motion::{QuadCameraBasis, eval_quad_motion, eval_sim_p
 use crate::renderer::vfx::native_apricot::{ApricotPowderVertex, ApricotShapeVertex};
 use crate::renderer::vfx::shader::MAX_QUAD_VERTS;
 use crate::renderer::vfx::shapes::{
-    PowderQuad, emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts,
-    emit_polyline_shape_verts, is_shape_emitter, push_powder_quad, push_shape_quad,
+    PowderQuad, ShapeQuadArgs, ShapeStrokeArgs, emit_disc_shape_verts, emit_laser_shape_verts,
+    emit_line_shape_verts, emit_polyline_shape_verts, is_shape_emitter, push_powder_quad,
+    push_shape_quad,
 };
 use crate::renderer::vfx::sim::SimulatedParticle;
 use crate::renderer::vfx::submit_native::VfxFrame;
-use crate::renderer::vfx::{NativeQuadRange, VfxQuadEmitter, VfxRenderer, is_vfx_visible};
+use crate::renderer::vfx::{
+    NativeQuadRange, VfxCullCtx, VfxCullItem, VfxQuadEmitter, VfxRenderer, is_vfx_visible,
+};
 use glam::Mat4;
 
 #[derive(Clone, Copy)]
@@ -29,36 +32,25 @@ struct QuadSample<'a> {
 impl VfxRenderer {
     pub(super) fn plan_quads(&mut self, pass: &VfxFrame) {
         let VfxFrame {
-            camera_pos,
-            frustum,
-            hiz,
             level_scale,
             elapsed_sec,
-            show_furniture,
-            bucket_filter,
             ..
         } = *pass;
+        let cull_ctx = VfxCullCtx::from_frame(pass);
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
             if !em.visible {
                 continue;
             }
-            let eff_hiz = if em.parent_anim_idx.is_some() {
-                None
-            } else {
-                hiz
-            };
             if !is_vfx_visible(
-                em.world_pos,
-                em.bound_radius,
-                em.from_furniture,
-                em.is_chandelier,
-                em.render_bucket,
-                bucket_filter,
-                show_furniture,
-                level_scale,
-                camera_pos,
-                frustum,
-                eff_hiz,
+                VfxCullItem {
+                    origin: em.world_pos,
+                    bound_radius: em.bound_radius,
+                    from_furniture: em.from_furniture,
+                    is_chandelier: em.is_chandelier,
+                    render_bucket: em.render_bucket,
+                    has_parent_anim: em.parent_anim_idx.is_some(),
+                },
+                &cull_ctx,
             ) {
                 continue;
             }
@@ -82,10 +74,14 @@ impl VfxRenderer {
             let color_sqrt = tint_rgba;
             let dist_power = eval_dist_power(&em.desc, em.extra.td.is_some(), frame);
             let emit_world = eval_emitter_world(em.base_world, &em.desc, &em.pool);
-            let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
+            let base_sx = (em.desc.curves.scl[0]
+                .eval(frame, em.desc.render.scale[0])
+                .abs()
                 * em.inst_scale_x)
                 .clamp(0.04, 10.0);
-            let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs()
+            let base_sy = (em.desc.curves.scl[1]
+                .eval(frame, em.desc.render.scale[1])
+                .abs()
                 * em.inst_scale_y)
                 .clamp(0.04, 10.0);
 
@@ -103,15 +99,15 @@ impl VfxRenderer {
                 append_shape(
                     pass,
                     &sample,
-                    &mut self.shape_verts_scratch,
-                    &mut self.shape_ranges_scratch,
+                    &mut self.scratch.shape_verts_scratch,
+                    &mut self.scratch.shape_ranges_scratch,
                 );
             } else {
                 append_powder(
                     pass,
                     &sample,
-                    &mut self.powder_verts_scratch,
-                    &mut self.powder_ranges_scratch,
+                    &mut self.scratch.powder_verts_scratch,
+                    &mut self.scratch.powder_ranges_scratch,
                 );
             }
         }
@@ -140,28 +136,31 @@ fn append_shape(
     } = *sample;
     let start_vert = verts.len() as u32;
     let particles: &[SimulatedParticle] = &em.pool.particles;
+    let make_stroke = |particle| ShapeStrokeArgs {
+        em,
+        particle,
+        emit_world,
+        frame,
+        base_sx,
+        base_col: color_sqrt,
+        dist_power,
+        camera_pos,
+        cam_right,
+    };
     match em.desc.kind {
         AvfxParticleKind::Polyline => {
             for p in particles {
-                emit_polyline_shape_verts(
-                    verts, em, p, emit_world, frame, color_sqrt, dist_power, camera_pos, cam_right,
-                );
+                emit_polyline_shape_verts(verts, &make_stroke(p));
             }
         }
         AvfxParticleKind::Line => {
             for p in particles {
-                emit_line_shape_verts(
-                    verts, em, p, emit_world, frame, base_sx, color_sqrt, dist_power, camera_pos,
-                    cam_right,
-                );
+                emit_line_shape_verts(verts, &make_stroke(p));
             }
         }
         AvfxParticleKind::Laser => {
             for p in particles {
-                emit_laser_shape_verts(
-                    verts, em, p, emit_world, frame, base_sx, color_sqrt, dist_power, camera_pos,
-                    cam_right,
-                );
+                emit_laser_shape_verts(verts, &make_stroke(p));
             }
         }
         AvfxParticleKind::Disc => {
@@ -178,7 +177,6 @@ fn append_shape(
             start_vert,
             vert_count,
             frame,
-            color_sqrt,
             dist_power,
         });
     }
@@ -232,20 +230,22 @@ fn append_shape_billboards(
                 eval_quad_motion(em, sub_i, frame, elapsed_sec, base_sx, base_sy, &cam);
             push_shape_quad(
                 verts,
-                &em.desc,
-                frame,
-                center,
-                right,
-                up,
-                sx,
-                sy,
-                [
-                    color_sqrt[0] * flicker,
-                    color_sqrt[1] * flicker,
-                    color_sqrt[2] * flicker,
-                    color_sqrt[3] * flicker,
-                ],
-                dist_power,
+                &ShapeQuadArgs {
+                    desc: &em.desc,
+                    frame,
+                    center,
+                    right,
+                    up,
+                    sx,
+                    sy,
+                    col_sqrt: [
+                        color_sqrt[0] * flicker,
+                        color_sqrt[1] * flicker,
+                        color_sqrt[2] * flicker,
+                        color_sqrt[3] * flicker,
+                    ],
+                    dist_power,
+                },
             );
         }
     } else {
@@ -266,7 +266,18 @@ fn append_shape_billboards(
                 continue;
             }
             push_shape_quad(
-                verts, &em.desc, p_frame, center, right, up, sx, sy, p_col, dist_power,
+                verts,
+                &ShapeQuadArgs {
+                    desc: &em.desc,
+                    frame: p_frame,
+                    center,
+                    right,
+                    up,
+                    sx,
+                    sy,
+                    col_sqrt: p_col,
+                    dist_power,
+                },
             );
         }
     }
@@ -384,7 +395,6 @@ fn append_powder(
             start_vert,
             vert_count,
             frame,
-            color_sqrt,
             dist_power,
         });
     }

@@ -313,7 +313,8 @@ impl ClientWritePlanner {
         if self.snapshot.time_raw_9b.is_none() {
             self.snapshot.time_raw_9b = Some(ct.raw_override_9b);
         }
-        let desired = encode_eorzea_time_override_val(ct.base_eorzea_sec(), options.eorzea_hour);
+        let desired =
+            encode_eorzea_time_override_val(ct.base_eorzea_sec(), options.atmosphere.eorzea_hour);
         if self.last_pushed_time_sec != Some(desired) || !ct.is_eorzea_time_overridden {
             let already_overridden =
                 self.last_pushed_time_sec.is_some() && ct.is_eorzea_time_overridden;
@@ -341,7 +342,7 @@ impl ClientWritePlanner {
         let desired_u16 = if self.state.target_weather_id != 0 {
             self.state.target_weather_id
         } else {
-            options.weather_id
+            options.atmosphere.weather_id
         };
         let Ok(desired) = u8::try_from(desired_u16) else {
             return;
@@ -380,7 +381,7 @@ impl ClientWritePlanner {
         if self.snapshot.indoor_light_level.is_none() {
             self.snapshot.indoor_light_level = Some(indoor.inverted_brightness);
         }
-        let desired = options.light_level.min(5);
+        let desired = options.atmosphere.light_level.min(5);
         if self.last_pushed_light_level != Some(desired) {
             ops.extend(build_indoor_brightness_ops(desired));
             self.last_pushed_light_level = Some(desired);
@@ -414,7 +415,7 @@ impl ClientWritePlanner {
         {
             self.snapshot.indoor_housing_ssao = Some(u8::from(it.housing_ssao_enable));
         }
-        let desired = options.enable_housing_ssao;
+        let desired = options.postfx.enable_housing_ssao;
         if self.last_pushed_housing_ssao != Some(desired) {
             ops.extend(build_housing_ssao_ops(desired, has_indoor));
             self.last_pushed_housing_ssao = Some(desired);

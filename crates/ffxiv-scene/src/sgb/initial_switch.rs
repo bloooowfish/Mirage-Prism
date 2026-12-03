@@ -1,7 +1,7 @@
 use crate::assets::read_i32;
 use std::collections::HashMap;
 
-use super::{SgbInitialState, SgbTimelineData, apply_timeline};
+use super::{SgbInitialState, SgbTimelineData, TimelineApplySpec, apply_timeline};
 
 /// Furnishings with two indexed, non-autoplay timelines can describe a switch. Select the first
 /// authored slot only for a recognizable pair; other handlers retain their own initial state.
@@ -79,13 +79,15 @@ fn frame_zero(bytes: &[u8], tp: usize) -> Option<SgbInitialState> {
     let mut timeline = SgbTimelineData::default();
     apply_timeline(
         bytes,
-        tp,
-        read_i32(bytes, tp + 8).ok()?,
-        usize::try_from(read_i32(bytes, tp + 12).ok()?).ok()?,
-        read_i32(bytes, tp + 20).ok()?,
-        *bytes.get(tp + 0x21)? != 0,
-        false,
-        false,
+        TimelineApplySpec {
+            tp,
+            inst_off: read_i32(bytes, tp + 8).ok()?,
+            inst_cnt: usize::try_from(read_i32(bytes, tp + 12).ok()?).ok()?,
+            tmb_off: read_i32(bytes, tp + 20).ok()?,
+            loop_anim: *bytes.get(tp + 0x21)? != 0,
+            forced_state: false,
+            collect_tracks: false,
+        },
         &mut timeline,
     );
     Some(timeline.initial)

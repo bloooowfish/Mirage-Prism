@@ -24,6 +24,7 @@ use crate::renderer::Renderer;
 use crate::renderer::dynamic_scene::{
     DynamicSceneTransaction, OwnerPatchPrepareSpec, PreparedMaterialSwap, PreparedOwnerPatch,
 };
+use crate::scene::collision::ShellCollisionData;
 use crate::scene::{OwnerTag, Scene};
 
 /// Returns whether a `FixtureSlot` represents an interior wall/floor material override slot.
@@ -55,13 +56,17 @@ pub struct HousingLiveRuntime {
     pub(crate) pick_cache: PickMeshCache,
     pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) fixture_mounts: Vec<FixtureMount>,
+    pub(crate) shell_collision: ShellCollisionData,
     pub(crate) active_scope: ZoneScope,
     pub(crate) pending_atmosphere: Option<AtmosphereSettings>,
 }
 
 enum PreparedHousingDelta<'a> {
     Simple(&'a SceneDelta),
-    Patch(Box<PreparedOwnerPatch>),
+    Patch {
+        patch: Box<PreparedOwnerPatch>,
+        shell_collision: Option<(OwnerTag, ShellCollisionData)>,
+    },
     Material(PreparedMaterialSwap),
 }
 
@@ -137,10 +142,9 @@ impl HousingLiveRuntime {
     )]
     pub fn new(assets: &GameAssets, scene: &Scene) -> Result<Self> {
         let housing_assets = HousingAssetTables::load(assets)?;
-        Ok(Self::from_tables_and_mounts(
-            housing_assets,
-            fixture_mounts(scene),
-        ))
+        let mut rt = Self::from_tables_and_mounts(housing_assets, fixture_mounts(scene));
+        rt.shell_collision = scene.shell_collision.clone();
+        Ok(rt)
     }
 
     pub fn from_tables_and_mounts(
@@ -152,13 +156,27 @@ impl HousingLiveRuntime {
             pick_cache: PickMeshCache::new(),
             catalog_radius_cache: HashMap::new(),
             fixture_mounts,
+            shell_collision: ShellCollisionData::default(),
             active_scope: ZoneScope::Interior,
             pending_atmosphere: None,
         }
     }
 
+    pub fn shell_collision(&self) -> &ShellCollisionData {
+        &self.shell_collision
+    }
+
+    pub fn set_shell_collision(&mut self, shell_collision: ShellCollisionData) {
+        self.shell_collision = shell_collision;
+    }
+
     pub fn set_fixture_mounts(&mut self, mounts: Vec<FixtureMount>) {
         self.fixture_mounts = mounts;
+    }
+
+    pub fn sync_from_scene(&mut self, scene: &Scene) {
+        self.fixture_mounts = fixture_mounts(scene);
+        self.shell_collision = scene.shell_collision.clone();
     }
 
     pub fn housing_assets(&self) -> &HousingAssetTables {
@@ -285,8 +303,10 @@ impl HousingLiveRuntime {
             Err(err) => return renderer.finish_dynamic_edit(assets, Err(err)),
         };
         let rebuilt_mounts = fixture_mounts(&scene);
+        let rebuilt_collision = scene.shell_collision.clone();
         renderer.replace_scene(assets, scene)?;
         self.fixture_mounts = rebuilt_mounts;
+        self.shell_collision = rebuilt_collision;
         self.active_scope = input.scope;
         Ok(())
     }
@@ -355,9 +375,12 @@ impl HousingLiveRuntime {
             )?;
             prepared.push(match delta {
                 SceneDelta::AddObject(spec) | SceneDelta::ReplaceObject(spec) => {
-                    PreparedHousingDelta::Patch(Box::new(
-                        self.prepare_placed_object(renderer, assets, &mut tx, spec)?,
-                    ))
+                    PreparedHousingDelta::Patch {
+                        patch: Box::new(
+                            self.prepare_placed_object(renderer, assets, &mut tx, spec)?,
+                        ),
+                        shell_collision: None,
+                    }
                 }
                 SceneDelta::SetFixtureStyle {
                     slot,
@@ -380,7 +403,15 @@ impl HousingLiveRuntime {
                 PreparedHousingDelta::Simple(delta) => {
                     self.publish_simple_delta(renderer, assets, delta);
                 }
-                PreparedHousingDelta::Patch(patch) => tx.publish_owner_patch(renderer, *patch),
+                PreparedHousingDelta::Patch {
+                    patch,
+                    shell_collision,
+                } => {
+                    if let Some((owner, sc)) = shell_collision {
+                        self.shell_collision.replace_owner(owner, &sc);
+                    }
+                    tx.publish_owner_patch(renderer, *patch);
+                }
                 PreparedHousingDelta::Material(swap) => {
                     tx.publish_owner_material_swap(renderer, swap);
                 }
@@ -418,7 +449,6 @@ impl HousingLiveRuntime {
                 built,
                 hidden: spec.hidden,
                 vfx_disabled: spec.vfx_disabled,
-                replace_shell_collision: false,
                 alloc_synth_owner_id: true,
             },
         )
@@ -455,7 +485,7 @@ impl HousingLiveRuntime {
         let (light_clips, mdl_meta_cache) = renderer
             .dynamic_scene_caches_mut()
             .expect("dynamic scene enabled");
-        let built = housing_scene::build_fixture_mounts(
+        let mut built = housing_scene::build_fixture_mounts(
             assets,
             &self.housing_assets,
             light_clips,
@@ -467,6 +497,7 @@ impl HousingLiveRuntime {
                 mounts: &self.fixture_mounts,
             },
         )?;
+        let shell_collision = std::mem::take(&mut built.shell_collision);
         let patch = tx.prepare_owner_patch(
             renderer,
             assets,
@@ -476,11 +507,13 @@ impl HousingLiveRuntime {
                 built,
                 hidden: false,
                 vfx_disabled: false,
-                replace_shell_collision: true,
                 alloc_synth_owner_id: false,
             },
         )?;
-        Ok(PreparedHousingDelta::Patch(Box::new(patch)))
+        Ok(PreparedHousingDelta::Patch {
+            patch: Box::new(patch),
+            shell_collision: Some((owner, shell_collision)),
+        })
     }
 
     fn publish_simple_delta(

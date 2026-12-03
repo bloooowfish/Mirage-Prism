@@ -27,8 +27,8 @@ fn verify_keys(
         (0xDD, 3, 18.5),
     ] {
         let authored = state.editor.session.document.atmosphere;
-        state.options.light_level = 3;
-        state.options.eorzea_hour = 17.5;
+        state.options.atmosphere.light_level = 3;
+        state.options.atmosphere.eorzea_hour = 17.5;
         for down in [true, false] {
             crate::window::actions::apply(
                 state,
@@ -132,7 +132,10 @@ fn verify_slider(state: &mut WindowState, renderer: &mut Renderer, assets: &mut 
         }
     }
     let after = state.options;
-    assert_ne!(before.light_level, after.light_level, "real slider changed");
+    assert_ne!(
+        before.atmosphere.light_level, after.atmosphere.light_level,
+        "real slider changed"
+    );
     assert_eq!(edits.len(), 1, "one click must produce one authored edit");
     for (old, new) in edits {
         record_user_render_edit(state, renderer, assets, old.options, new.options, true);
@@ -140,7 +143,7 @@ fn verify_slider(state: &mut WindowState, renderer: &mut Renderer, assets: &mut 
     assert_eq!(
         state.editor.session.document.atmosphere,
         AtmosphereSettings {
-            light_level: after.light_level,
+            light_level: after.atmosphere.light_level,
             ..authored
         }
     );
@@ -177,7 +180,10 @@ fn apply_comparison_preview(state: &mut WindowState, renderer: &Renderer) {
     };
     apply_client_options_to_app(&sample, &mut state.options, renderer.weather_catalog());
     assert_eq!(
-        (state.options.eorzea_hour, state.options.light_level),
+        (
+            state.options.atmosphere.eorzea_hour,
+            state.options.atmosphere.light_level
+        ),
         (9.0, 2)
     );
 }
@@ -216,6 +222,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     let repo = PresetRepository::open(root.clone())?;
     let settings = AppSettings::default();
     let mut editor = EditorRuntime::new(&assets, repo, doc, 480, 320, &settings);
+    editor.live.sync_from_scene(&scene);
     let flags = [
         "--eorzea-time",
         "17.5",
@@ -229,6 +236,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
         false,
     );
     editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetMode(WorkspaceMode::View));
     let mut options = RenderOptions::default();
@@ -265,7 +273,10 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     };
     let authored = state.editor.session.document.atmosphere;
     assert_eq!(
-        (state.options.eorzea_hour, state.options.light_level),
+        (
+            state.options.atmosphere.eorzea_hour,
+            state.options.atmosphere.light_level
+        ),
         (17.5, 3)
     );
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -288,6 +299,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     verify_keys(&mut state, &window, &mut renderer, &mut assets);
     state
         .editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetMode(WorkspaceMode::Edit));
     verify_keys(&mut state, &window, &mut renderer, &mut assets);

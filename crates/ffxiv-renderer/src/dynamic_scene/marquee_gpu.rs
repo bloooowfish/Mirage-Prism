@@ -24,7 +24,7 @@ use windows::core::s;
 
 use crate::renderer::character::{CharaVisibilityPassParams, CharacterGpuRuntime};
 use crate::renderer::d3d_helpers::{
-    create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
+    RasterizerDescSpec, create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
 };
 use crate::renderer::dynamic_scene::handles::OwnerGpuHandle;
 use crate::renderer::shaders::compile_hlsl;
@@ -143,23 +143,27 @@ impl MarqueeGpuPicker {
         let ds_no_depth = create_no_depth_ds(device)?;
         let rs_scissor_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            true,
-            0,
-            0.0,
-            0.0,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_BACK,
+                front_ccw: true,
+                scissor: true,
+                depth_bias: 0,
+                depth_bias_clamp: 0.0,
+                slope_bias: 0.0,
+            },
         )?;
         let rs_scissor_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            true,
-            0,
-            0.0,
-            0.0,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_NONE,
+                front_ccw: true,
+                scissor: true,
+                depth_bias: 0,
+                depth_bias_clamp: 0.0,
+                slope_bias: 0.0,
+            },
         )?;
 
         let cb_proj = create_dynamic_cb(device, 64)?;

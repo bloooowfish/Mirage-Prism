@@ -8,12 +8,12 @@ use crate::keybinds::{KeyBindings, ShortcutAction};
 use mirage_housing::editor::modes::EditTool;
 use mirage_housing::editor::transforms::{CoordSpace, SnapSettings};
 
-use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};
-use super::theme;
+use super::icons::IconKind;
+use super::theme::{self, dropdown_label_button, dropdown_title_button, icon_button};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_AMBER, GLASS_BORDER, GLASS_DANGER,
-    GLASS_MUTED, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat,
-    house_size_label,
+    GLASS_MUTED, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, PresetCmd, SettingsCmd,
+    ShoppingListFormat, WorkspaceCmd, house_size_label,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -28,11 +28,11 @@ pub fn draw_floating_top_left_bar(
 ) {
     let clamped_w = max_width.max(320.0);
     ui.set_max_width(clamped_w);
-    let compact = (state.font_size_px >= 16.0 && clamped_w < 1120.0) || clamped_w < 900.0;
+    let compact = (state.prefs.font_size_px >= 16.0 && clamped_w < 1120.0) || clamped_w < 900.0;
     let effective_px = if compact {
-        state.font_size_px.min(14.5)
+        state.prefs.font_size_px.min(14.5)
     } else {
-        state.font_size_px
+        state.prefs.font_size_px
     };
     let title_max_w = if compact {
         (clamped_w - 738.0).clamp(58.0, 118.0)
@@ -96,7 +96,7 @@ fn draw_preset_menu(
     title_max_w: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let dirty = data.session.is_dirty();
     let name = &data.session.document.meta.name;
     let title = if dirty {
@@ -130,16 +130,18 @@ fn draw_preset_menu(
     if save_text_button(ui, lang.t("topbar.save"), dirty)
         .on_hover_text(if dirty {
             state
+                .prefs
                 .keybinds
                 .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_dirty_tip"))
         } else {
             state
+                .prefs
                 .keybinds
                 .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_clean_tip"))
         })
         .clicked()
     {
-        commands.push(EditorUiCommand::SavePreset);
+        commands.push(PresetCmd::SavePreset.into());
     }
 }
 
@@ -346,7 +348,7 @@ fn draw_preset_menu_contents(
     dirty: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let entries = preset_menu_entries(state.ui_lang, &state.keybinds);
+    let entries = preset_menu_entries(state.prefs.ui_lang, &state.prefs.keybinds);
     let width = preset_menu_width(ui, &entries);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(width);
@@ -387,22 +389,28 @@ fn run_preset_menu_action(
             state.open_new_preset_modal(shell.size, shell.district);
         }
         A::Open => state.select_tab(LeftDrawerTab::Presets),
-        A::Save => commands.push(EditorUiCommand::SavePreset),
+        A::Save => commands.push(PresetCmd::SavePreset.into()),
         A::SaveAs => state.open_save_as_modal(&data.session.document.meta.name),
-        A::Duplicate => commands.push(EditorUiCommand::DuplicatePreset(
-            data.session.document.meta.id.clone(),
-        )),
+        A::Duplicate => {
+            commands.push(PresetCmd::DuplicatePreset(data.session.document.meta.id.clone()).into())
+        }
         A::ImportJson if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportJson),
-        A::ImportJson => commands.push(EditorUiCommand::ImportJsonFile),
-        A::ExportJson => commands.push(EditorUiCommand::ExportJsonFile { preset_id: None }),
-        A::ShoppingCsv => commands.push(EditorUiCommand::ExportShoppingList {
-            format: ShoppingListFormat::Csv,
-        }),
-        A::ShoppingMarkdown => commands.push(EditorUiCommand::ExportShoppingList {
-            format: ShoppingListFormat::Markdown,
-        }),
-        A::Settings => state.options_modal_open = true,
-        A::Exit => commands.push(EditorUiCommand::RequestExitApp),
+        A::ImportJson => commands.push(PresetCmd::ImportJsonFile.into()),
+        A::ExportJson => commands.push(PresetCmd::ExportJsonFile { preset_id: None }.into()),
+        A::ShoppingCsv => commands.push(
+            PresetCmd::ExportShoppingList {
+                format: ShoppingListFormat::Csv,
+            }
+            .into(),
+        ),
+        A::ShoppingMarkdown => commands.push(
+            PresetCmd::ExportShoppingList {
+                format: ShoppingListFormat::Markdown,
+            }
+            .into(),
+        ),
+        A::Settings => state.modals.options_modal_open = true,
+        A::Exit => commands.push(SettingsCmd::RequestExitApp.into()),
     }
 }
 
@@ -413,8 +421,8 @@ fn draw_history_buttons(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
-    let kb = &state.keybinds;
+    let lang = state.prefs.ui_lang;
+    let kb = &state.prefs.keybinds;
     let hist = &data.session.history;
     let undo_prefix = lang.t("topbar.history.undo");
     let undo_empty = kb.hint_suffix(ShortcutAction::Undo, lang.t("topbar.history.undo_empty"));
@@ -446,7 +454,7 @@ fn draw_history_buttons(
         &undo_tip,
     );
     if undo_resp.clicked() {
-        commands.push(EditorUiCommand::Undo);
+        commands.push(WorkspaceCmd::Undo.into());
     }
     let redo_resp = icon_button(
         ui,
@@ -457,7 +465,7 @@ fn draw_history_buttons(
         &redo_tip,
     );
     if redo_resp.clicked() {
-        commands.push(EditorUiCommand::Redo);
+        commands.push(WorkspaceCmd::Redo.into());
     }
 
     let popup_id = ui.make_persistent_id("mp_history_popup");
@@ -515,7 +523,7 @@ fn draw_history_popup(
             .selectable_label(false, RichText::new(text).color(GLASS_MUTED))
             .clicked()
         {
-            commands.push(EditorUiCommand::RedoSteps(steps));
+            commands.push(WorkspaceCmd::RedoSteps(steps).into());
             ui.memory_mut(|m| m.close_popup());
         }
     }
@@ -539,7 +547,7 @@ fn draw_history_popup(
             .selectable_label(idx == 0, RichText::new(text).color(GLASS_TEXT))
             .clicked()
         {
-            commands.push(EditorUiCommand::UndoSteps(steps));
+            commands.push(WorkspaceCmd::UndoSteps(steps).into());
             ui.memory_mut(|m| m.close_popup());
         }
     }
@@ -551,8 +559,8 @@ fn draw_tool_and_snap_controls(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
-    let kb = &state.keybinds;
+    let lang = state.prefs.ui_lang;
+    let kb = &state.prefs.keybinds;
     let gizmo_on = data.tool != EditTool::Select;
     let gizmo_label = match data.tool {
         EditTool::Rotate => lang.t("topbar.tool.rotate_gizmo"),
@@ -572,7 +580,7 @@ fn draw_tool_and_snap_controls(
         } else {
             EditTool::Move
         };
-        commands.push(EditorUiCommand::SetTool(next));
+        commands.push(WorkspaceCmd::SetTool(next).into());
     }
 
     draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
@@ -592,7 +600,7 @@ fn draw_tool_and_snap_controls(
             CoordSpace::World => CoordSpace::Local,
             CoordSpace::Local => CoordSpace::World,
         };
-        commands.push(EditorUiCommand::SetCoordSpace(next));
+        commands.push(WorkspaceCmd::SetCoordSpace(next).into());
     }
 
     draw_grid_snap_popover(ui, state, data.snap, data.show_snap_grid, commands);
@@ -606,7 +614,7 @@ fn draw_grid_snap_popover(
     show_snap_grid: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let prefix = lang.t("topbar.snap.grid");
     let off = lang.t("topbar.snap.off");
     let label = match snap.grid_step {
@@ -618,7 +626,7 @@ fn draw_grid_snap_popover(
         ui,
         snap.grid_step.is_some(),
         &label,
-        &state.keybinds.hint_suffix(
+        &state.prefs.keybinds.hint_suffix(
             ShortcutAction::ToggleGridSnap,
             lang.t("topbar.snap.grid_tip"),
         ),
@@ -637,19 +645,25 @@ fn draw_grid_snap_popover(
                 .selectable_label(snap.grid_step.is_none(), lang.t("topbar.snap.grid_off"))
                 .clicked()
             {
-                commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
-                    grid_step: None,
-                    ..snap
-                }));
+                commands.push(
+                    WorkspaceCmd::SetSnapSettings(SnapSettings {
+                        grid_step: None,
+                        ..snap
+                    })
+                    .into(),
+                );
                 ui.memory_mut(|m| m.close_popup());
             }
             for step in GRID_STEPS {
                 let selected = snap.grid_step.is_some_and(|s| (s - step).abs() < 1e-4);
                 if ui.selectable_label(selected, format!("{step}")).clicked() {
-                    commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
-                        grid_step: Some(step),
-                        ..snap
-                    }));
+                    commands.push(
+                        WorkspaceCmd::SetSnapSettings(SnapSettings {
+                            grid_step: Some(step),
+                            ..snap
+                        })
+                        .into(),
+                    );
                     ui.memory_mut(|m| m.close_popup());
                 }
             }
@@ -659,7 +673,7 @@ fn draw_grid_snap_popover(
                 .checkbox(&mut show, lang.t("topbar.snap.show_grid"))
                 .changed()
             {
-                commands.push(EditorUiCommand::SetShowSnapGrid(show));
+                commands.push(WorkspaceCmd::SetShowSnapGrid(show).into());
             }
         },
     );
@@ -671,7 +685,7 @@ fn draw_angle_snap_popover(
     snap: SnapSettings,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let prefix = lang.t("topbar.snap.angle");
     let off = lang.t("topbar.snap.off");
     let label = match snap.angle_step_deg {
@@ -683,7 +697,7 @@ fn draw_angle_snap_popover(
         ui,
         snap.angle_step_deg.is_some(),
         &label,
-        &state.keybinds.hint_suffix(
+        &state.prefs.keybinds.hint_suffix(
             ShortcutAction::ToggleAngleSnap,
             lang.t("topbar.snap.angle_tip"),
         ),
@@ -705,19 +719,25 @@ fn draw_angle_snap_popover(
                 )
                 .clicked()
             {
-                commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
-                    angle_step_deg: None,
-                    ..snap
-                }));
+                commands.push(
+                    WorkspaceCmd::SetSnapSettings(SnapSettings {
+                        angle_step_deg: None,
+                        ..snap
+                    })
+                    .into(),
+                );
                 ui.memory_mut(|m| m.close_popup());
             }
             for deg in ANGLE_STEPS {
                 let selected = snap.angle_step_deg.is_some_and(|d| (d - deg).abs() < 1e-3);
                 if ui.selectable_label(selected, format!("{deg}°")).clicked() {
-                    commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
-                        angle_step_deg: Some(deg),
-                        ..snap
-                    }));
+                    commands.push(
+                        WorkspaceCmd::SetSnapSettings(SnapSettings {
+                            angle_step_deg: Some(deg),
+                            ..snap
+                        })
+                        .into(),
+                    );
                     ui.memory_mut(|m| m.close_popup());
                 }
             }
@@ -773,7 +793,7 @@ pub(crate) fn draw_zone_pill(
             .clicked()
             && !exterior_active
         {
-            commands.push(EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+            commands.push(WorkspaceCmd::SetActiveScope(ZoneScope::Exterior).into());
         }
 
         let interior_text = if interior_active {
@@ -799,7 +819,7 @@ pub(crate) fn draw_zone_pill(
             .clicked()
             && !interior_active
         {
-            commands.push(EditorUiCommand::SetActiveScope(ZoneScope::Interior));
+            commands.push(WorkspaceCmd::SetActiveScope(ZoneScope::Interior).into());
         }
     });
 }

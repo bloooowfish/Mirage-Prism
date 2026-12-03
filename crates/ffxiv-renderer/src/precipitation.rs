@@ -423,10 +423,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<PrecipitationCb>(), 160);
         assert_eq!(std::mem::size_of::<PrecipitationCb>() % 16, 0);
 
-        use crate::assets::env::ZoneEnvironment;
+        use crate::assets::env::{ZoneEnvironment, ZoneWeatherPreset};
         let mut env = ZoneEnvironment {
             is_indoor_housing: false,
-            active_weather_id: 7,
+            active: ZoneWeatherPreset {
+                weather_id: 7,
+                ..ZoneWeatherPreset::default()
+            },
             ..ZoneEnvironment::default()
         };
         let rain_eval = env.evaluate(12.0);
@@ -440,7 +443,7 @@ mod tests {
         assert!(cb_rain.camera_up_density[3] > 0.5);
         assert!(cb_rain.color_and_alpha[3] > 0.25);
 
-        env.active_weather_id = 15;
+        env.active.weather_id = 15;
         let snow_eval = env.evaluate(12.0);
         assert!(snow_eval.snow_density > 0.5);
         assert!(snow_eval.rain_density < 1e-4);

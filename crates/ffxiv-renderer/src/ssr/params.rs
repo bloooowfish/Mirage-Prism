@@ -1,7 +1,28 @@
 use bytemuck::cast_slice;
 use glam::Mat4;
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11BlendState, ID3D11Buffer, ID3D11InputLayout, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+};
 
 use crate::renderer::camera::write_mat4_rows;
+
+pub struct GeneralSsrFrame<'a> {
+    pub full_w: f32,
+    pub full_h: f32,
+    pub comp_layout: &'a ID3D11InputLayout,
+    pub comp_vb: &'a ID3D11Buffer,
+    pub cb_camera: &'a ID3D11Buffer,
+    pub spm_srv: &'a ID3D11ShaderResourceView,
+    pub gbuf_srv: &'a [ID3D11ShaderResourceView; 5],
+    pub hdr_copy_srv: &'a ID3D11ShaderResourceView,
+    pub hdr_rtv: &'a ID3D11RenderTargetView,
+    pub point_clamp: &'a ID3D11SamplerState,
+    pub linear_clamp: &'a ID3D11SamplerState,
+    pub rs_cull_back: &'a ID3D11RasterizerState,
+    pub bs_opaque: &'a ID3D11BlendState,
+    pub bs_ssr_merge: &'a ID3D11BlendState,
+}
 
 /// Fullscreen triangle (`v0 = [ndc_x, ndc_y, uv_x, uv_y]`) for `WaterReflectionFirstBlur{X,Y}VS`
 /// and `WaterReflectionBlurMergeVS`, which copy `v0.xy` to `SV_Position.xy` and read sample UVs

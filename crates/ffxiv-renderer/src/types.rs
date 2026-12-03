@@ -8,8 +8,9 @@ use crate::renderer::gpu_cache::{CbRole, SysTexRole};
 #[cfg(test)]
 pub use crate::scene::render_types::env_light_level_scale;
 pub use crate::scene::render_types::{
-    GlareQuality, GtaoQuality, OutputLutMode, RETAIL_SHADOW_BIAS_PARAM, RenderOptions, RenderStats,
-    ShadowCascades, ShadowLightLimit, ShadowResolution, ShadowSoftness, SsrQuality,
+    AtmosphereOptions, GlareQuality, GtaoQuality, OutputLutMode, PostFxOptions,
+    RETAIL_SHADOW_BIAS_PARAM, RenderOptions, RenderStats, SceneFilterOptions, ShadowCascades,
+    ShadowLightLimit, ShadowOptions, ShadowResolution, ShadowSoftness, SsrQuality,
     TextureAnisotropy, decode_ffxiv_gamma, encode_ffxiv_gamma, encode_instance_sky_vis,
     light_level_scale, sky_visibility_scale,
 };
@@ -60,16 +61,6 @@ pub struct BatchInstance {
     pub anim_chain: Vec<crate::scene::AnimChainStep>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BatchPass {
-    #[expect(
-        dead_code,
-        reason = "remediation: retain the opaque pass tag alongside the alternate material pass tags"
-    )]
-    Opaque,
-    Transparent,
-}
-
 #[derive(Clone)]
 pub(crate) struct PreparedSubPass {
     pub(crate) layout: ID3D11InputLayout,
@@ -113,11 +104,6 @@ pub struct PreparedBatch {
     pub(crate) directional_shaft: bool,
     pub(crate) is_decal: bool,
     pub(crate) uses_prev_instancing: bool,
-    #[expect(
-        dead_code,
-        reason = "remediation: retain the selected material dither flag in the prepared batch"
-    )]
-    pub(crate) has_dither_clip: bool,
     pub(crate) caustics_refract_rgb: [f32; 3],
     pub(crate) decal_param: [f32; 4],
     pub(crate) decal_mat0: [f32; 4],
@@ -125,11 +111,6 @@ pub struct PreparedBatch {
     pub(crate) vs_sys_srvs: Vec<(u32, crate::renderer::gpu_cache::VsSrvRole)>,
     pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
-    #[expect(
-        dead_code,
-        reason = "remediation: retain the pixel shader output count alongside the prepared bindings"
-    )]
-    pub(crate) ps_rt_count: u32,
     pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub(crate) max_srv_slot: u32,
     pub(crate) ps_samplers: [Option<ID3D11SamplerState>; 16],

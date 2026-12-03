@@ -6,7 +6,7 @@ use mirage_housing::editor::designs::DesignSummary;
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{self, ButtonTone, Thumb};
-use super::{EditorUiCommand, EditorUiContext, EditorUiState, draw_icon_tile};
+use super::{DesignCmd, EditorUiCommand, EditorUiContext, EditorUiState, draw_icon_tile};
 
 const CARD_GRID_GAP: f32 = theme::sp::M;
 const PREVIEW_ICON_SIDE: f32 = theme::thumb(Thumb::Card);
@@ -34,7 +34,7 @@ pub fn draw_designs_drawer(
     draw_designs_toolbar(ui, state, sel_count, commands);
     ui.add_space(theme::sp::M);
 
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let query = fold_text(&state.designs.search);
     let filtered: Vec<&DesignSummary> = data
         .designs
@@ -88,7 +88,7 @@ pub fn draw_designs_drawer(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = CARD_GRID_GAP;
         let avail_w = (ui.available_width() - theme::SCROLL_BAR_TOTAL_W).max(180.0);
-        let panel_px = super::panel_font_size_px(state.font_size_px);
+        let panel_px = super::panel_font_size_px(state.prefs.font_size_px);
         let min_card_w = (196.0 + (panel_px - 12.0).max(0.0) * 8.0).clamp(196.0, 244.0);
         let cols = ((avail_w + CARD_GRID_GAP) / (min_card_w + CARD_GRID_GAP))
             .floor()
@@ -137,7 +137,7 @@ fn draw_designs_toolbar(
     sel_count: usize,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let avail_w = ui.available_width().max(200.0);
     let sel_count_str = sel_count.to_string();
     let save_lbl = lang.tf("designs.save_selection", &[("count", &sel_count_str)]);
@@ -150,7 +150,7 @@ fn draw_designs_toolbar(
         .get(&egui::TextStyle::Button)
         .cloned()
         .unwrap_or_else(|| {
-            egui::FontId::proportional(super::panel_font_size_px(state.font_size_px))
+            egui::FontId::proportional(super::panel_font_size_px(state.prefs.font_size_px))
         });
     let measured_save_w = ui
         .painter()
@@ -239,11 +239,11 @@ fn draw_designs_toolbar(
 
     if submit_save && sel_count > 0 {
         let name = state.designs.new_name.trim().to_owned();
-        commands.push(EditorUiCommand::SaveCustomDesign { name });
+        commands.push(DesignCmd::SaveCustomDesign { name }.into());
         state.designs.new_name.clear();
     }
     if trigger_import {
-        commands.push(EditorUiCommand::ImportCustomDesigns);
+        commands.push(DesignCmd::ImportCustomDesigns.into());
     }
 }
 
@@ -307,7 +307,7 @@ fn draw_design_card(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let is_armed = matches!(data.placement_hint, Some(super::PlacementHint::Design{id,..}) if id == summary.id.as_str());
     let frame = if is_armed {
         theme::selected_section_frame()
@@ -434,7 +434,7 @@ fn draw_design_middle_row(
     is_confirming_delete: bool,
     state: &mut EditorUiState,
 ) -> (bool, bool) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     if is_renaming {
         let mut submit = false;
         let mut cancel = false;
@@ -487,7 +487,7 @@ fn draw_design_card_actions(
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let is_armed = match mode {
         DesignCardMode::Renaming {
             mut submit,
@@ -515,10 +515,13 @@ fn draw_design_card_actions(
             if submit {
                 let trimmed = state.designs.rename_buffer.trim().to_owned();
                 if !trimmed.is_empty() {
-                    commands.push(EditorUiCommand::RenameCustomDesign {
-                        id: summary.id.clone(),
-                        new_name: trimmed,
-                    });
+                    commands.push(
+                        DesignCmd::RenameCustomDesign {
+                            id: summary.id.clone(),
+                            new_name: trimmed,
+                        }
+                        .into(),
+                    );
                 }
                 state.designs.rename_id = None;
             } else if cancel {
@@ -538,7 +541,7 @@ fn draw_design_card_actions(
                 )
                 .clicked()
                 {
-                    commands.push(EditorUiCommand::DeleteCustomDesign(summary.id.clone()));
+                    commands.push(DesignCmd::DeleteCustomDesign(summary.id.clone()).into());
                     state.designs.confirm_delete_id = None;
                 }
                 if theme::toned_button(
@@ -577,9 +580,9 @@ fn draw_design_card_actions(
         },
     );
     if place_clicked {
-        commands.push(EditorUiCommand::ArmDesignGhost(summary.id.clone()));
-        state.bottom_dock_open = false;
-        state.catalog_fav_menu = None;
+        commands.push(DesignCmd::ArmDesignGhost(summary.id.clone()).into());
+        state.dock.bottom_dock_open = false;
+        state.modals.catalog_fav_menu = None;
     }
 }
 
@@ -590,7 +593,7 @@ fn draw_design_overflow_menu(
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let menu_id = ui.make_persistent_id(("mp_design_more_menu", &summary.id));
     let more_resp = theme::icon_btn(
         ui,
@@ -622,7 +625,7 @@ fn draw_design_overflow_menu(
             .on_hover_text(lang.t("designs.overwrite_tip"))
             .on_disabled_hover_text(lang.t("designs.overwrite_disabled_tip"));
             if ow_resp.clicked() {
-                commands.push(EditorUiCommand::OverwriteCustomDesign(summary.id.clone()));
+                commands.push(DesignCmd::OverwriteCustomDesign(summary.id.clone()).into());
                 ui.memory_mut(|m| m.close_popup());
             }
 

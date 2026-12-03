@@ -3,7 +3,7 @@ use crate::renderer::culling::dist_sq_point_to_aabb;
 use crate::renderer::culling::light_volume::union_rects;
 
 impl Renderer {
-    fn update_bank1_water_bounds(&mut self, frame: &FrameInputs<'_>) -> Option<RECT> {
+    fn update_bank1_water_bounds(&mut self, frame: &FrameInputs<'_>) -> Option<ScissorRect> {
         let FrameInputs {
             camera,
             frustum,
@@ -23,7 +23,7 @@ impl Renderer {
             width: w.max(1.0) as u32,
             height: h.max(1.0) as u32,
         };
-        let full_rect = RECT {
+        let full_rect = ScissorRect {
             left: 0,
             top: 0,
             right: sp.width as i32,
@@ -52,7 +52,7 @@ impl Renderer {
                 }
             }
             for inst in &batch.instances {
-                if !inst.visible || (!options.show_furniture && inst.is_furniture) {
+                if !inst.visible || (!options.scene.show_furniture && inst.is_furniture) {
                     continue;
                 }
                 if inst.clip_distance >= 1.0
@@ -93,7 +93,7 @@ impl Renderer {
         bounds.scissor
     }
 
-    fn bind_bank1_dir_targets(&self, vp: &D3D11_VIEWPORT, scissor: Option<RECT>) {
+    fn bind_bank1_dir_targets(&self, vp: &D3D11_VIEWPORT, scissor: Option<ScissorRect>) {
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
             Some(self.gpu.bank1.light_diff_rtv.clone()),
@@ -123,25 +123,25 @@ impl Renderer {
             self.gpu
                 .ctx
                 .RSSetState(&self.states.raster.cull_back_scissor);
-            self.gpu.ctx.RSSetScissorRects(Some(&[sc]));
+            self.gpu.ctx.RSSetScissorRects(Some(&[scissor_to_rect(sc)]));
             self.gpu.ctx.RSSetViewports(Some(&[*vp]));
-            self.gpu.ctx.IASetInputLayout(&self.native.dir_layout);
+            self.gpu.ctx.IASetInputLayout(&self.native.dir.layout);
             let vb_stride = 12u32;
             let vb_off = 0u32;
             self.gpu.ctx.IASetVertexBuffers(
                 0,
                 1,
-                Some(&Some(self.native.quad_vb.clone())),
+                Some(&Some(self.native.meshes.quad_vb.clone())),
                 Some(&vb_stride),
                 Some(&vb_off),
             );
             self.gpu
                 .ctx
-                .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
+                .IASetIndexBuffer(&self.native.meshes.quad_ib, DXGI_FORMAT_R16_UINT, 0);
             self.gpu
                 .ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.gpu.ctx.VSSetShader(&self.native.dir_vs, None);
+            self.gpu.ctx.VSSetShader(&self.native.dir.vs, None);
             self.gpu
                 .ctx
                 .VSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_common.clone())]));
@@ -164,7 +164,7 @@ impl Renderer {
             return Ok(());
         }
 
-        if options.is_indoor {
+        if options.atmosphere.is_indoor {
             if eval_env.fake_specular_count > 0 {
                 let lp_dummy = pack_directional_light_param(Vec3::Y, [0.0; 3], [0.0; 3]);
                 update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_dummy)?;
@@ -174,7 +174,7 @@ impl Renderer {
                     view,
                 );
                 update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_fake_specular, &fs_bytes)?;
-                let ps = &self.native.dir_fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
+                let ps = &self.native.dir.fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
                 // SAFETY: The indoor shader receives its fake-specular CB and samples Bank 1
                 // depth-copy/G-buffer views distinct from the two Bank 1 light outputs.
                 unsafe {
@@ -185,7 +185,7 @@ impl Renderer {
                             Some(self.scratch.cb_common.clone()),
                             Some(self.scratch.cb_camera.clone()),
                             Some(self.scratch.cb_dir_light.clone()),
-                            Some(self.scratch.cb_light_draw_semi.clone()),
+                            Some(self.states.cb_light_draw_semi.clone()),
                             Some(self.scratch.cb_fake_specular.clone()),
                         ]),
                     );
@@ -239,14 +239,14 @@ impl Renderer {
             // SAFETY: The outdoor directional shader uses Bank 1 depth-copy/G-buffer inputs and the
             // dummy occlusion/SSS views while drawing the prepared six-index quad.
             unsafe {
-                self.gpu.ctx.PSSetShader(&self.native.dir_ps, None);
+                self.gpu.ctx.PSSetShader(&self.native.dir.ps, None);
                 self.gpu.ctx.PSSetConstantBuffers(
                     0,
                     Some(&[
                         Some(self.scratch.cb_common.clone()),
                         Some(self.scratch.cb_camera.clone()),
                         Some(self.scratch.cb_dir_light.clone()),
-                        Some(self.scratch.cb_light_draw_semi.clone()),
+                        Some(self.states.cb_light_draw_semi.clone()),
                     ]),
                 );
                 self.gpu.ctx.PSSetShaderResources(
@@ -302,7 +302,7 @@ impl Renderer {
             gbuf_2: self.gpu.bank1.gbuf_srv[2].clone(),
             gbuf_3: self.states.dummy_occlusion_srv.clone(),
             gbuf_4: self.gpu.bank1.gbuf_srv[3].clone(),
-            light_draw_cb: self.scratch.cb_light_draw_semi.clone(),
+            light_draw_cb: self.states.cb_light_draw_semi.clone(),
         };
         self.render_local_lights_for_bank(frame, &bank, true)
     }

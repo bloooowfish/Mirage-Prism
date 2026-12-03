@@ -458,7 +458,7 @@ impl Renderer {
             rs_cull_none: &self.states.raster.cull_none,
             rs_wireframe: &self.states.raster.wireframe,
         };
-        let debug_wireframe = frame.options.debug_mode == 7;
+        let debug_wireframe = frame.options.scene.debug_mode == 7;
 
         // SAFETY: All 5 G-Buffer RTVs and `depth_dsv` are bound with `ds_gbuffer` Ref 0x20 (Chara/Model).
         unsafe {
@@ -545,7 +545,7 @@ impl Renderer {
             self.scene_gpu.env.is_indoor_housing && frame.eval_env.extra_ambient_intensity > 1e-4,
             |g| g.fixed_ambient,
         );
-        let debug_wireframe = frame.options.debug_mode == 7;
+        let debug_wireframe = frame.options.scene.debug_mode == 7;
         let comp_srvs = CharaCompositeSrvs {
             gbuf0: &self.gpu.targets.gbuf_srv[0],
             gbuf1: &self.gpu.targets.gbuf_srv[1],

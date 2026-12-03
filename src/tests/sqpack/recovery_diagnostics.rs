@@ -202,7 +202,7 @@ pub(super) fn check_exit_settings_failure(
     state: &mut crate::window::WindowState,
     window: &crate::window::NativeWindow,
 ) -> anyhow::Result<()> {
-    let settings_file = crate::settings::resolve_settings_path(state.editor.repo.root());
+    let settings_file = crate::settings::resolve_settings_path(state.editor.library.repo.root());
     std::fs::create_dir(&settings_file)?;
     state.settings.interface.verbose_logging = !state.settings.interface.verbose_logging;
     let err = crate::window::persist_settings_on_exit(state, window).unwrap_err();

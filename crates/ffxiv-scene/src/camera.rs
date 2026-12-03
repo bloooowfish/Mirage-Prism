@@ -91,7 +91,6 @@ impl Camera {
     }
 
     // Core public camera geometry helper used by debug-compare and downstream library consumers.
-    #[allow(dead_code)]
     pub fn look_target(&self, dist: f32) -> Vec3 {
         self.pos + self.forward() * dist
     }

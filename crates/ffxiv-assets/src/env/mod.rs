@@ -3,6 +3,7 @@ mod evaluate;
 mod glare;
 pub mod layout;
 mod lighting_keys;
+mod load;
 mod parse;
 mod sample;
 mod weather;
@@ -17,7 +18,7 @@ pub use layout::LvbEnvironment;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use layout::extract_lvb_weather_ids_u16;
 pub use lighting_keys::parse_envb_global_lighting_raw;
-pub use parse::load_zone_environment;
+pub use load::load_zone_environment;
 pub use weather::apply_envb_for_weather;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use weather::{apply_envb, collect_zone_weather_candidates};
@@ -208,12 +209,6 @@ pub struct EvaluatedEnv {
     pub sky_sh_g: [f32; 4],
     pub sky_sh_b: [f32; 4],
     pub color_filter: ColorFilterKey,
-    pub color_filter_strength: f32,
-    pub color_filter_saturation: f32,
-    pub color_filter_brightness: f32,
-    pub color_filter_contrast: f32,
-    pub color_filter_black_point: f32,
-    pub color_filter_white_point: f32,
     pub fog: FogKey,
     pub fog_enabled: bool,
     pub wind_dir_world: Vec3,
@@ -259,9 +254,11 @@ pub struct ZoneWeatherPreset {
     pub has_amb: bool,
     pub sky_vis_sh_l0: f32,
     pub amb_keyframes: Vec<AmbKeyframe>,
+    /// World-space L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]` (retail positive L1 convention).
     pub ambient_sh_r: [f32; 4],
     pub ambient_sh_g: [f32; 4],
     pub ambient_sh_b: [f32; 4],
+    /// World-space sky L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]`.
     pub sky_sh_samples: Vec<[[f32; 4]; 3]>,
     pub sky_sh_r: [f32; 4],
     pub sky_sh_g: [f32; 4],
@@ -396,115 +393,35 @@ pub struct ZoneEnvironment {
     pub amb_path: Option<String>,
     pub env_map_path: Option<String>,
     pub lvb_weather_ids: [u16; 32],
-    pub active_weather_slot: usize,
-    pub active_weather_id: u16,
     pub lvb_environment: Option<LvbEnvironment>,
     pub env_spaces: Vec<ZoneEnvSpace>,
     pub env_locations: Vec<ZoneEnvLocation>,
-    /// World-space L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]` (retail positive L1 convention).
-    pub ambient_sh_r: [f32; 4],
-    pub ambient_sh_g: [f32; 4],
-    pub ambient_sh_b: [f32; 4],
-    /// World-space sky L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]`.
-    pub sky_set_id: u16,
-    pub sky_sh_samples: Vec<[[f32; 4]; 3]>,
-    pub sky_sh_r: [f32; 4],
-    pub sky_sh_g: [f32; 4],
-    pub sky_sh_b: [f32; 4],
-    pub sky_vis_sh_l0: f32,
-    pub amb_keyframes: Vec<AmbKeyframe>,
-    pub sunlight_color_linear: [f32; 3],
-    pub sunlight_intensity: f32,
-    pub ambient_scale: f32,
-    pub ambient_saturation: f32,
     pub reflection_intensity: f32,
-    pub tonemap_curve_blend: f32,
-    pub tonemap_blend: f32,
-    pub tonemap_adapt_rate: f32,
-    pub tonemap_key_lum: f32,
-    pub tonemap_min_exp: f32,
-    pub tonemap_max_exp: f32,
-    pub tonemap_exposure: f32,
-    pub color_filter_strength: f32,
-    pub color_filter_saturation: f32,
-    pub color_filter_brightness: f32,
-    pub color_filter_contrast: f32,
-    pub color_filter_black_point: f32,
-    pub color_filter_white_point: f32,
-    pub lighting_keys: Vec<GlobalLightingKey>,
-    pub fake_specular_keys: Vec<FakeSpecularKey>,
-    pub tonemap_keys: Vec<ToneMapKey>,
-    pub color_filter_keys: Vec<ColorFilterKey>,
-    pub fog_keys: Vec<FogKey>,
-    pub wind_keys: Vec<WindKey>,
-    pub glare: GlareTimeline,
-    pub lightshaft_keys: Vec<LightShaftKey>,
-    pub rain_keys: Vec<PrecipitationKey>,
-    pub snow_keys: Vec<PrecipitationKey>,
+    pub active: ZoneWeatherPreset,
     pub weather_presets: Vec<ZoneWeatherPreset>,
 }
 
 impl Default for ZoneEnvironment {
     fn default() -> Self {
-        // Warm interior defaults matching territory 1251 (h1i3 / evl10854176.amb)
-        let ambient_sh_r = [-0.000359, -0.127460, 0.000236, 0.363627];
-        let ambient_sh_g = [-0.000308, -0.112590, 0.000156, 0.276368];
-        let ambient_sh_b = [-0.000214, -0.096126, 0.000086, 0.197175];
-        let mut env = Self {
-            is_indoor_housing: true,
+        let neutral_sh = [0.0, 0.0, 0.0, 0.25];
+        Self {
+            is_indoor_housing: false,
             envb_path: None,
             light_clip_path: None,
             amb_path: None,
             env_map_path: None,
             lvb_weather_ids: [0; 32],
-            active_weather_slot: 0,
-            active_weather_id: 2,
             lvb_environment: None,
             env_spaces: Vec::new(),
             env_locations: Vec::new(),
-            ambient_sh_r,
-            ambient_sh_g,
-            ambient_sh_b,
-            sky_set_id: 0,
-            sky_sh_samples: Vec::new(),
-            sky_sh_r: [0.0; 4],
-            sky_sh_g: [0.0; 4],
-            sky_sh_b: [0.0; 4],
-            sky_vis_sh_l0: 0.0,
-            amb_keyframes: Vec::new(),
-            sunlight_color_linear: [0.55, 0.50, 0.44],
-            sunlight_intensity: 0.90,
-            ambient_scale: 1.5,
-            ambient_saturation: 0.6,
             reflection_intensity: 1.0,
-            tonemap_curve_blend: 0.95,
-            tonemap_blend: 0.10,
-            tonemap_adapt_rate: 2.0,
-            tonemap_key_lum: 0.30,
-            tonemap_min_exp: 1.0,
-            tonemap_max_exp: 3.0,
-            tonemap_exposure: 1.0,
-            color_filter_strength: 0.0,
-            color_filter_saturation: 0.0,
-            color_filter_brightness: 0.0,
-            color_filter_contrast: 0.0,
-            color_filter_black_point: 0.0,
-            color_filter_white_point: 1.0,
-            lighting_keys: Vec::new(),
-            fake_specular_keys: Vec::new(),
-            tonemap_keys: Vec::new(),
-            color_filter_keys: Vec::new(),
-            fog_keys: Vec::new(),
-            wind_keys: Vec::new(),
-            glare: GlareTimeline::default(),
-            lightshaft_keys: Vec::new(),
-            rain_keys: Vec::new(),
-            snow_keys: Vec::new(),
+            active: ZoneWeatherPreset {
+                ambient_sh_r: neutral_sh,
+                ambient_sh_g: neutral_sh,
+                ambient_sh_b: neutral_sh,
+                ..ZoneWeatherPreset::default()
+            },
             weather_presets: Vec::new(),
-        };
-        let noon = env.evaluate(12.0);
-        env.sunlight_color_linear = noon.key_light_rgb;
-        env.sunlight_intensity = noon.key_light_intensity;
-        env
+        }
     }
 }

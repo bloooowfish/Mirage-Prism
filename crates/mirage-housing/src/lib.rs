@@ -7,21 +7,19 @@ use ffxiv_assets as assets;
 use ffxiv_assets::diag;
 use ffxiv_scene as scene;
 
+pub mod app_config;
 pub mod catalog;
 pub mod db;
 pub mod diagnostics;
 pub mod editor;
-pub mod ffxiv_cfg;
-pub mod game_path;
 pub mod housing_assets;
 pub mod housing_scene;
 pub mod i18n;
-pub mod icon_loader;
-pub mod keybinds;
-pub mod settings;
+pub mod model;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_fixtures;
-pub mod ui_prefs;
+
+pub use app_config::{ffxiv_cfg, game_path, keybinds, settings, ui_prefs};
 
 #[cfg(test)]
 mod tests;

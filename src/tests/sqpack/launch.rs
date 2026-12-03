@@ -10,7 +10,7 @@ use crate::tests::fixtures::game_dir;
 
 #[test]
 fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> Result<()> {
-    let temp = super::m4_stress::TempDir::new("launch-overrides");
+    let temp = super::mansion_live_edit_stress::TempDir::new("launch-overrides");
     let root = temp.path();
     let repo = PresetRepository::open(root.to_owned())?;
     let mut source = PresetDocument::new_blank(
@@ -77,15 +77,18 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
             .contains_key(&SceneOwner::Placed(owner).to_owner_tag())
     );
     assert!(
-        !options.show_furniture
-            && !options.enable_vfx
-            && !options.enable_shadows
-            && !options.enable_bloom
+        !options.scene.show_furniture
+            && !options.scene.enable_vfx
+            && !options.shadow.enabled
+            && !options.postfx.enable_bloom
     );
-    assert_eq!(options.weather_id, interactive.env.active_weather_id);
-    assert_eq!(options.eorzea_hour, 12.0);
-    assert_eq!(options.max_fps, 144);
-    let (empty, headless) = crate::prepare_headless_scene(&args, &mut assets)?;
+    assert_eq!(
+        options.atmosphere.weather_id,
+        interactive.env.active.weather_id
+    );
+    assert_eq!(options.atmosphere.eorzea_hour, 12.0);
+    assert_eq!(options.scene.max_fps, 144);
+    let (empty, headless) = crate::headless::prepare_headless_scene(&args, &mut assets)?;
     assert!(
         !empty
             .owner_worlds
@@ -93,23 +96,29 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
     );
     assert!(!empty.draw_items.is_empty());
     assert_eq!(
-        (headless.weather_id, headless.eorzea_hour),
-        (options.weather_id, options.eorzea_hour)
+        (
+            headless.atmosphere.weather_id,
+            headless.atmosphere.eorzea_hour
+        ),
+        (
+            options.atmosphere.weather_id,
+            options.atmosphere.eorzea_hour
+        )
     );
     let unmodified = parse_args(base.into_iter().map(str::to_owned))?;
     assert!(crate::interactive_camera(&unmodified, &prefs.camera).is_retail_default_fov());
-    let (normal, normal_opts) = crate::prepare_headless_scene(&unmodified, &mut assets)?;
+    let (normal, normal_opts) = crate::headless::prepare_headless_scene(&unmodified, &mut assets)?;
     assert!(
         normal
             .owner_worlds
             .contains_key(&SceneOwner::Placed(owner).to_owner_tag())
     );
-    assert_eq!(normal_opts.eorzea_hour, 3.5);
+    assert_eq!(normal_opts.atmosphere.eorzea_hour, 3.5);
     assert!(
-        normal_opts.show_furniture
-            && normal_opts.enable_vfx
-            && normal_opts.enable_shadows
-            && normal_opts.enable_bloom
+        normal_opts.scene.show_furniture
+            && normal_opts.scene.enable_vfx
+            && normal_opts.shadow.enabled
+            && normal_opts.postfx.enable_bloom
     );
     assert_eq!(std::fs::read(path)?, bytes);
     assert_eq!(std::fs::read(settings_file)?, prefs_bytes);
@@ -133,7 +142,7 @@ fn table_preview_and_db_empty_room_keep_separate_scene_builders() -> Result<()> 
         .into_iter()
         .map(str::to_owned),
     )?;
-    let (table, _) = crate::prepare_headless_scene(&table_args, &mut assets)?;
+    let (table, _) = crate::headless::prepare_headless_scene(&table_args, &mut assets)?;
     assert!(table.draw_items.iter().any(|draw| matches!(
         SceneOwner::from_owner_tag(draw.owner),
         Some(SceneOwner::Placed(_))
@@ -151,8 +160,8 @@ fn table_preview_and_db_empty_room_keep_separate_scene_builders() -> Result<()> 
         .into_iter()
         .map(str::to_owned),
     )?;
-    let (empty, options) = crate::prepare_headless_scene(&db_args, &mut assets)?;
-    assert!(!options.show_furniture);
+    let (empty, options) = crate::headless::prepare_headless_scene(&db_args, &mut assets)?;
+    assert!(!options.scene.show_furniture);
     assert!(!empty.draw_items.is_empty());
     assert!(
         empty

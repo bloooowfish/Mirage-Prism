@@ -167,8 +167,8 @@ fn debug_compare_state_decoding_and_capture_formatting() {
 
     use crate::debug_compare::ffxiv_sync::decode_client_time_eorzea_hour;
     use crate::debug_compare::{format_compare_cli_args, format_debug_capture_filename};
-    use crate::renderer::RenderOptions;
     use crate::renderer::camera::Camera;
+    use crate::renderer::{AtmosphereOptions, PostFxOptions, RenderOptions};
 
     assert!((decode_client_time_eorzea_hour(67_500, 0, false) - 18.75).abs() < 1e-5);
     assert!((decode_client_time_eorzea_hour(10_000, 43_200, true) - 12.0).abs() < 1e-5);
@@ -177,9 +177,15 @@ fn debug_compare_state_decoding_and_capture_formatting() {
     let mut cam = Camera::look_at(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, -7.0));
     cam.set_hfov_deg(90.0);
     let mut opts = RenderOptions {
-        eorzea_hour: 18.75,
-        light_level: 4, // UI brightness 1
-        enable_housing_ssao: true,
+        atmosphere: AtmosphereOptions {
+            eorzea_hour: 18.75,
+            light_level: 4, // UI brightness 1
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: true,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let cli = format_compare_cli_args(&cam, &opts);
@@ -190,15 +196,15 @@ fn debug_compare_state_decoding_and_capture_formatting() {
     let fname = format_debug_capture_filename(&cam, &opts, 123456);
     assert_eq!(fname, "shot-et1845-b1-ssao1-fov90.0-123456.png");
 
-    opts.enable_housing_ssao = false;
-    opts.eorzea_hour = 24.0;
+    opts.postfx.enable_housing_ssao = false;
+    opts.atmosphere.eorzea_hour = 24.0;
     let fname_wrap = format_debug_capture_filename(&cam, &opts, 999);
     assert_eq!(fname_wrap, "shot-et0000-b1-ssao0-fov90.0-999.png");
     assert!(format_compare_cli_args(&cam, &opts).ends_with(" --no-housing-ssao"));
 
-    opts.weather_id = 7;
-    opts.enable_housing_ssao = true;
-    opts.eorzea_hour = 18.75;
+    opts.atmosphere.weather_id = 7;
+    opts.postfx.enable_housing_ssao = true;
+    opts.atmosphere.eorzea_hour = 18.75;
     assert_eq!(
         format_compare_cli_args(&cam, &opts),
         "--cam 1.000,2.000,3.000 --look 1.000,2.000,-7.000 --fov 90.00 --eorzea-time 18.75 --light-level 4 --weather 7"
@@ -428,10 +434,16 @@ fn debug_compare_upscaler_info_only_and_one_click_match() {
 
         assert!(!format_upscaler_metadata(&upscaler).is_empty());
         let mut opts = RenderOptions {
-            weather_id: 2,
-            enable_taa: true,
-            enable_fxaa: false,
-            enable_godrays: true,
+            atmosphere: crate::renderer::AtmosphereOptions {
+                weather_id: 2,
+                ..Default::default()
+            },
+            postfx: crate::renderer::PostFxOptions {
+                enable_taa: true,
+                enable_fxaa: false,
+                enable_godrays: true,
+                ..Default::default()
+            },
             ..RenderOptions::default()
         };
         let pre = evaluate_option_parity(&sample, &opts, &catalog);
@@ -445,16 +457,16 @@ fn debug_compare_upscaler_info_only_and_one_click_match() {
 
         let applied = apply_client_options_to_app(&sample, &mut opts, &catalog);
         assert_eq!(applied.weather_skipped_unsupported, Some(7));
-        assert_eq!(opts.weather_id, 2); // Preserved unsupported zone weather
-        assert!((opts.gamma - 0.90).abs() < 1e-4);
-        assert!(opts.enable_gtao && opts.gtao_quality == GtaoQuality::Medium);
-        assert_eq!(opts.ssr_quality, SsrQuality::Low);
-        assert!(!opts.enable_bloom && opts.enable_dof && opts.enable_vignette);
-        assert!(!opts.enable_housing_ssao);
-        assert!((opts.eorzea_hour - 15.5).abs() < 1e-4);
-        assert_eq!(opts.light_level, 2);
+        assert_eq!(opts.atmosphere.weather_id, 2); // Preserved unsupported zone weather
+        assert!((opts.postfx.gamma - 0.90).abs() < 1e-4);
+        assert!(opts.postfx.enable_gtao && opts.postfx.gtao_quality == GtaoQuality::Medium);
+        assert_eq!(opts.postfx.ssr_quality, SsrQuality::Low);
+        assert!(!opts.postfx.enable_bloom && opts.postfx.enable_dof && opts.postfx.enable_vignette);
+        assert!(!opts.postfx.enable_housing_ssao);
+        assert!((opts.atmosphere.eorzea_hour - 15.5).abs() < 1e-4);
+        assert_eq!(opts.atmosphere.light_level, 2);
         // TAA / FXAA / Godrays MUST remain untouched
-        assert!(opts.enable_taa && !opts.enable_fxaa && opts.enable_godrays);
+        assert!(opts.postfx.enable_taa && !opts.postfx.enable_fxaa && opts.postfx.enable_godrays);
 
         let post = evaluate_option_parity(&sample, &opts, &catalog);
         assert_eq!(post.diff_count, 0);
@@ -556,8 +568,8 @@ fn debug_compare_write_planner_snapshot_diff_and_restore_lifecycle() {
         ClientGraphicsSample, ClientIndoorSample, ClientTimeSample, ClientUpscalerInfo,
         ClientWeatherSample, extract_camera_from_ffxiv_matrices,
     };
-    use crate::renderer::RenderOptions;
     use crate::renderer::camera::Camera;
+    use crate::renderer::{AtmosphereOptions, PostFxOptions, RenderOptions};
     use glam::Vec3;
 
     let day3 = 3 * 86_400;
@@ -624,10 +636,16 @@ fn debug_compare_write_planner_snapshot_diff_and_restore_lifecycle() {
 
     let mut planner = ClientWritePlanner::default();
     let opts = RenderOptions {
-        eorzea_hour: 18.0,
-        weather_id: 7,
-        light_level: 5,
-        enable_housing_ssao: false,
+        atmosphere: AtmosphereOptions {
+            eorzea_hour: 18.0,
+            weather_id: 7,
+            light_level: 5,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: false,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     assert!(!planner.state.enabled);

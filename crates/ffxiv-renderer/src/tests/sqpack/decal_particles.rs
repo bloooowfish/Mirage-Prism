@@ -36,13 +36,13 @@ fn decal(vfx: &VfxRenderer, count: u8, gbuffer: bool, persistent: bool) -> VfxDe
             gbuffer_decal: gbuffer,
             scaling_scale: 1,
         },
-        spawn_on_start: !persistent,
-        emit_count: count,
-        life_frames: 120.0,
-        scale: [1.; 2],
         ..Default::default()
     };
-    desc.emit.create_prob = 100.0;
+    desc.resolved.spawn_on_start = !persistent;
+    desc.resolved.emit_count = count;
+    desc.resolved.emit.create_prob = 100.0;
+    desc.curves.life_frames = 120.0;
+    desc.render.scale = [1.; 2];
     let pool = EmitterPoolState::new_prewarmed(&desc, 1, 123);
     assert_eq!(pool.is_persistent, persistent);
     VfxDecalDraw {
@@ -56,7 +56,7 @@ fn decal(vfx: &VfxRenderer, count: u8, gbuffer: bool, persistent: bool) -> VfxDe
         scaling_scale: 1.,
         tc1_srv: vfx.white_srv.clone(),
         extra: VfxExtraTexSrvs::default(),
-        render_bucket: desc.render_bucket,
+        render_bucket: desc.render.render_bucket,
         tint_rgba: [1.; 4],
         from_furniture: false,
         is_chandelier: false,
@@ -123,7 +123,7 @@ fn stage4_sqpack_decal_particle_transform_color_age_and_birth_inheritance_are_in
         let mut color = EmitterColor::default();
         color.alpha.keys = vec![(0., 0.), (10., 1.)];
         color.rgb.keys = vec![(0., [1., 0., 0.]), (10., [0., 0., 1.])];
-        draw.desc.parent_colors = vec![ParentColorSource {
+        draw.desc.resolved.parent_colors = vec![ParentColorSource {
             mode: ColorInheritance::AtBirth,
             color: Arc::new(color),
             start: 0.,

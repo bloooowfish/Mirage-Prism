@@ -3,10 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ffxiv_cfg::{
-    FfxivCfgEdition, FfxivCfgNoticeKind, build_ffxiv_cfg_import_plan, discover_ffxiv_cfg_files_in,
-    load_ffxiv_cfg, parse_ffxiv_cfg,
+    FfxivCfgEdition, FfxivCfgNoticeDetail, FfxivCfgNoticeKind, build_ffxiv_cfg_import_plan,
+    discover_ffxiv_cfg_files_in, load_ffxiv_cfg, parse_ffxiv_cfg,
 };
-use crate::i18n::UiLanguage;
 use crate::scene::render_types::{
     GlareQuality, GtaoQuality, OutputLutMode, ShadowCascades, ShadowLightLimit, ShadowResolution,
     ShadowSoftness, SsrQuality, TextureAnisotropy,
@@ -166,7 +165,6 @@ fn maps_full_client_config_display_and_graphics() {
         &cfg,
         DisplaySettings::default(),
         GraphicsSettings::default(),
-        UiLanguage::En,
     );
 
     assert_eq!(
@@ -220,17 +218,24 @@ fn maps_upscaler_notices_and_omits_unchanged_fields() {
         &cfg,
         DisplaySettings::default(),
         GraphicsSettings::default(),
-        UiLanguage::En,
     );
 
     assert!(plan.notices.iter().any(|n| {
         n.kind == FfxivCfgNoticeKind::Approximate
-            && n.message.contains("144Hz")
-            && n.message.contains("144 FPS")
+            && n.detail
+                == FfxivCfgNoticeDetail::FpsDivider {
+                    refresh: 144,
+                    fps: 144,
+                }
     }));
     assert!(plan.notices.iter().any(|n| {
         n.kind == FfxivCfgNoticeKind::Unsupported
-            && n.message.contains("NVIDIA DLSS (85%, Dynamic)")
+            && n.detail
+                == FfxivCfgNoticeDetail::UpscalerNative {
+                    upscaler: "NVIDIA DLSS",
+                    scale: 85,
+                    dynamic: true,
+                }
     }));
     assert!(plan.unchanged_count >= 1);
 
@@ -240,7 +245,6 @@ fn maps_upscaler_notices_and_omits_unchanged_fields() {
         &cfg,
         plan.target_display,
         plan.target_graphics,
-        UiLanguage::En,
     );
     assert!(second.display_changes.is_empty());
     assert!(second.graphics_changes.is_empty());
@@ -268,10 +272,17 @@ fn maps_colorblind_types_explicitly_without_cast_swap_and_fsr_divider_modes() {
             &cfg,
             DisplaySettings::default(),
             GraphicsSettings::default(),
-            UiLanguage::En,
         );
         assert_eq!(plan.target_graphics.output_lut_mode, expected_mode);
-        assert!(plan.notices.iter().any(|n| n.message.contains("AMD FSR")));
+        assert!(plan.notices.iter().any(|n| {
+            matches!(
+                n.detail,
+                FfxivCfgNoticeDetail::UpscalerNative {
+                    upscaler: "AMD FSR",
+                    ..
+                }
+            )
+        }));
     }
 
     let div_txt = "<FINAL FANTASY XIV Config File>\n\
@@ -286,7 +297,6 @@ fn maps_colorblind_types_explicitly_without_cast_swap_and_fsr_divider_modes() {
         &cfg,
         DisplaySettings::default(),
         GraphicsSettings::default(),
-        UiLanguage::En,
     );
     assert_eq!(plan.target_display.mode, DisplayModeSetting::Windowed);
     assert_eq!(plan.target_display.max_fps, 30);

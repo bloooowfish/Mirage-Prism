@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 
 use crate::renderer::d3d_helpers::{
-    create_alpha_blend_state_hdr, create_dynamic_cb, create_rasterizer_state, create_rt_target,
-    update_dynamic_buffer,
+    RasterizerDescSpec, create_alpha_blend_state_hdr, create_dynamic_cb, create_rasterizer_state,
+    create_rt_target, update_dynamic_buffer,
 };
 use crate::renderer::shaders::compile_hlsl;
 
@@ -94,13 +94,15 @@ fn transparent_panels_blend_in_global_order_on_d3d11() -> Result<()> {
     let blend = create_alpha_blend_state_hdr(&device)?;
     let raster = create_rasterizer_state(
         &device,
-        D3D11_FILL_SOLID,
-        D3D11_CULL_NONE,
-        false,
-        false,
-        0,
-        0.,
-        0.,
+        RasterizerDescSpec {
+            fill: D3D11_FILL_SOLID,
+            cull: D3D11_CULL_NONE,
+            front_ccw: false,
+            scissor: false,
+            depth_bias: 0,
+            depth_bias_clamp: 0.,
+            slope_bias: 0.,
+        },
     )?;
     let tint = create_dynamic_cb(&device, 16)?;
     let vs_code = compile_hlsl(PANELS, "vs", "vs_5_0")?;

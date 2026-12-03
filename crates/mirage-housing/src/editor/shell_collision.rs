@@ -4,12 +4,10 @@ use super::placement_bounds::{INTERIOR_SPHERE_RADIUS, PlacementBounds, clamp_to_
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
 use crate::housing_scene::ids::{HouseSize, ZoneScope};
+pub use crate::housing_scene::input::{
+    DEFAULT_ITEM_COLLISION_RADIUS, compute_item_collision_radius,
+};
 use crate::scene::collision::ShellCollisionData;
-
-/// Fallback horizontal collision radius when an item's local bounds are unavailable.
-pub const DEFAULT_ITEM_COLLISION_RADIUS: f32 = 0.25;
-const MIN_ITEM_COLLISION_RADIUS: f32 = 0.08;
-const MAX_ITEM_COLLISION_RADIUS: f32 = 2.50;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ShellCollisionCheckInput {
@@ -91,25 +89,6 @@ fn shifted_design_transforms(inputs: &[ShellCollisionCheckInput], delta: Vec3) -
             rotation_rad: input.yaw_rad,
         })
         .collect()
-}
-
-/// Retail `ffxiv_dx11.exe` `sub_14072F530` collision radius: `fminf(half_x, half_z)`.
-pub fn compute_item_collision_radius(bounds_min: Vec3, bounds_max: Vec3) -> f32 {
-    if !bounds_min.is_finite()
-        || !bounds_max.is_finite()
-        || bounds_max.x < bounds_min.x
-        || bounds_max.z < bounds_min.z
-    {
-        return DEFAULT_ITEM_COLLISION_RADIUS;
-    }
-    let half_x = 0.5 * (bounds_max.x - bounds_min.x);
-    let half_z = 0.5 * (bounds_max.z - bounds_min.z);
-    if half_x <= 1e-4 && half_z <= 1e-4 {
-        return DEFAULT_ITEM_COLLISION_RADIUS;
-    }
-    half_x
-        .min(half_z)
-        .clamp(MIN_ITEM_COLLISION_RADIUS, MAX_ITEM_COLLISION_RADIUS)
 }
 
 /// Evaluates whether placing or moving an item at `input` violates retail 7.58 server limits.

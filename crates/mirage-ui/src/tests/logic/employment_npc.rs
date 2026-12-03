@@ -11,14 +11,14 @@ use crate::catalog::employment_npc::{
     EmploymentNpcRaceOption, EmploymentNpcVariantChoice, resolve_permit_variant_in_options,
 };
 use crate::catalog::types::{CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior};
-use crate::db::{EmploymentNpcVariant, FurnitureObjectData};
 use crate::housing_assets::npc::{
     EmploymentNpcListTable, EmploymentNpcSubrow, ResolvedEmploymentNpcEntry, clean_race_label,
     deterministic_idle_phase, resolve_enpc_in_list,
 };
 use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::model::{EmploymentNpcVariant, FurnitureObjectData};
 use crate::ui::editor::inspector_panel::{build_npc_permit_custom_data_cmd, draw_inspector_panel};
-use crate::ui::editor::{EditorUiCommand, EditorUiContext, EditorUiState};
+use crate::ui::editor::{AppearanceCmd, EditorUiCommand, EditorUiContext, EditorUiState};
 use crate::ui::icon_atlas::IconAtlasCache;
 use mirage_housing::editor::EditorSession;
 use mirage_housing::editor::delta::SceneDelta;
@@ -481,12 +481,12 @@ fn quick_no_assets_employment_npc_inspector_vm_and_undo_redo() {
     let cmd = build_npc_permit_custom_data_cmd(obj, &catalog, 1, 5, 1)
         .expect("must emit SetObjectCustomData");
     match cmd {
-        EditorUiCommand::SetObjectCustomData {
+        EditorUiCommand::Appearance(AppearanceCmd::SetObjectCustomData {
             id,
             material_item_key,
             sgb_state,
             object_data,
-        } => {
+        }) => {
             assert_eq!(id, human_id);
             assert_eq!(
                 object_data.npc_variant,
@@ -533,7 +533,7 @@ fn quick_no_assets_employment_npc_inspector_vm_and_undo_redo() {
     let tmp = TempRepoDir::new("inspector");
     let repo = PresetRepository::open(tmp.0.clone()).expect("open repo");
     let mut ui_state = EditorUiState::new();
-    ui_state.ui_lang = crate::i18n::UiLanguage::En;
+    ui_state.prefs.ui_lang = crate::i18n::UiLanguage::En;
 
     for (oid, expected_race, expect_gender_buttons) in [
         (human_id, "Au Ra", true),

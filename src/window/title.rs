@@ -101,7 +101,7 @@ pub(super) fn format_title(
     format_clean_title(
         &state.editor.session.document.meta.name,
         state.editor.session.is_dirty(),
-        state.editor.arbitrator.mode(),
+        state.editor.viewport.arbitrator.mode(),
     )
 }
 
@@ -117,13 +117,13 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
         items_used: budget.used,
         items_limit: budget.limit,
         draws: renderer.last_draw_calls(),
-        light_level: state.options.light_level,
-        eorzea_hour: state.options.eorzea_hour,
-        debug_mode: state.options.debug_mode,
+        light_level: state.options.atmosphere.light_level,
+        eorzea_hour: state.options.atmosphere.eorzea_hour,
+        debug_mode: state.options.scene.debug_mode,
         camera_pos: [state.camera.pos.x, state.camera.pos.y, state.camera.pos.z],
         window_active: state.window_active,
         limit_inactive_fps: state.limit_inactive_fps,
-        max_fps: state.options.max_fps,
+        max_fps: state.options.scene.max_fps,
         sprint_active: state.sprint.active,
         compare_sync_controlling: state.debug_compare.is_sync_controlling_camera(),
         compare_sync_enabled: state.debug_compare.is_sync_enabled(),
@@ -133,7 +133,7 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
     format_debug_title(
         &state.editor.session.document.meta.name,
         state.editor.session.is_dirty(),
-        state.editor.arbitrator.mode(),
+        state.editor.viewport.arbitrator.mode(),
         &telemetry,
     )
 }

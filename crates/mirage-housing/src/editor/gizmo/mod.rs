@@ -1,9 +1,14 @@
+mod drag_solve;
 mod screen_2d;
 
 use std::f32::consts::PI;
 
 use glam::{Quat, Vec3};
 
+pub use self::drag_solve::{
+    GizmoDragInput, GizmoDragSolution, axis_dir_for_handle, plane_normal_for_handle,
+    solve_gizmo_drag_entries,
+};
 pub use self::screen_2d::{
     ProjectedGizmo2D, ProjectedGizmoAxis2D, ProjectedGizmoPlane2D, hit_test_gizmo_2d,
     project_gizmo_2d, project_world_to_viewport,

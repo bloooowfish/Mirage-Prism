@@ -1,9 +1,9 @@
 use glam::{Mat4, Vec3, Vec4};
-use windows::Win32::Foundation::RECT;
 
 use super::transform_aabb;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::omni_shadow::compute_plane_skew;
+use crate::renderer::params::ScissorRect;
 use crate::scene::{SceneLight, SceneLightShape};
 
 pub(crate) const CONE_SEGMENTS: usize = 16;
@@ -435,7 +435,7 @@ impl CachedLightGeom {
 
 #[derive(Default)]
 pub(crate) struct Bank1WaterBounds {
-    pub(crate) scissor: Option<RECT>,
+    pub(crate) scissor: Option<ScissorRect>,
     pub(crate) fullscreen: bool,
     pub(crate) union_min: Vec3,
     pub(crate) union_max: Vec3,
@@ -585,9 +585,9 @@ pub(crate) fn project_obb_scissor(
     corners: &[Vec3; 8],
     sp: ScissorProjection,
     camera_inside: bool,
-) -> Option<RECT> {
+) -> Option<ScissorRect> {
     if camera_inside {
-        return Some(RECT {
+        return Some(ScissorRect {
             left: 0,
             top: 0,
             right: sp.width as i32,
@@ -650,7 +650,7 @@ pub(crate) fn project_obb_scissor(
     if right <= left || bottom <= top {
         return None;
     }
-    Some(RECT {
+    Some(ScissorRect {
         left,
         top,
         right,
@@ -663,7 +663,7 @@ pub(crate) fn project_aabb_scissor(
     max: Vec3,
     sp: ScissorProjection,
     cam_pos: Vec3,
-) -> Option<RECT> {
+) -> Option<ScissorRect> {
     let pad = sp.near * 2.0 + 0.05;
     let inside = cam_pos.x >= min.x - pad
         && cam_pos.x <= max.x + pad
@@ -684,8 +684,8 @@ pub(crate) fn project_aabb_scissor(
     project_obb_scissor(&corners, sp, inside)
 }
 
-pub(crate) fn union_rects(a: RECT, b: RECT) -> RECT {
-    RECT {
+pub(crate) fn union_rects(a: ScissorRect, b: ScissorRect) -> ScissorRect {
+    ScissorRect {
         left: a.left.min(b.left),
         top: a.top.min(b.top),
         right: a.right.max(b.right),
@@ -693,12 +693,12 @@ pub(crate) fn union_rects(a: RECT, b: RECT) -> RECT {
     }
 }
 
-pub(crate) fn intersect_rects(a: RECT, b: RECT) -> Option<RECT> {
+pub(crate) fn intersect_rects(a: ScissorRect, b: ScissorRect) -> Option<ScissorRect> {
     let left = a.left.max(b.left);
     let top = a.top.max(b.top);
     let right = a.right.min(b.right);
     let bottom = a.bottom.min(b.bottom);
-    (right > left && bottom > top).then_some(RECT {
+    (right > left && bottom > top).then_some(ScissorRect {
         left,
         top,
         right,

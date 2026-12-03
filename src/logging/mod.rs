@@ -214,7 +214,7 @@ pub(crate) fn init(mode: &'static str) -> LogGuard {
     tracing::info!(target: "mirage_prism::startup", phase = "startup", mode, version = VERSION,
         build_id = BUILD_ID, profile = PROFILE, pid = std::process::id(),
         os = %format_args!("Windows {}.{}.{}", os.major, os.minor, os.build),
-        arch = std::env::consts::ARCH, locale = crate::i18n::detect_win32_ui_lang_id(), "Session started");
+        arch = std::env::consts::ARCH, locale = crate::window::detect_win32_ui_lang_id(), "Session started");
     LogGuard {
         runtime: Some(rt),
         writer,

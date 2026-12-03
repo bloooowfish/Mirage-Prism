@@ -1,5 +1,6 @@
 use super::*;
 use crate::editor::document::{ExteriorSection, PlacedObject};
+use crate::renderer::Renderer;
 
 #[test]
 fn stage2_recovery_prompt_counts_the_outdoor_furniture_before_any_edit() -> anyhow::Result<()> {
@@ -28,6 +29,7 @@ fn stage2_recovery_prompt_counts_the_outdoor_furniture_before_any_edit() -> anyh
     let editor = EditorRuntime::new(&assets, repo, saved, 256, 144, &AppSettings::default());
     let actual = editor
         .ui_state
+        .modals
         .recovery_prompt
         .as_ref()
         .map(|prompt| prompt.object_count);
@@ -41,7 +43,7 @@ fn stage2_recovery_prompt_counts_the_outdoor_furniture_before_any_edit() -> anyh
 fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk()
 -> anyhow::Result<()> {
     use crate::editor::scene_adapter::SceneInput;
-    use crate::ui::editor::EditorUiCommand;
+    use crate::ui::editor::{EditorUiCommand, PresetCmd};
     let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
     let root = std::env::temp_dir().join(format!(
         "mirage-dirty-recovery-{}-{}",
@@ -83,9 +85,11 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
     let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
     let mut settings = AppSettings::default();
     let mut editor = EditorRuntime::new(&assets, repo, saved, 256, 144, &settings);
+    editor.live.sync_from_scene(&scene);
     assert_eq!(
         editor
             .ui_state
+            .modals
             .recovery_prompt
             .as_ref()
             .unwrap()
@@ -118,21 +122,27 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
             },
         );
     };
-    send(&mut editor, EditorUiCommand::RestoreRecovery(id.clone()));
-    assert_eq!(editor.session.document, active);
-    assert!(
-        matches!(&editor.ui_state.unsaved_prompt, Some(PendingUnsavedAction::RestoreRecovery(p)) if p == &id)
-    );
-    assert!(editor.ui_state.dismiss_top_modal());
-    assert!(editor.ui_state.recovery_prompt.is_some());
-    send(&mut editor, EditorUiCommand::RestoreRecovery(id.clone()));
-    let action = editor.ui_state.unsaved_prompt.take().unwrap();
     send(
         &mut editor,
-        EditorUiCommand::ResolveUnsaved {
+        EditorUiCommand::Preset(PresetCmd::RestoreRecovery(id.clone())),
+    );
+    assert_eq!(editor.session.document, active);
+    assert!(
+        matches!(&editor.ui_state.modals.unsaved_prompt, Some(PendingUnsavedAction::RestoreRecovery(p)) if p == &id)
+    );
+    assert!(editor.ui_state.dismiss_top_modal());
+    assert!(editor.ui_state.modals.recovery_prompt.is_some());
+    send(
+        &mut editor,
+        EditorUiCommand::Preset(PresetCmd::RestoreRecovery(id.clone())),
+    );
+    let action = editor.ui_state.modals.unsaved_prompt.take().unwrap();
+    send(
+        &mut editor,
+        EditorUiCommand::Preset(PresetCmd::ResolveUnsaved {
             action,
             save_first: false,
-        },
+        }),
     );
     assert!(editor.session.is_dirty());
     assert_eq!(
@@ -141,6 +151,7 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
     );
     assert_eq!(
         editor
+            .library
             .repo
             .check_recovery(&id)
             .unwrap()

@@ -3,13 +3,55 @@ use crate::assets::GameAssets;
 use crate::editor::EditorSession;
 use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
-use crate::editor::document::Transform3D;
+use crate::editor::document::{PresetDocument, Transform3D};
+use crate::housing_live::HousingLiveRuntime;
 use crate::housing_scene::ids::ObjectId;
 use crate::i18n::UiLanguage;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::window::recovery_state::DeviceLoss;
 use anyhow::Result;
 use std::time::{Duration, Instant};
+
+fn sync_live_deltas(
+    live: &mut HousingLiveRuntime,
+    preview: &crate::launch::PreviewOverrides,
+    document: &PresetDocument,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    options: &mut RenderOptions,
+    deltas: &[SceneDelta],
+) -> Result<()> {
+    if deltas.is_empty() {
+        return Ok(());
+    }
+    let needs_rebuild = deltas
+        .iter()
+        .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
+    let rebuild_input = needs_rebuild.then(|| preview.scene_input(document, true));
+    let deltas = preview.live_deltas(
+        deltas,
+        document.shell.size.is_single_room(),
+        renderer.weather_catalog(),
+        renderer.default_weather_id(),
+    );
+    live.apply_scene_deltas(renderer, assets, &deltas, rebuild_input.as_ref())?;
+    let pending = live.take_pending_atmosphere();
+    if needs_rebuild {
+        options.atmosphere.is_indoor = renderer.is_indoor_housing();
+        preview.apply_atmosphere(
+            document.atmosphere,
+            renderer.weather_catalog(),
+            renderer.default_weather_id(),
+            options,
+        );
+    } else if let Some(atmo) = pending {
+        options.atmosphere.light_level = atmo.light_level;
+        options.postfx.enable_housing_ssao = atmo.enable_ssao;
+        options.atmosphere.eorzea_hour = atmo.eorzea_hour;
+        options.atmosphere.weather_id = atmo.weather_id.unwrap_or(renderer.default_weather_id());
+    }
+    Ok(())
+}
 
 pub(in crate::window) fn restoring_scene_title(lang: UiLanguage) -> &'static str {
     lang.t("publish.restoring_scene_title")
@@ -24,6 +66,43 @@ fn restore_confirmed_scene_toast(lang: UiLanguage, restored_immediately: bool) -
 }
 
 impl EditorRuntime {
+    pub(super) fn sync_scene_deltas(
+        &mut self,
+        document: &PresetDocument,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        deltas: &[SceneDelta],
+    ) -> Result<()> {
+        sync_live_deltas(
+            &mut self.live,
+            &self.preview,
+            document,
+            renderer,
+            assets,
+            options,
+            deltas,
+        )
+    }
+
+    pub(super) fn sync_session_deltas(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        deltas: &[SceneDelta],
+    ) -> Result<()> {
+        sync_live_deltas(
+            &mut self.live,
+            &self.preview,
+            &self.session.document,
+            renderer,
+            assets,
+            options,
+            deltas,
+        )
+    }
+
     pub(in crate::window) fn scene_ready(&self) -> bool {
         self.recovery.is_none()
     }
@@ -43,7 +122,7 @@ impl EditorRuntime {
             Ok(deltas) => deltas,
             Err(error) => {
                 tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Edit rejected");
-                self.show_warning_toast(self.ui_state.ui_lang.t("publish.edit_apply_failed"));
+                self.show_warning_toast(self.ui_state.prefs.ui_lang.t("publish.edit_apply_failed"));
                 return false;
             }
         };
@@ -67,9 +146,9 @@ impl EditorRuntime {
         after: RenderOptions,
         merge: bool,
     ) -> bool {
-        if before.light_level == after.light_level
-            && before.eorzea_hour == after.eorzea_hour
-            && before.weather_id == after.weather_id
+        if before.atmosphere.light_level == after.atmosphere.light_level
+            && before.atmosphere.eorzea_hour == after.atmosphere.eorzea_hour
+            && before.atmosphere.weather_id == after.atmosphere.weather_id
         {
             return true;
         }
@@ -84,7 +163,12 @@ impl EditorRuntime {
             let mut session = self.session.clone();
             if let Err(err) = session.set_atmosphere(next, merge, self.now_ms()) {
                 tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&err), "Atmosphere edit failed");
-                self.show_warning_toast(self.ui_state.ui_lang.t("publish.atmosphere_edit_failed"));
+                self.show_warning_toast(
+                    self.ui_state
+                        .prefs
+                        .ui_lang
+                        .t("publish.atmosphere_edit_failed"),
+                );
                 return false;
             }
             proposed = Some(session);
@@ -93,9 +177,9 @@ impl EditorRuntime {
             .as_ref()
             .map_or(self.session.document.atmosphere, |s| s.document.atmosphere);
         let live = crate::editor::document::AtmosphereSettings {
-            light_level: after.light_level,
-            eorzea_hour: after.eorzea_hour,
-            weather_id: Some(after.weather_id),
+            light_level: after.atmosphere.light_level,
+            eorzea_hour: after.atmosphere.eorzea_hour,
+            weather_id: Some(after.atmosphere.weather_id),
             enable_ssao: authored.enable_ssao && preview.allows_housing_ssao(),
         };
         if let Err(err) = self.live.apply_scene_deltas(
@@ -122,7 +206,7 @@ impl EditorRuntime {
             self.device_lost(error);
         } else {
             tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Scene update failed");
-            self.show_warning_toast(self.ui_state.ui_lang.t("publish.scene_update_failed"));
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("publish.scene_update_failed"));
         }
     }
 
@@ -148,7 +232,7 @@ impl EditorRuntime {
             }
         };
         self.show_warning_toast(restore_confirmed_scene_toast(
-            self.ui_state.ui_lang,
+            self.ui_state.prefs.ui_lang,
             restored_immediately,
         ));
     }
@@ -170,12 +254,20 @@ impl EditorRuntime {
             Ok(()) => {
                 tracing::info!(target: "mirage_prism::renderer::recovery", elapsed_ms = started.elapsed().as_millis() as u64, "Confirmed scene restored");
                 self.recovery = None;
-                self.show_toast(self.ui_state.ui_lang.t("publish.confirmed_scene_restored"));
+                self.show_toast(
+                    self.ui_state
+                        .prefs
+                        .ui_lang
+                        .t("publish.confirmed_scene_restored"),
+                );
             }
             Err(err) => {
                 self.schedule_recovery(&err, now + Duration::from_secs(2));
                 self.show_warning_toast(
-                    self.ui_state.ui_lang.t("publish.confirmed_scene_retrying"),
+                    self.ui_state
+                        .prefs
+                        .ui_lang
+                        .t("publish.confirmed_scene_retrying"),
                 );
             }
         }
@@ -224,6 +316,7 @@ impl EditorRuntime {
         self.start_device_replacement(loss, &error, now, now);
         self.show_warning_toast(
             self.ui_state
+                .prefs
                 .ui_lang
                 .t("publish.device_unavailable_recovering"),
         );
@@ -308,18 +401,19 @@ impl EditorRuntime {
         if let Some(confirmed) = self.gesture_checkpoint.take() {
             self.session = confirmed;
         }
-        self.active_gizmo_drag = None;
-        self.active_gesture_ids.clear();
-        self.active_gesture_initial.clear();
-        self.active_marquee = None;
-        self.ghost_hover = None;
-        self.ghost_hover_dirty = false;
-        self.placement_target = None;
+        self.viewport.active_gizmo_drag = None;
+        self.viewport.active_gesture_ids.clear();
+        self.viewport.active_gesture_initial.clear();
+        self.viewport.active_marquee = None;
+        self.viewport.ghost_hover = None;
+        self.viewport.ghost_hover_dirty = false;
+        self.viewport.placement_target = None;
         self.ui_state.inspector.active_single_drag = None;
         self.ui_state.inspector.active_multi_drag = None;
-        self.arbitrator
+        self.viewport
+            .arbitrator
             .handle(crate::window::arbitration::ArbitrationEvent::CaptureLost);
-        self.arbitrator.scene_changed();
+        self.viewport.arbitrator.scene_changed();
     }
 }
 

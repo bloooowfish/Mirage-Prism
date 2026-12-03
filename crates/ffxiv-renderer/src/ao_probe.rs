@@ -1,5 +1,5 @@
 use super::*;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{PostFxOptions, RenderOptions, Renderer};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_USAGE_DEFAULT,
 };
@@ -15,8 +15,11 @@ impl Renderer {
         self.render_viewpos_and_gtao(
             camera,
             RenderOptions {
-                enable_gtao: false,
-                enable_taa: false,
+                postfx: PostFxOptions {
+                    enable_gtao: false,
+                    enable_taa: false,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             false,
@@ -53,9 +56,12 @@ impl Renderer {
         self.render_viewpos_and_gtao(
             camera,
             RenderOptions {
-                enable_gtao: enabled,
-                enable_taa: true,
-                gtao_quality: GtaoQuality::High,
+                postfx: PostFxOptions {
+                    enable_gtao: enabled,
+                    enable_taa: true,
+                    gtao_quality: GtaoQuality::High,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             wet,

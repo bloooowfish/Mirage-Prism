@@ -2,15 +2,21 @@ use std::path::{Path, PathBuf};
 
 use egui::{FontId, RichText, TextStyle, Vec2};
 
-use mirage_housing::ffxiv_cfg::{
-    DetectedFfxivCfg, FfxivCfgEdition, FfxivCfgFieldChange, FfxivCfgNotice, FfxivCfgNoticeKind,
+use crate::scene::render_types::{
+    GlareQuality, GtaoQuality, OutputLutMode, ShadowCascades, ShadowLightLimit, ShadowResolution,
+    ShadowSoftness, SsrQuality, TextureAnisotropy,
 };
+use mirage_housing::ffxiv_cfg::{
+    DetectedFfxivCfg, FfxivCfgEdition, FfxivCfgFieldChange, FfxivCfgNotice, FfxivCfgNoticeDetail,
+    FfxivCfgNoticeKind, FfxivCfgValue,
+};
+use mirage_housing::settings::DisplayModeSetting;
 
 use crate::i18n::UiLanguage;
 use crate::ui::UiActions;
 
 use super::theme::{self, ButtonTone, GLASS_ACCENT, GLASS_AMBER, GLASS_MUTED, GLASS_TEXT, sp};
-use super::{EditorUiCommand, EditorUiState, FfxivCfgImportUiState};
+use super::{EditorUiState, FfxivCfgImportUiState, SettingsCmd};
 
 pub fn draw_ffxiv_cfg_import_card(
     ui: &mut egui::Ui,
@@ -33,12 +39,19 @@ pub fn draw_ffxiv_cfg_import_card(
         ui.add_space(sp::M);
 
         let active_source = state
+            .modals
             .ffxiv_cfg_import
             .as_ref()
             .map(|preview| (preview.plan.path.as_path(), preview.plan.edition));
-        draw_source_selector(ui, &state.detected_ffxiv_cfgs, active_source, actions, lang);
+        draw_source_selector(
+            ui,
+            &state.infra.detected_ffxiv_cfgs,
+            active_source,
+            actions,
+            lang,
+        );
 
-        if let Some(import_state) = state.ffxiv_cfg_import.as_mut() {
+        if let Some(import_state) = state.modals.ffxiv_cfg_import.as_mut() {
             ui.add_space(sp::M);
             draw_import_preview_card(ui, import_state, actions, lang);
         }
@@ -66,7 +79,7 @@ fn format_detected_label(
     detected: &[DetectedFfxivCfg],
     lang: UiLanguage,
 ) -> String {
-    let base = item.edition.label(lang);
+    let base = lang.t(item.edition.label_key());
     let same_edition_count = detected
         .iter()
         .filter(|d| d.edition == item.edition)
@@ -111,7 +124,7 @@ fn draw_detected_combo(
             .iter()
             .find(|item| item.path.as_path() == path)
             .map_or_else(
-                || edition.label(lang).to_owned(),
+                || lang.t(edition.label_key()).to_owned(),
                 |item| format_detected_label(item, detected, lang),
             ),
         None => lang.t("options.ffxiv_cfg.select_placeholder").to_owned(),
@@ -185,12 +198,12 @@ fn draw_source_selector(
     if let Some(path) = selected {
         actions
             .editor_commands
-            .push(EditorUiCommand::PreviewFfxivCfgPath(path));
+            .push(SettingsCmd::PreviewFfxivCfgPath(path).into());
     }
     if browse {
         actions
             .editor_commands
-            .push(EditorUiCommand::PickFfxivCfgFile);
+            .push(SettingsCmd::PickFfxivCfgFile.into());
     }
 }
 
@@ -205,10 +218,13 @@ fn draw_import_preview_card(
         let plan = &import_state.plan;
         let path_text = plan.path.to_string_lossy();
         ui.label(
-            RichText::new(format!("{} · {path_text}", plan.edition.label(lang)))
-                .small()
-                .strong()
-                .color(GLASS_TEXT),
+            RichText::new(format!(
+                "{} · {path_text}",
+                lang.t(plan.edition.label_key())
+            ))
+            .small()
+            .strong()
+            .color(GLASS_TEXT),
         );
         ui.add_space(sp::S);
         ui.checkbox(
@@ -239,11 +255,12 @@ fn draw_import_preview_card(
             )
             .clicked()
             {
-                actions
-                    .editor_commands
-                    .push(EditorUiCommand::ApplyFfxivCfgImport {
+                actions.editor_commands.push(
+                    SettingsCmd::ApplyFfxivCfgImport {
                         include_display: import_state.include_display,
-                    });
+                    }
+                    .into(),
+                );
             }
             if theme::toned_button(
                 ui,
@@ -256,7 +273,7 @@ fn draw_import_preview_card(
             {
                 actions
                     .editor_commands
-                    .push(EditorUiCommand::CancelFfxivCfgImport);
+                    .push(SettingsCmd::CancelFfxivCfgImport.into());
             }
         });
     });
@@ -305,7 +322,9 @@ fn draw_single_change(ui: &mut egui::Ui, change: &FfxivCfgFieldChange, lang: UiL
         ui.label(
             RichText::new(format!(
                 "{}: {} → {}",
-                change.label, change.before, change.after
+                lang.t(change.label_key),
+                format_cfg_value(&change.before, lang),
+                format_cfg_value(&change.after, lang)
             ))
             .small()
             .color(GLASS_TEXT),
@@ -337,13 +356,181 @@ fn draw_notice_rows(ui: &mut egui::Ui, notices: &[FfxivCfgNotice], lang: UiLangu
             FfxivCfgNoticeKind::Approximate => GLASS_AMBER,
             FfxivCfgNoticeKind::Unsupported => GLASS_MUTED,
         };
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("• {}", notice.message))
-                    .small()
-                    .color(color),
-            )
-            .wrap(),
-        );
+        let message = format_notice_detail(&notice.detail, lang);
+        ui.add(egui::Label::new(RichText::new(format!("• {message}")).small().color(color)).wrap());
     }
+}
+
+fn format_notice_detail(detail: &FfxivCfgNoticeDetail, lang: UiLanguage) -> String {
+    match detail {
+        FfxivCfgNoticeDetail::FullscreenBorderless => lang
+            .t("options.ffxiv_cfg.notice.fullscreen_borderless")
+            .to_owned(),
+        FfxivCfgNoticeDetail::FpsDivider { refresh, fps } => lang.tf(
+            "options.ffxiv_cfg.notice.fps_divider",
+            &[("refresh", &refresh.to_string()), ("fps", &fps.to_string())],
+        ),
+        FfxivCfgNoticeDetail::TscmaaToTaa => {
+            lang.t("options.ffxiv_cfg.notice.tscmaa_to_taa").to_owned()
+        }
+        FfxivCfgNoticeDetail::LegacySsaoToGtao => lang
+            .t("options.ffxiv_cfg.notice.legacy_ssao_to_gtao")
+            .to_owned(),
+        FfxivCfgNoticeDetail::UpscalerNative {
+            upscaler,
+            scale,
+            dynamic,
+        } => {
+            let state_note = if *dynamic {
+                format!("{upscaler} ({scale}%, Dynamic)")
+            } else {
+                format!("{upscaler} ({scale}%)")
+            };
+            lang.tf(
+                "options.ffxiv_cfg.notice.upscaler_native",
+                &[("upscaler", &state_note)],
+            )
+        }
+        FfxivCfgNoticeDetail::EditorPreserved => lang
+            .t("options.ffxiv_cfg.notice.editor_preserved")
+            .to_owned(),
+    }
+}
+
+fn format_cfg_value(value: &FfxivCfgValue, lang: UiLanguage) -> String {
+    match *value {
+        FfxivCfgValue::DisplayMode(mode) => display_mode_label(mode, lang).to_owned(),
+        FfxivCfgValue::Resolution(w, h) => format!("{w} × {h}"),
+        FfxivCfgValue::Fps(max_fps) => fps_label(max_fps, lang),
+        FfxivCfgValue::Bool(v) => bool_label(v, lang).to_owned(),
+        FfxivCfgValue::AntiAliasing { taa, fxaa } => aa_label(taa, fxaa, lang).to_owned(),
+        FfxivCfgValue::Anisotropy(aniso) => aniso_label(aniso, lang).to_owned(),
+        FfxivCfgValue::Ssao { enable, quality } => ssao_label(enable, quality, lang).to_owned(),
+        FfxivCfgValue::Ssr(ssr) => ssr_label(ssr, lang).to_owned(),
+        FfxivCfgValue::ShadowSoftness(s) => shadow_softness_label(s, lang).to_owned(),
+        FfxivCfgValue::ShadowResolution(r) => shadow_res_label(r, lang).to_owned(),
+        FfxivCfgValue::ShadowCascades(c) => shadow_cascades_label(c, lang).to_owned(),
+        FfxivCfgValue::ShadowLightLimit(l) => shadow_limit_label(l, lang).to_owned(),
+        FfxivCfgValue::Glare(g) => glare_label(g, lang).to_owned(),
+        FfxivCfgValue::Gamma { raw, gamma_x100 } => {
+            format!("{raw} ({:.2})", gamma_x100 as f32 / 100.0)
+        }
+        FfxivCfgValue::ColorFilter { mode, strength_pct } => {
+            let label = color_filter_label(mode, lang);
+            if mode == OutputLutMode::Off {
+                label.to_owned()
+            } else {
+                format!("{label} ({strength_pct}%)")
+            }
+        }
+    }
+}
+
+fn display_mode_label(mode: DisplayModeSetting, lang: UiLanguage) -> &'static str {
+    match mode {
+        DisplayModeSetting::Windowed => lang.t("options.display.windowed"),
+        DisplayModeSetting::BorderlessWindowed => lang.t("options.display.borderless"),
+    }
+}
+
+fn fps_label(max_fps: u32, lang: UiLanguage) -> String {
+    if max_fps == 0 {
+        lang.t("options.display.unlimited").to_owned()
+    } else {
+        format!("{max_fps} FPS")
+    }
+}
+
+fn bool_label(v: bool, lang: UiLanguage) -> &'static str {
+    if v {
+        lang.t("options.common.on")
+    } else {
+        lang.t("options.common.off")
+    }
+}
+
+fn aa_label(taa: bool, fxaa: bool, lang: UiLanguage) -> &'static str {
+    if taa {
+        lang.t("options.graphics.aa_tscmaa")
+    } else if fxaa {
+        lang.t("options.graphics.aa_fxaa")
+    } else {
+        lang.t("options.graphics.aa_off")
+    }
+}
+
+fn aniso_label(aniso: TextureAnisotropy, lang: UiLanguage) -> &'static str {
+    match aniso {
+        TextureAnisotropy::X4 => lang.t("options.graphics.aniso_4x"),
+        TextureAnisotropy::X8 => lang.t("options.graphics.aniso_8x"),
+        TextureAnisotropy::X16 => lang.t("options.graphics.aniso_16x"),
+    }
+}
+
+fn ssao_label(enable: bool, q: GtaoQuality, lang: UiLanguage) -> &'static str {
+    if !enable || q == GtaoQuality::Off {
+        lang.t("options.graphics.ssao_off")
+    } else if q == GtaoQuality::Medium {
+        lang.t("options.graphics.gtao_medium")
+    } else {
+        lang.t("options.graphics.gtao_high")
+    }
+}
+
+fn ssr_label(q: SsrQuality, lang: UiLanguage) -> &'static str {
+    match q {
+        SsrQuality::Off => lang.t("options.graphics.ssr_off"),
+        SsrQuality::Low => lang.t("options.graphics.ssr_low"),
+        SsrQuality::High => lang.t("options.graphics.ssr_high"),
+    }
+}
+
+fn shadow_softness_label(s: ShadowSoftness, lang: UiLanguage) -> &'static str {
+    match s {
+        ShadowSoftness::Weak => lang.t("options.graphics.shadow_softness_weak"),
+        ShadowSoftness::Strong => lang.t("options.graphics.shadow_softness_strong"),
+        ShadowSoftness::Strongest => lang.t("options.graphics.shadow_softness_strongest"),
+    }
+}
+
+fn shadow_res_label(r: ShadowResolution, lang: UiLanguage) -> &'static str {
+    match r {
+        ShadowResolution::Low => lang.t("options.graphics.shadow_res_low"),
+        ShadowResolution::Normal => lang.t("options.graphics.shadow_res_normal"),
+        ShadowResolution::High => lang.t("options.graphics.shadow_res_high"),
+    }
+}
+
+fn shadow_cascades_label(c: ShadowCascades, lang: UiLanguage) -> &'static str {
+    match c {
+        ShadowCascades::Off => lang.t("options.graphics.shadow_cascades_off"),
+        ShadowCascades::Normal => lang.t("options.graphics.shadow_cascades_normal"),
+        ShadowCascades::Best => lang.t("options.graphics.shadow_cascades_best"),
+    }
+}
+
+fn shadow_limit_label(l: ShadowLightLimit, lang: UiLanguage) -> &'static str {
+    match l {
+        ShadowLightLimit::Low => lang.t("options.graphics.shadow_limit_low"),
+        ShadowLightLimit::Normal => lang.t("options.graphics.shadow_limit_normal"),
+        ShadowLightLimit::Maximum => lang.t("options.graphics.shadow_limit_max"),
+    }
+}
+
+fn glare_label(g: GlareQuality, lang: UiLanguage) -> &'static str {
+    match g {
+        GlareQuality::Off => lang.t("options.graphics.glare_off"),
+        GlareQuality::Normal => lang.t("options.graphics.glare_normal"),
+        GlareQuality::High => lang.t("options.graphics.glare_high"),
+    }
+}
+
+fn color_filter_label(mode: OutputLutMode, lang: UiLanguage) -> &'static str {
+    let key = match mode {
+        OutputLutMode::Off => "panels.color_filter.off",
+        OutputLutMode::Protanopia => "panels.color_filter.protanopia",
+        OutputLutMode::Deuteranopia => "panels.color_filter.deuteranopia",
+        OutputLutMode::Tritanopia => "panels.color_filter.tritanopia",
+    };
+    lang.t(key)
 }

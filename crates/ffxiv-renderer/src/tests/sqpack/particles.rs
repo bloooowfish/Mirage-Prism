@@ -25,7 +25,7 @@ fn avfx_r6_modl_and_uvscroll_parse() {
     );
     let has_uv_or_model_particle = parsed.particles.iter().any(|p| {
         matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { .. })
-            || !p.uv_sets.is_empty()
+            || !p.textures.uv_sets.is_empty()
     });
     assert!(
         has_uv_or_model_particle,
@@ -79,21 +79,21 @@ fn avfx_r7_holodisplay_emits_and_rmt() {
         parsed
             .particles
             .iter()
-            .any(|p| p.blend_mode == 10 && p.additive && p.brightness >= 5.0),
+            .any(|p| p.render.blend_mode == 10 && p.render.additive && p.render.brightness >= 5.0),
         "expected RMT==10 additive particle with brightness >= 5.0"
     );
     assert!(
         parsed
             .particles
             .iter()
-            .any(|p| (p.emit_rot[0] + 1.46).abs() < 0.1),
+            .any(|p| (p.resolved.emit_rot[0] + 1.46).abs() < 0.1),
         "expected Emit[9] emit_rot[0] near -1.46 rad"
     );
     assert!(
         parsed
             .particles
             .iter()
-            .any(|p| p.tc1.wrap_u == 2 && p.tc1.wrap_v == 2),
+            .any(|p| p.textures.tc[0].binding.wrap_u == 2 && p.textures.tc[0].binding.wrap_v == 2),
         "expected TBUT/TBVT MIRROR wrap_u==2, wrap_v==2 on hologram frame particle"
     );
 }
@@ -112,7 +112,7 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
         .particles
         .iter()
         .find(|p| {
-            p.texture_path.contains("i1397_b_y.atex")
+            p.textures.primary_path().contains("i1397_b_y.atex")
                 && matches!(
                     p.kind,
                     crate::assets::avfx::AvfxParticleKind::Model { model_index: 8, .. }
@@ -120,22 +120,22 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
         })
         .expect("expected keyboard graphic particle Ptcl[19] (Modl[8], i1397_b_y.atex)");
     assert!(
-        kbd.emit_scale[1] > 0.95 && kbd.emit_scale[1] <= 1.05,
+        kbd.resolved.emit_scale[1] > 0.95 && kbd.resolved.emit_scale[1] <= 1.05,
         "expected Emit[9] steady-state loop emit_scale[1] ~ 1.0, got {}",
-        kbd.emit_scale[1]
+        kbd.resolved.emit_scale[1]
     );
     assert!(
-        (kbd.depth_offset - 0.01).abs() < 1e-4,
+        (kbd.render.depth_offset - 0.01).abs() < 1e-4,
         "expected DpOf ~ 0.01 on keyboard Ptcl[19], got {}",
-        kbd.depth_offset
+        kbd.render.depth_offset
     );
 
     let bg_plate = parsed
         .particles
         .iter()
         .find(|p| {
-            p.texture_path.contains("cybr008_y_bc1.atex")
-                && !p.additive
+            p.textures.primary_path().contains("cybr008_y_bc1.atex")
+                && !p.render.additive
                 && matches!(
                     p.kind,
                     crate::assets::avfx::AvfxParticleKind::Model { model_index: 9, .. }
@@ -143,9 +143,9 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
         })
         .expect("expected alpha background plate Ptcl[22] on Modl[9]");
     assert!(
-        bg_plate.depth_offset.abs() < 1e-5,
+        bg_plate.render.depth_offset.abs() < 1e-5,
         "expected DpOf == 0.0 on background plate, got {}",
-        bg_plate.depth_offset
+        bg_plate.render.depth_offset
     );
 }
 
@@ -244,17 +244,20 @@ fn r14_avfx_fresnel_and_uv_rot_parse() {
         "expected parsed particles in igene_0452_y.avfx"
     );
     let p0 = &parsed.particles[0];
-    assert_eq!(p0.fresnel.fresnel_type, 1, "expected FrsT == 1 on Ptcl[0]");
+    assert_eq!(
+        p0.render.fresnel.fresnel_type, 1,
+        "expected FrsT == 1 on Ptcl[0]"
+    );
     assert!(
-        !p0.fresnel.exp_curve.keys.is_empty(),
+        !p0.render.fresnel.exp_curve.keys.is_empty(),
         "expected non-empty FrC exp curve on Ptcl[0]"
     );
     assert!(
-        !p0.fresnel.col_begin_rgb.keys.is_empty(),
+        !p0.render.fresnel.col_begin_rgb.keys.is_empty(),
         "expected non-empty ColB RGB curve on Ptcl[0]"
     );
     assert!(
-        !p0.fresnel.col_end_rgb.keys.is_empty(),
+        !p0.render.fresnel.col_end_rgb.keys.is_empty(),
         "expected non-empty ColE RGB curve on Ptcl[0]"
     );
 }
@@ -277,11 +280,11 @@ fn r20_waterfall_avfx_parse_and_fresnel() {
         "igene_0967_y1.avfx must keep all 15 particles including untextured Model Ptcl[1] & LightModel Ptcl[6]"
     );
     assert_eq!(
-        parsed.particles[0].cull_mode, 0,
+        parsed.particles[0].render.cull_mode, 0,
         "Ptcl[0] CulT=3 -> double-sided"
     );
     assert_eq!(
-        parsed.particles[2].cull_mode, 0,
+        parsed.particles[2].render.cull_mode, 0,
         "Ptcl[2] CulT=3 -> double-sided"
     );
 
@@ -307,11 +310,14 @@ fn r20_waterfall_avfx_parse_and_fresnel() {
         "igene_0967_y1 Ptcl[9] must be Quad"
     );
     assert!(
-        trough.spawn_on_start,
+        trough.resolved.spawn_on_start,
         "igene_0967_y1 Ptcl[9] must spawn_on_start"
     );
-    let mut pool =
-        crate::renderer::vfx::sim::EmitterPoolState::new_prewarmed(trough, trough.count, 967);
+    let mut pool = crate::renderer::vfx::sim::EmitterPoolState::new_prewarmed(
+        trough,
+        trough.render.count,
+        967,
+    );
     for _ in 0..600 {
         pool.step_one_tick(trough);
     }
@@ -390,10 +396,10 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
     assert_eq!(wp_smpl.inject_model_index, 7);
     assert_eq!(wp_smpl.inject_positions.len(), 4);
 
-    assert!(splash.spawn_on_start && bubbles.spawn_on_start);
+    assert!(splash.resolved.spawn_on_start && bubbles.resolved.spawn_on_start);
     assert_eq!(s3.create_interval, 2.);
     assert_eq!(s4.create_interval, 7.);
-    let mut pool = EmitterPoolState::new(splash, splash.count, 1337);
+    let mut pool = EmitterPoolState::new(splash, splash.render.count, 1337);
     assert!(
         !pool.is_persistent,
         "simple particle pool must not be persistent"
@@ -434,8 +440,8 @@ fn r21b_incense_and_waterfall_root_lighting_spfr_and_smpl_flags() {
         .expect("read igene_1078f1.avfx");
     let wf = parse_avfx(&wf_bytes);
     assert!((wf.soft_particle_fade_range - 0.05).abs() < 1e-3);
-    assert!((wf.particles[3].soft_particle_fade_range - 0.05).abs() < 1e-3);
-    assert!((wf.particles[4].soft_particle_fade_range - 0.05).abs() < 1e-3);
+    assert!((wf.particles[3].render.soft_particle_fade_range - 0.05).abs() < 1e-3);
+    assert!((wf.particles[4].render.soft_particle_fade_range - 0.05).abs() < 1e-3);
     let s3 = wf.particles[3]
         .simple
         .as_ref()
@@ -451,8 +457,8 @@ fn r21b_incense_and_waterfall_root_lighting_spfr_and_smpl_flags() {
     assert_eq!(incense.point_light1_source, 0);
     assert_eq!(incense.point_light2_source, 0);
     assert!((incense.soft_particle_fade_range - 0.40).abs() < 1e-3);
-    assert!(incense.particles[0].dir_light_enabled);
-    assert!(!incense.particles[0].point_light_enabled);
+    assert!(incense.particles[0].render.dir_light_enabled);
+    assert!(!incense.particles[0].render.point_light_enabled);
 }
 
 #[test]
@@ -548,21 +554,21 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         "expected Jellyfish Ptcl[1] LightModel, got {:?}",
         lm.kind
     );
-    assert_eq!(lm.rot_base_dir, 6);
+    assert_eq!(lm.render.rot_base_dir, 6);
     let wm = &jf.particles[2];
     assert_eq!(wm.kind, AvfxParticleKind::Windmill);
     assert!(
-        (wm.scale[0] - 3.0).abs() < 1e-2,
+        (wm.render.scale[0] - 3.0).abs() < 1e-2,
         "got scale[0]={}",
-        wm.scale[0]
+        wm.render.scale[0]
     );
     assert!(
-        (wm.scale[1] - 3.0).abs() < 1e-2,
+        (wm.render.scale[1] - 3.0).abs() < 1e-2,
         "got scale[1]={}",
-        wm.scale[1]
+        wm.render.scale[1]
     );
-    assert_eq!(wm.count, 1);
-    assert_eq!(wm.windmill_uv_type, 0);
+    assert_eq!(wm.render.count, 1);
+    assert_eq!(wm.render.windmill_uv_type, 0);
 
     let wf_bytes = assets
         .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
@@ -580,9 +586,9 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         "expected Waterfall Ptcl[2] Model, got {:?}",
         wf_model.kind
     );
-    assert!(wf_model.tc2.enabled);
-    assert_eq!(wf_model.tc2.color_op, 5);
-    assert_eq!(wf_model.tc2.alpha_op, 0);
+    assert!(wf_model.textures.tc[1].binding.enabled);
+    assert_eq!(wf_model.textures.tc[1].binding.color_op, 5);
+    assert_eq!(wf_model.textures.tc[1].binding.alpha_op, 0);
 
     let bubbles = &wf.particles[4];
     let smpl = bubbles.simple.as_ref().expect("igene_1078f1 Ptcl[4] Smpl");
@@ -608,37 +614,48 @@ fn retail_apricot_housing_clock_fields() {
     };
     let smoke = load("igene_0452_y");
     let smoke = &smoke.particles[0];
-    assert_eq!(smoke.life_frames, 80.);
-    assert_eq!(smoke.emit_override_life, Some(250.));
-    assert_eq!(smoke.emit_override_variation, 30);
-    assert_eq!(smoke.emit.create_interval.eval(2., -1.), 90.);
-    assert!(!smoke.spawn_on_start);
+    assert_eq!(smoke.curves.life_frames, 80.);
+    assert_eq!(smoke.resolved.emit_override_life, Some(250.));
+    assert_eq!(smoke.resolved.emit_override_variation, 30);
+    assert_eq!(smoke.resolved.emit.create_interval.eval(2., -1.), 90.);
+    assert!(!smoke.resolved.spawn_on_start);
 
     let holo = load("igene1397b_y");
-    assert!(holo.particles.iter().all(|p| p.depth_test));
-    assert_eq!(holo.particles.iter().filter(|p| p.depth_write).count(), 2);
-    assert!(smoke.depth_test && !smoke.depth_write);
+    assert!(holo.particles.iter().all(|p| p.render.depth_test));
+    assert_eq!(
+        holo.particles
+            .iter()
+            .filter(|p| p.render.depth_write)
+            .count(),
+        2
+    );
+    assert!(smoke.render.depth_test && !smoke.render.depth_write);
     for (index, brightness) in [(12, 10.), (9, 5.)] {
-        let panel = holo.particles.iter().find(|p|
-            matches!(p.kind, AvfxParticleKind::Model { model_index, .. } if model_index == index)
-                && p.blend_mode == 10).unwrap();
-        assert!(panel.spawn_on_start);
-        assert_eq!(panel.emit_count, 1);
+        let panel = holo
+            .particles
+            .iter()
+            .find(|p| {
+                matches!(p.kind, AvfxParticleKind::Model { model_index, .. } if model_index == index)
+                    && p.render.blend_mode == 10
+            })
+            .unwrap();
+        assert!(panel.resolved.spawn_on_start);
+        assert_eq!(panel.resolved.emit_count, 1);
         assert_eq!(
             (
-                panel.life_frames,
-                panel.loop_start_frames,
-                panel.loop_end_frames
+                panel.curves.life_frames,
+                panel.curves.loop_start_frames,
+                panel.curves.loop_end_frames
             ),
             (200., 0., 200.)
         );
-        let variation = panel.color_variation.as_ref().unwrap();
+        let variation = panel.curves.color_variation.as_ref().unwrap();
         for (channel, amplitude) in variation.channels[..3].iter().zip([0.10, 0.11, 0.10]) {
             let (mode, curve) = channel.as_ref().unwrap();
             assert_eq!(*mode, 0);
             assert!((curve.eval(5., 0.) - amplitude).abs() < 1e-5);
         }
-        let source = &panel.parent_colors[0];
+        let source = &panel.resolved.parent_colors[0];
         assert_eq!(source.mode, crate::assets::avfx::ColorInheritance::Live);
         let mut parent_tint = [1.; 4];
         source.modulate(&mut parent_tint, 6.);
@@ -650,7 +667,7 @@ fn retail_apricot_housing_clock_fields() {
         for (actual, authored) in parent_tint.into_iter().zip(expected) {
             assert!((actual - authored).abs() < 1e-5);
         }
-        assert_eq!(panel.bri_curve.eval(30., 1.), brightness);
+        assert_eq!(panel.curves.bri.eval(30., 1.), brightness);
     }
 }
 
@@ -671,16 +688,19 @@ fn retail_message_book_sparkles_persist_and_shower_steam_uses_model_vertices() {
     let finite_sparkles: Vec<_> = msgbook
         .particles
         .iter()
-        .filter(|d| d.life_frames >= 0.0)
+        .filter(|d| d.curves.life_frames >= 0.0)
         .collect();
     assert!(
         finite_sparkles.len() >= 2,
         "Message Book Stand AVFX must resolve finite sparkle particles"
     );
     for desc in finite_sparkles {
-        assert!(!desc.spawn_on_start, "flattened sparkle must be continuous");
         assert!(
-            !desc.emit.create_interval.keys.is_empty(),
+            !desc.resolved.spawn_on_start,
+            "flattened sparkle must be continuous"
+        );
+        assert!(
+            !desc.resolved.emit.create_interval.keys.is_empty(),
             "flattened sparkle must inherit continuous CrI from parent emitter"
         );
     }
@@ -703,14 +723,19 @@ fn retail_message_book_sparkles_persist_and_shower_steam_uses_model_vertices() {
     let steam = shower
         .particles
         .iter()
-        .find(|p| p.emit.emitter_variety == 5)
+        .find(|p| p.resolved.emit.emitter_variety == 5)
         .expect("Shower Stand AVFX must include EVT=5 model emitter");
-    assert!(steam.emit.model_index >= 0);
+    assert!(steam.resolved.emit.model_index >= 0);
     assert!(
-        steam.emit.model_positions.iter().any(|pos| pos[1] > 1.0),
+        steam
+            .resolved
+            .emit
+            .model_positions
+            .iter()
+            .any(|pos| pos[1] > 1.0),
         "EVT=5 steam must populate elevated Modl.VEmt vertices"
     );
-    assert_eq!(steam.rot_base_dir, 5);
+    assert_eq!(steam.render.rot_base_dir, 5);
     let mut steam_pool = EmitterPoolState::new(steam, 1, 7);
     for _ in 0..10 {
         steam_pool.step_one_tick(steam);
@@ -728,14 +753,18 @@ fn retail_message_book_sparkles_persist_and_shower_steam_uses_model_vertices() {
     let boot_flashes: Vec<_> = holo
         .particles
         .iter()
-        .filter(|d| d.emit.emitter_variety == 5 && d.emit.model_index >= 10)
+        .filter(|d| d.resolved.emit.emitter_variety == 5 && d.resolved.emit.model_index >= 10)
         .collect();
     assert_eq!(boot_flashes.len(), 2);
     for flash in boot_flashes {
         assert!(
-            flash.emit.timeline_end_frame.is_some_and(|end| end <= 10.0),
+            flash
+                .resolved
+                .emit
+                .timeline_end_frame
+                .is_some_and(|end| end <= 10.0),
             "Holodisplay boot-flash quad must carry finite TmLn.Item EdTm: {:?}",
-            flash.emit.timeline_end_frame
+            flash.resolved.emit.timeline_end_frame
         );
         let pool = EmitterPoolState::new_prewarmed(flash, 1, 1);
         assert!(
@@ -770,44 +799,63 @@ fn retail_marimo_lamp_apricot_uvset_exact_shader_hits() {
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
 
     let req_from_desc = |desc: &crate::assets::avfx::AvfxParticleDesc, uv_scale_1000: bool| {
-        let dist_on = desc.td.enabled
-            && (desc.td.affect_t1 || desc.td.affect_t2 || desc.td.affect_t3 || desc.td.affect_t4);
+        let td = &desc.textures.td.binding;
+        let dist_on = td.enabled && (td.affect_t1 || td.affect_t2 || td.affect_t3 || td.affect_t4);
+        let color_slot = |idx: usize| -> (bool, u8, bool, i32, i32) {
+            let slot = &desc.textures.tc[idx];
+            let en = if idx == 0 {
+                !desc.textures.primary_path().is_empty()
+            } else {
+                slot.binding.enabled && slot.path.is_some()
+            };
+            (
+                en,
+                slot.binding.uv_set.min(3) as u8,
+                slot.binding.color_to_alpha,
+                slot.binding.color_op,
+                slot.binding.alpha_op,
+            )
+        };
+        let (c1_en, c1_uv, c1_c2a, _, _) = color_slot(0);
+        let (c2_en, c2_uv, c2_c2a, c2_cop, c2_aop) = color_slot(1);
+        let (c3_en, c3_uv, c3_c2a, c3_cop, c3_aop) = color_slot(2);
+        let (c4_en, c4_uv, c4_c2a, c4_cop, c4_aop) = color_slot(3);
         ApricotSceneRequest {
-            blend_enc: desc.blend_kind.shader_key(),
-            soft_particle: desc.soft_particle,
-            color1_en: !desc.texture_path.is_empty(),
-            color1_uv: desc.tc1.uv_set.min(3) as u8,
-            color1_c2a: desc.tc1.color_to_alpha,
-            screen_refract: desc.tc1.use_screen_copy,
-            color2_en: desc.tc2.enabled && desc.tc2_texture_path.is_some(),
-            color2_uv: desc.tc2.uv_set.min(3) as u8,
-            color2_c2a: desc.tc2.color_to_alpha,
-            color2_cop: desc.tc2.color_op,
-            color2_aop: desc.tc2.alpha_op,
-            color3_en: desc.tc3.enabled && desc.tc3_texture_path.is_some(),
-            color3_uv: desc.tc3.uv_set.min(3) as u8,
-            color3_c2a: desc.tc3.color_to_alpha,
-            color3_cop: desc.tc3.color_op,
-            color3_aop: desc.tc3.alpha_op,
-            color4_en: desc.tc4.enabled && desc.tc4_texture_path.is_some(),
-            color4_uv: desc.tc4.uv_set.min(3) as u8,
-            color4_c2a: desc.tc4.color_to_alpha,
-            color4_cop: desc.tc4.color_op,
-            color4_aop: desc.tc4.alpha_op,
-            dist_en: dist_on && desc.td_texture_path.is_some(),
-            dist_uv: desc.td.uv_set.min(3) as u8,
-            dist_t1: desc.td.affect_t1,
-            dist_t2: desc.td.affect_t2,
-            dist_t3: desc.td.affect_t3,
-            dist_t4: desc.td.affect_t4,
-            normal_en: desc.tn.enabled && desc.tn_texture_path.is_some(),
-            normal_uv: desc.tn.uv_set.min(3) as u8,
-            refl_en: desc.tr.enabled,
-            refl_cop: desc.tr.color_op,
-            palette_en: desc.tp.enabled && desc.tp_texture_path.is_some(),
-            dir_light: desc.dir_light_enabled,
+            blend_enc: desc.render.blend_kind.shader_key(),
+            soft_particle: desc.render.soft_particle,
+            color1_en: c1_en,
+            color1_uv: c1_uv,
+            color1_c2a: c1_c2a,
+            screen_refract: desc.textures.tc[0].binding.use_screen_copy,
+            color2_en: c2_en,
+            color2_uv: c2_uv,
+            color2_c2a: c2_c2a,
+            color2_cop: c2_cop,
+            color2_aop: c2_aop,
+            color3_en: c3_en,
+            color3_uv: c3_uv,
+            color3_c2a: c3_c2a,
+            color3_cop: c3_cop,
+            color3_aop: c3_aop,
+            color4_en: c4_en,
+            color4_uv: c4_uv,
+            color4_c2a: c4_c2a,
+            color4_cop: c4_cop,
+            color4_aop: c4_aop,
+            dist_en: dist_on && desc.textures.td_path().is_some(),
+            dist_uv: td.uv_set.min(3) as u8,
+            dist_t1: td.affect_t1,
+            dist_t2: td.affect_t2,
+            dist_t3: td.affect_t3,
+            dist_t4: td.affect_t4,
+            normal_en: desc.textures.tn.binding.enabled && desc.textures.tn_path().is_some(),
+            normal_uv: desc.textures.tn.binding.uv_set.min(3) as u8,
+            refl_en: desc.textures.tr.binding.enabled,
+            refl_cop: desc.textures.tr.binding.color_op,
+            palette_en: desc.textures.tp.binding.enabled && desc.textures.tp_path().is_some(),
+            dir_light: desc.render.dir_light_enabled,
             point_light_count: 0,
-            uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.uv_set_count),
+            uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.textures.uv_set_count),
             uv_scale_1000,
         }
     };
@@ -821,7 +869,7 @@ fn retail_marimo_lamp_apricot_uvset_exact_shader_hits() {
             .unwrap(),
     );
     let halo_ptcl = &halo_avfx.particles[1];
-    assert_eq!(halo_ptcl.uv_set_count, 1);
+    assert_eq!(halo_ptcl.textures.uv_set_count, 1);
     let halo_req = req_from_desc(halo_ptcl, true);
     let (halo_ov, halo_hard) = build_apricot_scene_keys(ApricotShpkKind::Shape, &halo_req);
     let exact_halo_node = shape_pkg
@@ -842,7 +890,7 @@ fn retail_marimo_lamp_apricot_uvset_exact_shader_hits() {
             .unwrap(),
     );
     let orb_ptcl = &orb_avfx.particles[0];
-    assert_eq!(orb_ptcl.uv_set_count, 3);
+    assert_eq!(orb_ptcl.textures.uv_set_count, 3);
     let orb_req = req_from_desc(orb_ptcl, false);
     let (orb_ov, orb_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &orb_req);
     let exact_orb_node = model_pkg

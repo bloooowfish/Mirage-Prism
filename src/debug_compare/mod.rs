@@ -6,7 +6,6 @@ pub mod ref_overlay;
 mod ui;
 
 use std::fmt::Write as _;
-use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,10 +14,6 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
 };
-use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-};
-use windows::core::{PCWSTR, PWSTR};
 
 use self::ffxiv_sync::{FfxivCameraSync, SyncedCameraSample, WriteChannel};
 use self::ref_overlay::{RefOverlayMode, RefOverlayPass, load_png_rgba8};
@@ -52,13 +47,13 @@ pub fn format_compare_cli_args(camera: &Camera, options: &RenderOptions) -> Stri
     let mut s = format!(
         "{} --eorzea-time {:.2} --light-level {}",
         format_camera_cli_args(camera),
-        options.eorzea_hour.rem_euclid(24.0),
-        options.light_level.min(5),
+        options.atmosphere.eorzea_hour.rem_euclid(24.0),
+        options.atmosphere.light_level.min(5),
     );
-    if options.weather_id != 0 {
-        let _ = write!(s, " --weather {}", options.weather_id);
+    if options.atmosphere.weather_id != 0 {
+        let _ = write!(s, " --weather {}", options.atmosphere.weather_id);
     }
-    if !options.enable_housing_ssao {
+    if !options.postfx.enable_housing_ssao {
         s.push_str(" --no-housing-ssao");
     }
     s
@@ -69,13 +64,14 @@ pub fn format_debug_capture_filename(
     options: &RenderOptions,
     ts_ms: u128,
 ) -> String {
-    let et_total_min = ((options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
+    let et_total_min =
+        ((options.atmosphere.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
     let hh = et_total_min / 60;
     let mm = et_total_min % 60;
-    let ui_bright = 5u8.saturating_sub(options.light_level.min(5));
-    let ssao = u8::from(options.enable_housing_ssao);
-    let weather_seg = if options.weather_id != 0 {
-        format!("-w{}", options.weather_id)
+    let ui_bright = 5u8.saturating_sub(options.atmosphere.light_level.min(5));
+    let ssao = u8::from(options.postfx.enable_housing_ssao);
+    let weather_seg = if options.atmosphere.weather_id != 0 {
+        format!("-w{}", options.atmosphere.weather_id)
     } else {
         String::new()
     };
@@ -86,38 +82,21 @@ pub fn format_debug_capture_filename(
 }
 
 pub fn pick_png_file_dialog(hwnd: Option<HWND>) -> Option<PathBuf> {
-    let filter: Vec<u16> = "PNG Images (*.png)\0*.png\0All Files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "레퍼런스 PNG 선택 (A/B 비교)"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut file_buf = vec![0u16; 4096];
-
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd.unwrap_or_default(),
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        nFilterIndex: 1,
-        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
-        nMaxFile: file_buf.len() as u32,
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-
-    // SAFETY: ofn references the live UTF-16 filter/title and writable file_buf for the entire modal call.
-    if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
-        let nul = file_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(file_buf.len());
-        if nul > 0 {
-            return Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..nul])));
-        }
-    }
-    None
+    crate::window::file_dialog::open_file_dialog(
+        hwnd,
+        "레퍼런스 PNG 선택 (A/B 비교)",
+        &[
+            crate::window::file_dialog::FileFilter {
+                label: "PNG Images (*.png)",
+                pattern: "*.png",
+            },
+            crate::window::file_dialog::FileFilter {
+                label: "All Files (*.*)",
+                pattern: "*.*",
+            },
+        ],
+        None,
+    )
 }
 
 pub struct DebugCompareState {
@@ -268,7 +247,7 @@ impl DebugCompareState {
         if !self.sync_client.is_channel_write_owned(WriteChannel::Time)
             && let Some(hour) = sample.eorzea_hour
         {
-            options.eorzea_hour = hour;
+            options.atmosphere.eorzea_hour = hour;
         }
         if !self
             .sync_client
@@ -276,21 +255,21 @@ impl DebugCompareState {
             && let Some(wid) = sample.weather_id
             && self.weather_catalog.supports(wid)
         {
-            options.weather_id = wid;
+            options.atmosphere.weather_id = wid;
         }
         if !self
             .sync_client
             .is_channel_write_owned(WriteChannel::LightLevel)
             && let Some(ll) = sample.light_level
         {
-            options.light_level = ll;
+            options.atmosphere.light_level = ll;
         }
         if !self
             .sync_client
             .is_channel_write_owned(WriteChannel::HousingSsao)
             && let Some(ssao) = sample.housing_ssao
         {
-            options.enable_housing_ssao = ssao;
+            options.postfx.enable_housing_ssao = ssao;
         }
     }
 
@@ -298,13 +277,13 @@ impl DebugCompareState {
         if self
             .sync_client
             .is_channel_write_owned(WriteChannel::Weather)
-            && options.weather_id != 0
-            && (options.weather_id != self.last_app_weather_id
+            && options.atmosphere.weather_id != 0
+            && (options.atmosphere.weather_id != self.last_app_weather_id
                 || self.sync_client.write_control().target_weather_id == 0)
         {
-            self.sync_client.write_control_mut().target_weather_id = options.weather_id;
+            self.sync_client.write_control_mut().target_weather_id = options.atmosphere.weather_id;
         }
-        self.last_app_weather_id = options.weather_id;
+        self.last_app_weather_id = options.atmosphere.weather_id;
     }
 
     pub fn is_sync_controlling_camera(&self) -> bool {

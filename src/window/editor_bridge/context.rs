@@ -32,9 +32,9 @@ impl EditorRuntime {
             return;
         }
         let (scope, size, district) = (next.active_scope, next.size, next.district);
-        self.arbitrator.scene_changed();
+        self.viewport.arbitrator.scene_changed();
         if env.drag.active()
-            && self.arbitrator.state()
+            && self.viewport.arbitrator.state()
                 != crate::window::arbitration::InteractionState::UiPointerActive
         {
             env.drag.end(env.hwnd, End::Cancelled);
@@ -44,22 +44,10 @@ impl EditorRuntime {
         } else {
             self.session.selection.prune(&self.session.document, scope);
         }
-        self.active_gizmo_drag = None;
-        self.active_gesture_ids.clear();
-        self.active_gesture_initial.clear();
-        self.active_marquee = None;
-        self.hovered_owner = None;
-        self.hovered_gizmo_handle = None;
-        self.last_click_hits.clear();
-        self.last_click_shell_hit = None;
-        self.ghost_hover = None;
-        self.ghost_hover_dirty = false;
-        self.ghost_elev_y = 0.0;
-        self.placement_target = None;
+        self.viewport.reset_for_context_change();
         self.cached_validation_key = None;
         self.cached_validation = Default::default();
         self.ui_state.clear_scene_targets();
-        self.moved_ids_pending_wall_attach.clear();
         self.refresh_designs();
         if scope == ZoneScope::Exterior {
             self.ensure_ward_plots_cached(district, env.assets);
