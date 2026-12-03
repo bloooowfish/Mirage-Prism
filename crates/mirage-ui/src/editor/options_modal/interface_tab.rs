@@ -67,7 +67,92 @@ fn draw_diagnostics_card(
         if state.infra.env_filter_active {
             ui.label(lang.t("options.diagnostics.env_override_note"));
         }
+
+        ui.add_space(sp::M);
+        theme::hairline(ui);
+        ui.add_space(sp::S);
+        draw_shader_cache_controls(ui, state, actions, lang);
     });
+}
+
+fn draw_shader_cache_controls(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    ui.label(
+        RichText::new(lang.t("options.diagnostics.shader_cache_title"))
+            .small()
+            .color(GLASS_TEXT_DIM),
+    );
+    let cache_dir_text = state
+        .infra
+        .shader_cache_dir
+        .as_deref()
+        .map(|p| p.display().to_string());
+    if let Some(path_text) = cache_dir_text.as_deref() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(path_text)
+                    .monospace()
+                    .small()
+                    .color(GLASS_TEXT),
+            )
+            .truncate(),
+        )
+        .on_hover_text(path_text);
+    }
+
+    ui.add_space(sp::XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(sp::S);
+        let open_btn = theme::toned_button(
+            ui,
+            lang.t("options.diagnostics.open_shader_cache_folder"),
+            ButtonTone::Secondary,
+            false,
+            cache_dir_text.is_some(),
+        );
+        let open_btn = if let Some(path_text) = cache_dir_text.as_deref() {
+            open_btn.on_hover_text(path_text)
+        } else {
+            open_btn
+        };
+        if open_btn.clicked() {
+            actions
+                .editor_commands
+                .push(SettingsCmd::OpenShaderCacheFolder.into());
+        }
+
+        let clear_btn = theme::toned_button(
+            ui,
+            lang.t("options.diagnostics.clear_shader_cache"),
+            ButtonTone::Secondary,
+            false,
+            true,
+        );
+        let clear_btn = if let Some(path_text) = cache_dir_text.as_deref() {
+            clear_btn.on_hover_text(path_text)
+        } else {
+            clear_btn
+        };
+        if clear_btn.clicked() {
+            actions
+                .editor_commands
+                .push(SettingsCmd::ClearShaderCache.into());
+        }
+    });
+
+    ui.add_space(sp::XS);
+    ui.add(
+        egui::Label::new(
+            RichText::new(lang.t("options.diagnostics.shader_cache_note"))
+                .small()
+                .color(GLASS_MUTED),
+        )
+        .wrap(),
+    );
 }
 
 fn draw_game_install_card(

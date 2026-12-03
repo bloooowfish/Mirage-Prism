@@ -330,6 +330,9 @@ impl UiOverlay {
         self.pixels_per_point = ppp;
         editor_state.prefs.effective_ui_scale = ppp;
         editor_state.infra.log_dir = crate::logging::log_dir();
+        if editor_state.infra.shader_cache_dir.is_none() {
+            editor_state.infra.shader_cache_dir = Some(ffxiv_renderer::shaders::shader_cache_dir());
+        }
         editor_state.infra.env_filter_active = crate::logging::env_filter_active();
         if self.applied_font_lang != Some(editor_state.prefs.ui_lang) {
             configure_fonts_for_lang(&self.ctx, editor_state.prefs.ui_lang);

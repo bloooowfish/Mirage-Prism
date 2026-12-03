@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -18,6 +19,13 @@ static HLSL_MEM_CACHE: OnceLock<Mutex<HashMap<[u8; 32], Vec<u8>>>> = OnceLock::n
 static HLSL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static HLSL_STORE_COUNT: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShaderCacheClearReport {
+    pub removed_files: usize,
+    pub removed_bytes: u64,
+    pub failed_files: usize,
+}
+
 pub(super) fn hlsl_cache_key(source: &str, entry: &str, target: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(HLSL_CACHE_VERSION);
@@ -29,15 +37,17 @@ pub(super) fn hlsl_cache_key(source: &str, entry: &str, target: &str) -> [u8; 32
     hasher.finalize().into()
 }
 
-fn hlsl_cache_dir() -> PathBuf {
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
-        && !local_app_data.is_empty()
+fn shader_cache_dir_from(local_app_data: Option<&OsStr>) -> PathBuf {
+    if let Some(dir) = local_app_data
+        && !dir.is_empty()
     {
-        return PathBuf::from(local_app_data)
-            .join("MiragePrism")
-            .join("shader-cache");
+        return PathBuf::from(dir).join("Mirage Prism").join("shader-cache");
     }
     std::env::temp_dir().join("mirage-prism-shader-cache")
+}
+
+pub fn shader_cache_dir() -> PathBuf {
+    shader_cache_dir_from(std::env::var_os("LOCALAPPDATA").as_deref())
 }
 
 fn hlsl_cache_file(key: &[u8; 32]) -> PathBuf {
@@ -45,7 +55,7 @@ fn hlsl_cache_file(key: &[u8; 32]) -> PathBuf {
     for b in key {
         let _ = write!(hex, "{b:02x}");
     }
-    hlsl_cache_dir().join(format!("{hex}.dxbc"))
+    shader_cache_dir().join(format!("{hex}.dxbc"))
 }
 
 fn trim_disk_cache_if_needed(dir: &std::path::Path, max_bytes: u64, target_bytes: u64) {
@@ -133,10 +143,57 @@ pub(super) fn store_cached_dxbc(key: [u8; 32], bytes: &[u8]) {
     }
 }
 
+fn clear_shader_cache_in_dir(dir: &Path) -> std::io::Result<ShaderCacheClearReport> {
+    if !dir.exists() {
+        return Ok(ShaderCacheClearReport::default());
+    }
+    let mut report = ShaderCacheClearReport::default();
+    for entry_res in fs::read_dir(dir)? {
+        let Ok(entry) = entry_res else {
+            report.failed_files += 1;
+            continue;
+        };
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if !name.ends_with(".dxbc") {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {
+                report.removed_files += 1;
+                report.removed_bytes = report.removed_bytes.saturating_add(len);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => report.failed_files += 1,
+        }
+    }
+    Ok(report)
+}
+
+pub fn clear_shader_cache() -> std::io::Result<ShaderCacheClearReport> {
+    if let Some(mem) = HLSL_MEM_CACHE.get()
+        && let Ok(mut guard) = mem.lock()
+    {
+        guard.clear();
+    }
+    clear_shader_cache_in_dir(&shader_cache_dir())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::trim_disk_cache_if_needed;
+    use super::{
+        ShaderCacheClearReport, clear_shader_cache_in_dir, shader_cache_dir_from,
+        trim_disk_cache_if_needed,
+    };
+    use std::ffi::OsStr;
     use std::fs;
+    use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -163,6 +220,52 @@ mod tests {
         assert!(temp_root.join("entry_2.dxbc").exists());
         assert!(temp_root.join("entry_3.dxbc").exists());
         assert!(temp_root.join("tmp-99-0.dxbc").exists());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn shader_cache_dir_uses_mirage_prism_local_app_data_and_temp_fallback() {
+        let local = OsStr::new(r"C:\Users\Test\AppData\Local");
+        assert_eq!(
+            shader_cache_dir_from(Some(local)),
+            PathBuf::from(local)
+                .join("Mirage Prism")
+                .join("shader-cache")
+        );
+
+        let fallback = std::env::temp_dir().join("mirage-prism-shader-cache");
+        assert_eq!(shader_cache_dir_from(None), fallback);
+        assert_eq!(shader_cache_dir_from(Some(OsStr::new(""))), fallback);
+    }
+
+    #[test]
+    fn clear_shader_cache_in_dir_removes_dxbc_and_tmp_only() {
+        let temp_root =
+            std::env::temp_dir().join(format!("mp_shader_cache_clear_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_root);
+
+        assert_eq!(
+            clear_shader_cache_in_dir(&temp_root).unwrap(),
+            ShaderCacheClearReport::default()
+        );
+
+        fs::create_dir_all(&temp_root).unwrap();
+        fs::write(temp_root.join("cached_a.dxbc"), vec![0x11u8; 32]).unwrap();
+        fs::write(temp_root.join("tmp-1-0.dxbc"), vec![0x22u8; 48]).unwrap();
+        fs::write(temp_root.join("keep_me.txt"), b"hello").unwrap();
+
+        let report = clear_shader_cache_in_dir(&temp_root).unwrap();
+        assert_eq!(
+            report,
+            ShaderCacheClearReport {
+                removed_files: 2,
+                removed_bytes: 80,
+                failed_files: 0,
+            }
+        );
+        assert!(!temp_root.join("cached_a.dxbc").exists());
+        assert!(!temp_root.join("tmp-1-0.dxbc").exists());
+        assert!(temp_root.join("keep_me.txt").exists());
         let _ = fs::remove_dir_all(&temp_root);
     }
 }

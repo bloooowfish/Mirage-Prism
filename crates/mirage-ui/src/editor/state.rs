@@ -378,6 +378,7 @@ pub struct FfxivCfgImportUiState {
 pub struct AppInfraState {
     pub verbose_logging: bool,
     pub log_dir: Option<&'static std::path::Path>,
+    pub shader_cache_dir: Option<std::path::PathBuf>,
     pub env_filter_active: bool,
     pub active_game_dir: std::path::PathBuf,
     pub configured_game_dir: Option<std::path::PathBuf>,

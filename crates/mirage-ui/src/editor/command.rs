@@ -49,6 +49,8 @@ pub enum SettingsCmd {
     ApplyFfxivCfgImport { include_display: bool },
     CancelFfxivCfgImport,
     OpenLogsFolder,
+    OpenShaderCacheFolder,
+    ClearShaderCache,
     SetVerboseLogging(bool),
     RestartApp,
     ResetAppSettings,
@@ -269,6 +271,8 @@ impl EditorUiCommand {
                     | SettingsCmd::RemoveExtraGameDir(_)
                     | SettingsCmd::RestartApp
                     | SettingsCmd::OpenLogsFolder
+                    | SettingsCmd::OpenShaderCacheFolder
+                    | SettingsCmd::ClearShaderCache
                     | SettingsCmd::SetVerboseLogging(_)
             ) | Self::Preset(
                 PresetCmd::ResolveUnsaved {
