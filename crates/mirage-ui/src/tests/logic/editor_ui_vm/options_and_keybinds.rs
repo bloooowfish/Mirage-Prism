@@ -830,3 +830,104 @@ fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
         "dragging move speed slider must visit every 1.0 integer step from 1 to 40"
     );
 }
+
+#[test]
+fn quick_no_assets_options_sidebar_feedback_button_emits_open_feedback_page() {
+    use crate::ui::editor::SettingsCmd;
+
+    let (_tmp, repo, session) = setup_test_session("options_sidebar_feedback");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    ui_state.modals.options_modal_open = true;
+
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut camera = Camera::default();
+    let mut options = RenderOptions::default();
+    let mut limit_inactive_fps = true;
+    let mut limit_idle_fps = true;
+    let mut wheel_mode = WheelMode::default();
+
+    let mut step = |events: Vec<egui::Event>, frame_index: u64| {
+        let mut actions = UiActions::default();
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::apply_editor_visuals(egui_ctx);
+                apply_font_size_to_context(egui_ctx, ui_state.prefs.font_size_px);
+                let mut opt_args = OptionsModalArgs {
+                    display: OptionsDisplayInfo {
+                        width: 1280,
+                        height: 720,
+                        is_borderless: true,
+                        effective_ppp: 1.0,
+                    },
+                    camera: &mut camera,
+                    options: &mut options,
+                    limit_inactive_fps: &mut limit_inactive_fps,
+                    limit_idle_fps: &mut limit_idle_fps,
+                    wheel_mode: &mut wheel_mode,
+                    locks: SyncUiLocks::default(),
+                    actions: &mut actions,
+                };
+                draw_options_modal(egui_ctx, &mut ui_state, &data, &mut opt_args);
+            },
+        );
+        (out.shapes, actions.editor_commands)
+    };
+
+    let _ = step(Vec::new(), 1);
+    let (shapes, _) = step(Vec::new(), 2);
+    let texts = collect_rendered_texts(&shapes);
+    let feedback_rect = texts
+        .iter()
+        .find(|(t, _, _)| t == "피드백 · 제보")
+        .map(|(_, r, _)| *r)
+        .expect("sidebar feedback label visible");
+    let exit_rect = texts
+        .iter()
+        .find(|(t, _, _)| t == "앱 종료")
+        .map(|(_, r, _)| *r)
+        .expect("sidebar exit app label visible");
+    assert!(
+        feedback_rect.bottom() < exit_rect.top(),
+        "feedback button should sit cleanly above Exit App: feedback={feedback_rect:?}, exit={exit_rect:?}"
+    );
+
+    let (_, cmds) = step(click_events_at(feedback_rect.center()), 3);
+    assert!(
+        cmds.contains(&EditorUiCommand::Settings(SettingsCmd::OpenFeedbackPage)),
+        "clicking sidebar feedback button must emit SettingsCmd::OpenFeedbackPage: {cmds:?}"
+    );
+}
