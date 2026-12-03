@@ -266,32 +266,15 @@ fn compute_dye_popover_placement(
         };
     }
 
-    let space_below = (screen.bottom() - edge - btn_resp.rect.bottom()).max(0.0);
-    let space_above = (btn_resp.rect.top() - (screen.top() + edge)).max(0.0);
-    let x = btn_resp.rect.left().clamp(
-        screen.left() + edge,
-        (screen.right() - outer_w - edge).max(screen.left() + edge),
-    );
-    if space_below < 260.0 && space_above > space_below {
-        let scroll_max_h = (space_above - 104.0).clamp(120.0, 300.0);
-        DyePopoverPlacement {
-            pos: Pos2::new(x, btn_resp.rect.top() - 4.0),
-            pivot: Align2::LEFT_BOTTOM,
-            popup_w,
-            swatch_size,
-            scroll_max_h,
-            is_inspector_flyout: false,
-        }
-    } else {
-        let scroll_max_h = (space_below - 104.0).clamp(120.0, 300.0);
-        DyePopoverPlacement {
-            pos: Pos2::new(x, btn_resp.rect.bottom() + 4.0),
-            pivot: Align2::LEFT_TOP,
-            popup_w,
-            swatch_size,
-            scroll_max_h,
-            is_inspector_flyout: false,
-        }
+    let (pos, pivot, scroll_max_h) =
+        super::picker_flyout::compute_bottom_overlay_flyout_placement(ui, btn_resp.rect, outer_w);
+    DyePopoverPlacement {
+        pos,
+        pivot,
+        popup_w,
+        swatch_size,
+        scroll_max_h,
+        is_inspector_flyout: false,
     }
 }
 

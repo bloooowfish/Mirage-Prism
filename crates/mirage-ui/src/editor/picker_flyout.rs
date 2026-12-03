@@ -11,7 +11,7 @@ pub(crate) const PICKER_ROW_SCROLL_GAP: f32 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FlyoutAnchor {
     InspectorLeft,
-    AboveBottomOverlay,
+    BesideBottomOverlay,
 }
 
 pub(crate) struct FlyoutSpec<'a> {
@@ -31,6 +31,87 @@ pub(crate) struct PickerListRow<'a> {
     pub label: &'a str,
     pub tooltip: &'a str,
     pub selected: bool,
+}
+
+pub(crate) fn compute_bottom_overlay_flyout_placement(
+    ui: &egui::Ui,
+    trigger_rect: Rect,
+    outer_w: f32,
+) -> (Pos2, Align2, f32) {
+    let screen = ui.ctx().screen_rect();
+    let edge = 8.0_f32;
+    let gap = 8.0_f32;
+    let min_top = screen.top() + 48.0;
+
+    let panel_rect = ui.ctx().memory(|m| {
+        m.area_rect(egui::Id::new("mp_hud_bottom_overlay_fixtures"))
+            .or_else(|| m.area_rect(egui::Id::new("mp_hud_bottom_overlay")))
+    });
+    if let Some(panel) = panel_rect
+        && panel.contains(trigger_rect.center())
+    {
+        let right_x = panel.right() + gap;
+        let right_blocker = ui.ctx().memory(|m| {
+            m.area_rect(egui::Id::new("mp_hud_inspector_card"))
+                .or_else(|| m.area_rect(egui::Id::new("mp_hud_right_panel")))
+        });
+        let right_limit = right_blocker.map_or(screen.right() - edge, |r| {
+            (r.left() - gap).min(screen.right() - edge)
+        });
+
+        let top_blocker = ui.ctx().memory(|m| {
+            [
+                egui::Id::new("mp_hud_outliner_card"),
+                egui::Id::new("mp_hud_right_panel"),
+            ]
+            .into_iter()
+            .filter_map(|id| m.area_rect(id))
+            .filter(|r| r.right() > right_x && r.left() < right_x + outer_w)
+            .map(|r| r.bottom() + gap)
+            .fold(min_top, f32::max)
+        });
+
+        let avail_right_h = panel.bottom() - top_blocker;
+        if right_x + outer_w <= right_limit && avail_right_h >= 220.0 {
+            let scroll_max_h = (avail_right_h - 116.0).clamp(96.0, 340.0);
+            return (
+                Pos2::new(right_x, panel.bottom()),
+                Align2::LEFT_BOTTOM,
+                scroll_max_h,
+            );
+        }
+
+        let x = trigger_rect.left().clamp(
+            screen.left() + edge,
+            (screen.right() - outer_w - edge).max(screen.left() + edge),
+        );
+        let bottom_y = (panel.top() - gap).max(min_top + 180.0);
+        let avail_h = (bottom_y - min_top).max(160.0);
+        let scroll_max_h = (avail_h - 116.0).clamp(96.0, 320.0);
+        return (Pos2::new(x, bottom_y), Align2::LEFT_BOTTOM, scroll_max_h);
+    }
+
+    let x = trigger_rect.left().clamp(
+        screen.left() + edge,
+        (screen.right() - outer_w - edge).max(screen.left() + edge),
+    );
+    let space_below = (screen.bottom() - edge - trigger_rect.bottom()).max(0.0);
+    let space_above = (trigger_rect.top() - (screen.top() + edge)).max(0.0);
+    if space_below < 260.0 && space_above > space_below {
+        let scroll_max_h = (space_above - 116.0).clamp(96.0, 300.0);
+        (
+            Pos2::new(x, trigger_rect.top() - 4.0),
+            Align2::LEFT_BOTTOM,
+            scroll_max_h,
+        )
+    } else {
+        let scroll_max_h = (space_below - 116.0).clamp(96.0, 300.0);
+        (
+            Pos2::new(x, trigger_rect.bottom() + 4.0),
+            Align2::LEFT_TOP,
+            scroll_max_h,
+        )
+    }
 }
 
 fn compute_flyout_placement(
@@ -63,40 +144,7 @@ fn compute_flyout_placement(
         );
     }
 
-    let panel_rect = ui.ctx().memory(|m| {
-        m.area_rect(egui::Id::new("mp_hud_bottom_overlay_fixtures"))
-            .or_else(|| m.area_rect(egui::Id::new("mp_hud_bottom_overlay")))
-    });
-    let x = trigger_rect.left().clamp(
-        screen.left() + edge,
-        (screen.right() - outer_w - edge).max(screen.left() + edge),
-    );
-    if let Some(panel) = panel_rect
-        && panel.contains(trigger_rect.center())
-    {
-        let bottom_y = (panel.top() - gap).max(min_top + 180.0);
-        let avail_h = (bottom_y - min_top).max(160.0);
-        let scroll_max_h = (avail_h - 116.0).clamp(96.0, 320.0);
-        return (Pos2::new(x, bottom_y), Align2::LEFT_BOTTOM, scroll_max_h);
-    }
-
-    let space_below = (screen.bottom() - edge - trigger_rect.bottom()).max(0.0);
-    let space_above = (trigger_rect.top() - (screen.top() + edge)).max(0.0);
-    if space_below < 260.0 && space_above > space_below {
-        let scroll_max_h = (space_above - 116.0).clamp(96.0, 300.0);
-        (
-            Pos2::new(x, trigger_rect.top() - 4.0),
-            Align2::LEFT_BOTTOM,
-            scroll_max_h,
-        )
-    } else {
-        let scroll_max_h = (space_below - 116.0).clamp(96.0, 300.0);
-        (
-            Pos2::new(x, trigger_rect.bottom() + 4.0),
-            Align2::LEFT_TOP,
-            scroll_max_h,
-        )
-    }
+    compute_bottom_overlay_flyout_placement(ui, trigger_rect, outer_w)
 }
 
 fn draw_picker_flyout_header(ui: &mut egui::Ui, title: &str, lang: UiLanguage) -> bool {

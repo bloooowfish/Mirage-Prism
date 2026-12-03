@@ -125,7 +125,7 @@ pub(super) fn draw_united_exterior_picker_sized(
     let flyout_spec = FlyoutSpec {
         popup_id,
         title: lang.t("exterior.united_preset_label"),
-        anchor: FlyoutAnchor::AboveBottomOverlay,
+        anchor: FlyoutAnchor::BesideBottomOverlay,
         inner_width: 268.0,
         font_size_px: state.prefs.font_size_px,
         lang,

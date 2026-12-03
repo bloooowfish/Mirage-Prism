@@ -296,7 +296,7 @@ pub(super) fn draw_fixture_slot_row(
     let flyout_spec = FlyoutSpec {
         popup_id,
         title: label,
-        anchor: FlyoutAnchor::AboveBottomOverlay,
+        anchor: FlyoutAnchor::BesideBottomOverlay,
         inner_width: 268.0,
         font_size_px: state.prefs.font_size_px,
         lang,

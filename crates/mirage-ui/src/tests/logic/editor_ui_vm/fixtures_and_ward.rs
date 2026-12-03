@@ -1066,7 +1066,7 @@ fn partition_wallpaper_picker_opens_left_flyout_and_stays_open_on_pick() {
 }
 
 #[test]
-fn interior_wall_picker_opens_above_bottom_overlay_without_inline_ids() {
+fn interior_wall_picker_opens_beside_bottom_overlay_without_inline_ids() {
     use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
 
     let mut catalog = mock_united_catalog();
@@ -1165,8 +1165,8 @@ fn interior_wall_picker_opens_above_bottom_overlay_without_inline_ids() {
         .map(|(_, r, _)| *r)
         .expect("clean Storm Interior Wall option");
     assert!(
-        wall_opt_rect.bottom() <= overlay.top() + 2.0,
-        "interior wall picker should float cleanly above fixtures overlay: opt={wall_opt_rect:?}, overlay={overlay:?}"
+        wall_opt_rect.left() >= overlay.right() - 2.0,
+        "interior wall picker should float cleanly beside fixtures overlay: opt={wall_opt_rect:?}, overlay={overlay:?}"
     );
 
     let f3 = run_hud_flyout_step(
@@ -1199,7 +1199,7 @@ fn interior_wall_picker_opens_above_bottom_overlay_without_inline_ids() {
     assert!(
         f4.texts
             .iter()
-            .any(|(t, r, _)| t == "Storm Interior Wall" && r.bottom() <= overlay.top() + 2.0),
-        "interior wall flyout should stay open on pick for live comparison"
+            .any(|(t, r, _)| t == "Storm Interior Wall" && r.left() >= overlay.right() - 2.0),
+        "interior wall flyout should stay open beside panel on pick for live comparison"
     );
 }
