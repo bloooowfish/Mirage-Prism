@@ -19,6 +19,7 @@ fn dispatch(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, cmd: EditorUi
             cli_render: &mut Default::default(),
             ui: ctx.ui,
             limit_inactive_fps: &mut false,
+            limit_idle_fps: &mut false,
             settings: &mut AppSettings::default(),
             settings_save_now: &mut false,
             pending_window_cmd: &mut None,

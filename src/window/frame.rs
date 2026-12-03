@@ -278,6 +278,7 @@ pub(super) fn dispatch_editor_commands(
             options: &mut state.options,
             cli_render: &mut state.cli_render,
             limit_inactive_fps: &mut state.limit_inactive_fps,
+            limit_idle_fps: &mut state.limit_idle_fps,
             settings: &mut state.settings,
             settings_save_now: &mut state.settings_save_now,
             pending_window_cmd: &mut state.pending_window_cmd,
@@ -393,6 +394,7 @@ fn render_ui_pass(
         camera: &mut state.camera,
         options: &mut state.options,
         limit_inactive_fps: &mut state.limit_inactive_fps,
+        limit_idle_fps: &mut state.limit_idle_fps,
         editor_state: &mut state.editor.ui_state,
         editor_ctx: &mut editor_ctx,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -496,6 +498,31 @@ pub(super) struct FramePacer {
     timer: usize,
 }
 
+pub(crate) fn is_idle_fps_active(
+    limit_idle_fps: bool,
+    last_activity: Instant,
+    now: Instant,
+) -> bool {
+    limit_idle_fps && now.saturating_duration_since(last_activity) >= super::IDLE_FPS_TIMEOUT
+}
+
+pub(crate) fn effective_target_fps(
+    max_fps: u32,
+    window_active: bool,
+    limit_inactive_fps: bool,
+    idle_fps_active: bool,
+) -> (Option<u32>, bool) {
+    let low_power = (!window_active && limit_inactive_fps) || idle_fps_active;
+    if low_power {
+        let cap = if max_fps > 0 { max_fps.min(15) } else { 15 };
+        (Some(cap), true)
+    } else if max_fps > 0 {
+        (Some(max_fps), false)
+    } else {
+        (None, false)
+    }
+}
+
 impl FramePacer {
     pub(super) fn new() -> Self {
         use windows::Win32::System::Threading::{
@@ -522,14 +549,16 @@ impl FramePacer {
     pub(super) fn pace(&self, state: &WindowState, frame_start: Instant) {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObjectEx};
-
-        let target_fps = if !state.window_active && state.limit_inactive_fps {
-            Some(15u32)
-        } else if state.options.scene.max_fps > 0 {
-            Some(state.options.scene.max_fps)
-        } else {
-            None
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
         };
+
+        let (target_fps, wake_on_input) = effective_target_fps(
+            state.options.scene.max_fps,
+            state.window_active,
+            state.limit_inactive_fps,
+            state.idle_fps_active,
+        );
         let Some(fps) = target_fps else {
             return;
         };
@@ -546,11 +575,23 @@ impl FramePacer {
             let timeout_ms = (rem.as_millis() as u32).saturating_add(2);
             let handle = HANDLE(self.timer as *mut _);
             // SAFETY: `self.timer` is a live waitable timer handle owned until Drop and `ticks_100ns` is stack local.
-            unsafe {
-                if SetWaitableTimer(handle, &ticks_100ns, 0, None, None, false).is_ok() {
-                    let _ = WaitForSingleObjectEx(handle, timeout_ms, false);
-                    return;
+            let waited = unsafe {
+                SetWaitableTimer(handle, &ticks_100ns, 0, None, None, false).is_ok() && {
+                    if wake_on_input {
+                        MsgWaitForMultipleObjectsEx(
+                            Some(&[handle]),
+                            timeout_ms,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                    } else {
+                        let _ = WaitForSingleObjectEx(handle, timeout_ms, false);
+                    }
+                    true
                 }
+            };
+            if waited {
+                return;
             }
         }
         if rem > Duration::from_millis(2) {

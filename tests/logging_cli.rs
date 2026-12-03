@@ -45,7 +45,7 @@ impl Sandbox {
     }
 
     fn portable_dir(&self) -> PathBuf {
-        self.exe.parent().unwrap().join("logs")
+        self.exe.parent().unwrap().join("data").join("logs")
     }
 
     fn user_dir(&self) -> PathBuf {
@@ -57,6 +57,7 @@ impl Sandbox {
         cmd.current_dir(&self.root)
             .env("MIRAGE_PRISM_LOG_DIR", self.override_dir())
             .env("MIRAGE_PRISM_PRESETS_DIR", self.root.join("presets"))
+            .env_remove("MIRAGE_PRISM_DATA_DIR")
             .env_remove("MIRAGE_PRISM_LOG")
             .env("USERPROFILE", self.home())
             .env("USERNAME", USERNAME)
@@ -242,6 +243,7 @@ fn uses_portable_then_user_log_directory_when_higher_candidates_cannot_open() {
         let app = Sandbox::new();
         fs::write(app.override_dir(), b"blocked").unwrap();
         if block_portable {
+            fs::create_dir_all(app.portable_dir().parent().unwrap()).unwrap();
             fs::write(app.portable_dir(), b"blocked").unwrap();
         }
         let result = app.fail_launch();
@@ -266,6 +268,7 @@ fn uses_portable_then_user_log_directory_when_higher_candidates_cannot_open() {
 fn unavailable_logging_warns_once_and_preserves_the_original_failure() {
     let app = Sandbox::new();
     fs::write(app.override_dir(), b"blocked").unwrap();
+    fs::create_dir_all(app.portable_dir().parent().unwrap()).unwrap();
     fs::write(app.portable_dir(), b"blocked").unwrap();
     fs::write(app.root.join("local/Mirage Prism"), b"blocked").unwrap();
     let result = app.fail_launch();

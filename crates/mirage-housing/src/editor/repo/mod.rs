@@ -39,9 +39,9 @@ pub fn resolve_presets_root(
         return p.to_path_buf();
     }
     if let Some(dir) = exe_dir {
-        return dir.join("presets");
+        return dir.join("data").join("presets");
     }
-    PathBuf::from("presets")
+    PathBuf::from("data").join("presets")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

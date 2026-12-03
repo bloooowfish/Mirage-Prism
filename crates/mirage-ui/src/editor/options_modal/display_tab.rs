@@ -206,6 +206,12 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
                 lang.t("options.display.limit_inactive_fps"),
             )
             .on_hover_text(lang.t("options.display.limit_inactive_fps_tip"));
+            ui.add_space(sp::XS);
+            ui.checkbox(
+                args.limit_idle_fps,
+                lang.t("options.display.limit_idle_fps"),
+            )
+            .on_hover_text(lang.t("options.display.limit_idle_fps_tip"));
         },
     );
 }

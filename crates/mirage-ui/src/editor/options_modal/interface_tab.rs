@@ -37,22 +37,40 @@ fn draw_diagnostics_card(
     lang: UiLanguage,
 ) {
     draw_options_section(ui, lang.t("options.diagnostics.section"), None, |ui| {
+        ui.label(
+            RichText::new(lang.t("options.diagnostics.logs_title"))
+                .small()
+                .color(GLASS_TEXT_DIM),
+        );
         let directory = state.infra.log_dir;
-        let button = theme::toned_button(
+        if let Some(path) = directory {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(path.display().to_string())
+                        .monospace()
+                        .small()
+                        .color(GLASS_TEXT),
+                )
+                .truncate(),
+            );
+        } else {
+            ui.label(lang.t("options.diagnostics.file_logging_unavailable"));
+        }
+
+        ui.add_space(sp::XS);
+        if theme::toned_button(
             ui,
             lang.t("options.diagnostics.open_logs_folder"),
             ButtonTone::Secondary,
             false,
             directory.is_some(),
-        );
-        if let Some(path) = directory {
-            if button.on_hover_text(path.display().to_string()).clicked() {
-                actions
-                    .editor_commands
-                    .push(SettingsCmd::OpenLogsFolder.into());
-            }
-        } else {
-            ui.label(lang.t("options.diagnostics.file_logging_unavailable"));
+        )
+        .clicked()
+            && directory.is_some()
+        {
+            actions
+                .editor_commands
+                .push(SettingsCmd::OpenLogsFolder.into());
         }
 
         let mut verbose = state.infra.verbose_logging;
@@ -86,58 +104,45 @@ fn draw_shader_cache_controls(
             .small()
             .color(GLASS_TEXT_DIM),
     );
-    let cache_dir_text = state
-        .infra
-        .shader_cache_dir
-        .as_deref()
-        .map(|p| p.display().to_string());
-    if let Some(path_text) = cache_dir_text.as_deref() {
+    let has_cache_dir = state.infra.shader_cache_dir.is_some();
+    if let Some(path) = state.infra.shader_cache_dir.as_deref() {
         ui.add(
             egui::Label::new(
-                RichText::new(path_text)
+                RichText::new(path.display().to_string())
                     .monospace()
                     .small()
                     .color(GLASS_TEXT),
             )
             .truncate(),
-        )
-        .on_hover_text(path_text);
+        );
     }
 
     ui.add_space(sp::XS);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(sp::S);
-        let open_btn = theme::toned_button(
+        if theme::toned_button(
             ui,
             lang.t("options.diagnostics.open_shader_cache_folder"),
             ButtonTone::Secondary,
             false,
-            cache_dir_text.is_some(),
-        );
-        let open_btn = if let Some(path_text) = cache_dir_text.as_deref() {
-            open_btn.on_hover_text(path_text)
-        } else {
-            open_btn
-        };
-        if open_btn.clicked() {
+            has_cache_dir,
+        )
+        .clicked()
+        {
             actions
                 .editor_commands
                 .push(SettingsCmd::OpenShaderCacheFolder.into());
         }
 
-        let clear_btn = theme::toned_button(
+        if theme::toned_button(
             ui,
             lang.t("options.diagnostics.clear_shader_cache"),
             ButtonTone::Secondary,
             false,
             true,
-        );
-        let clear_btn = if let Some(path_text) = cache_dir_text.as_deref() {
-            clear_btn.on_hover_text(path_text)
-        } else {
-            clear_btn
-        };
-        if clear_btn.clicked() {
+        )
+        .clicked()
+        {
             actions
                 .editor_commands
                 .push(SettingsCmd::ClearShaderCache.into());

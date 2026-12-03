@@ -65,6 +65,7 @@ pub struct UiRenderInputs<'a, 'e> {
     pub camera: &'a mut Camera,
     pub options: &'a mut RenderOptions,
     pub limit_inactive_fps: &'a mut bool,
+    pub limit_idle_fps: &'a mut bool,
     pub editor_state: &'a mut EditorUiState,
     pub editor_ctx: &'a mut EditorUiContext<'e>,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -320,6 +321,7 @@ impl UiOverlay {
             camera,
             options,
             limit_inactive_fps,
+            limit_idle_fps,
             editor_state,
             editor_ctx,
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -444,6 +446,7 @@ impl UiOverlay {
                     camera: cam,
                     options: opts,
                     limit_inactive_fps,
+                    limit_idle_fps,
                     wheel_mode: &mut wheel_mode,
                     locks,
                     actions: &mut actions,

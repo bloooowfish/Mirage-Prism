@@ -451,7 +451,7 @@ fn draw_drag_readout_pill(
 
     painter.rect(
         pill_rect,
-        CornerRadius::same(6),
+        CornerRadius::same(super::theme::radius::CARD),
         Color32::from_rgba_unmultiplied(12, 15, 22, 224),
         Stroke::new(1.1, accent),
         egui::StrokeKind::Inside,

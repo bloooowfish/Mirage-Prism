@@ -240,6 +240,7 @@ fn run_options_modal_matrix_case(
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
+    let mut limit_idle_fps = true;
     let mut wheel_mode = WheelMode::FlySpeed;
     let catalog_state = CatalogLoadState::Idle;
 
@@ -289,6 +290,7 @@ fn run_options_modal_matrix_case(
                     camera: &mut camera,
                     options: &mut options,
                     limit_inactive_fps: &mut limit_inactive_fps,
+                    limit_idle_fps: &mut limit_idle_fps,
                     wheel_mode: &mut wheel_mode,
                     locks: SyncUiLocks::default(),
                     actions: &mut actions,
@@ -605,6 +607,7 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
+    let mut limit_idle_fps = true;
     let mut wheel_mode = WheelMode::FlySpeed;
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
@@ -670,6 +673,7 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
                     camera: &mut camera,
                     options: &mut options,
                     limit_inactive_fps: &mut limit_inactive_fps,
+                    limit_idle_fps: &mut limit_idle_fps,
                     wheel_mode: &mut wheel_mode,
                     locks: SyncUiLocks::default(),
                     actions: &mut actions,

@@ -19,11 +19,11 @@ fn resolve_presets_root_follows_cli_env_exe_cwd_precedence() {
     assert_eq!(resolve_presets_root(None, Some(env), Some(exe)), env);
     assert_eq!(
         resolve_presets_root(None, None, Some(exe)),
-        exe.join("presets")
+        exe.join("data").join("presets")
     );
     assert_eq!(
         resolve_presets_root(None, None, None),
-        PathBuf::from("presets")
+        PathBuf::from("data").join("presets")
     );
     assert!(current_unix_seconds() > 1_700_000_000);
 }

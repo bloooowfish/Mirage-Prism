@@ -28,6 +28,7 @@ pub(crate) struct TitleTelemetry {
     pub camera_pos: [f32; 3],
     pub window_active: bool,
     pub limit_inactive_fps: bool,
+    pub idle_fps_active: bool,
     pub max_fps: u32,
     pub sprint_active: bool,
     pub compare_sync_controlling: bool,
@@ -51,6 +52,8 @@ pub(crate) fn format_debug_title(
     let ui_light = 5u8.saturating_sub(t.light_level.min(5));
     let cap_tag = if !t.window_active && t.limit_inactive_fps {
         " [BG 15 FPS]".to_string()
+    } else if t.idle_fps_active {
+        " [IDLE 15 FPS]".to_string()
     } else if t.max_fps > 0 {
         format!(" [{} FPS]", t.max_fps)
     } else {
@@ -123,6 +126,7 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
         camera_pos: [state.camera.pos.x, state.camera.pos.y, state.camera.pos.z],
         window_active: state.window_active,
         limit_inactive_fps: state.limit_inactive_fps,
+        idle_fps_active: state.idle_fps_active,
         max_fps: state.options.scene.max_fps,
         sprint_active: state.sprint.active,
         compare_sync_controlling: state.debug_compare.is_sync_controlling_camera(),

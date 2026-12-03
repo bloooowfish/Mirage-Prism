@@ -433,6 +433,7 @@ fn check_validation_options_case(
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
+    let mut limit_idle_fps = true;
     let mut wheel_mode = WheelMode::FlySpeed;
     let catalog_state = CatalogLoadState::Idle;
 
@@ -481,6 +482,7 @@ fn check_validation_options_case(
                 camera: &mut camera,
                 options: &mut options,
                 limit_inactive_fps: &mut limit_inactive_fps,
+                limit_idle_fps: &mut limit_idle_fps,
                 wheel_mode: &mut wheel_mode,
                 locks: SyncUiLocks::default(),
                 actions: &mut actions,

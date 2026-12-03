@@ -4,7 +4,9 @@ mod dxbc_isgn;
 mod input_layouts;
 
 pub use builtin_hlsl::compile_hlsl;
-pub use disk_cache::{ShaderCacheClearReport, clear_shader_cache, shader_cache_dir};
+pub use disk_cache::{
+    ShaderCacheClearReport, clear_shader_cache, set_shader_cache_dir, shader_cache_dir,
+};
 pub use dxbc_isgn::{DxbcInputElement, parse_dxbc_isgn};
 pub use input_layouts::{vertex_type_to_dxgi, vertex_usage_to_semantic};
 

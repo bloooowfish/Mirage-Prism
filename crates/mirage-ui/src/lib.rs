@@ -210,6 +210,8 @@ pub fn ensure_editor_visuals(ctx: &EguiContext) {
 pub fn apply_editor_visuals(ctx: &EguiContext) {
     use editor::theme;
 
+    let ctrl_cr = egui::CornerRadius::same(theme::radius::CTRL);
+    let card_cr = egui::CornerRadius::same(theme::radius::CARD);
     let mut visuals = egui::Visuals::dark();
     // Popups / tooltips sit on top of busy panels; keep them nearly opaque so underlying text
     // does not bleed through list rows.
@@ -218,6 +220,8 @@ pub fn apply_editor_visuals(ctx: &EguiContext) {
     visuals.faint_bg_color = theme::GLASS_SECTION_BG;
     visuals.extreme_bg_color = theme::GLASS_INPUT_BG;
     visuals.window_stroke = Stroke::new(1.0, theme::GLASS_BORDER);
+    visuals.window_corner_radius = card_cr;
+    visuals.menu_corner_radius = card_cr;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
@@ -258,6 +262,7 @@ pub fn apply_editor_visuals(ctx: &EguiContext) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
+        w.corner_radius = ctrl_cr;
         w.expansion = 0.0;
     }
 
