@@ -166,6 +166,7 @@ impl EditorRuntime {
         defaults.graphics.apply_to_render_options(env.options);
         env.options.scene.max_fps = defaults.display.max_fps;
         *env.limit_inactive_fps = defaults.display.limit_inactive_fps;
+        *env.limit_idle_fps = defaults.display.limit_idle_fps;
         env.cli_render.apply_to_options(env.options, true);
         self.preview.apply_atmosphere(
             self.session.document.atmosphere,
@@ -320,6 +321,7 @@ impl EditorRuntime {
             env.settings.display = target_display;
             env.options.scene.max_fps = target_display.max_fps;
             *env.limit_inactive_fps = target_display.limit_inactive_fps;
+            *env.limit_idle_fps = target_display.limit_idle_fps;
             *env.pending_window_cmd = Some(match target_display.mode {
                 DisplayModeSetting::BorderlessWindowed => {
                     WindowCommand::SetBorderlessFullscreen(true)

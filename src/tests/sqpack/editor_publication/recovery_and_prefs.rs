@@ -6,21 +6,11 @@ use crate::tests::fixtures::game_dir;
 use crate::ui::editor::{AppearanceCmd, CatalogCmd, EditorUiCommand, SettingsCmd, WorkspaceCmd};
 use anyhow::{Result, anyhow};
 
-#[test]
-fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences() -> Result<()> {
+fn prepare_explicit_display_fixture(
+    f: &mut EditFixture,
+) -> Result<crate::launch::LaunchRenderOverrides> {
     use crate::launch::{LaunchRenderOverrides, PreviewOverrides};
-    use crate::ui::WindowCommand;
-    use crate::window::{NativeWindow, SettingsWriter, WindowState, frame};
-    assert!(
-        game_dir().is_dir(),
-        "Missing SqPack fixture: {}",
-        game_dir().display()
-    );
-    let _lock = crate::tests::fixtures::NATIVE_WINDOW_TEST
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let mut window = NativeWindow::create_with_mode(320, 180, false, (320, 180))?;
-    let mut f = EditFixture::with_window(Some(window.hwnd))?;
+
     let cli = crate::cli::parse_args(
         [
             "--empty-room",
@@ -44,6 +34,24 @@ fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences()
         &mut f.options,
     );
     f.camera.set_hfov_deg(105.0);
+    Ok(cli_render)
+}
+
+#[test]
+fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences() -> Result<()> {
+    use crate::ui::WindowCommand;
+    use crate::window::{NativeWindow, SettingsWriter, WindowState, frame};
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
+    let _lock = crate::tests::fixtures::NATIVE_WINDOW_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut window = NativeWindow::create_with_mode(320, 180, false, (320, 180))?;
+    let mut f = EditFixture::with_window(Some(window.hwnd))?;
+    let cli_render = prepare_explicit_display_fixture(&mut f)?;
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let device = f.renderer.present_ui_targets().0.clone();
@@ -51,6 +59,9 @@ fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences()
         quit: false,
         window_active: true,
         limit_inactive_fps: false,
+        limit_idle_fps: false,
+        last_user_activity: std::time::Instant::now(),
+        idle_fps_active: false,
         size_explicit: true,
         settings_writer: SettingsWriter::new(&f.settings, false),
         settings: f.settings,

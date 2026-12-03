@@ -65,7 +65,11 @@ pub fn frameless_icon_button(
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter();
     if enabled && resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(4), rgba_glass(255, 255, 255, 22));
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(radius::CTRL),
+            rgba_glass(255, 255, 255, 22),
+        );
     }
     let icon_side = (size.x.min(size.y) * 0.66).clamp(10.0, 20.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
@@ -217,10 +221,10 @@ pub fn dropdown_box_button_with_lead(
         GLASS_BTN_STROKE
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), bg);
+    painter.rect_filled(rect, CornerRadius::same(radius::CTRL), bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(5),
+        CornerRadius::same(radius::CTRL),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );

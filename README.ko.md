@@ -86,20 +86,19 @@ cargo build --release
 .\scripts\check.ps1 -Mode full
 ```
 
-## 진단 로그 및 버그 제보
+## 포터블 데이터, 로그 및 셰이더 캐시
 
-실행 파일 옆 `logs/` 폴더에 진단 로그를 저장합니다(쓰기 권한이 없으면 `%LOCALAPPDATA%\Mirage Prism\logs`에 저장).
+Mirage Prism이 생성하는 모든 사용자 데이터와 캐시는 `mirage-prism.exe` 옆 `data/` 폴더 하나에 모아 저장합니다(실행 파일 폴더에 쓰기 권한이 없으면 `%LOCALAPPDATA%\Mirage Prism\`에 저장).
 
-- `MIRAGE_PRISM_LOG_DIR` 환경 변수로 로그 폴더를 바꿀 수 있습니다.
-- 설정 화면 또는 `MIRAGE_PRISM_LOG=warn,mirage_prism=debug` 환경 변수로 로그 수준을 조절할 수 있습니다.
+- `data/settings.json` — 앱 및 그래픽·디스플레이 설정
+- `data/presets/` — 저장된 하우징 프리셋, 커스텀 디자인(`designs/`), 자동저장(`autosave/`), 휴지통(`trash/`)
+- `data/captures/` — 뷰포트 스크린샷
+- `data/logs/` — 진단 로그 (`MIRAGE_PRISM_LOG_DIR`로 경로 변경, `MIRAGE_PRISM_LOG=warn,mirage_prism=debug`로 수준 변경)
+- `data/cache/shaders/` — 컴파일된 내장 HLSL DXBC 셰이더 캐시 (총용량 `64 MiB` 초과 시 자동 정리)
+
+- `MIRAGE_PRISM_DATA_DIR` 환경 변수로 `data/` 기본 경로를, `MIRAGE_PRISM_PRESETS_DIR`로 프리셋 경로를 바꿀 수 있습니다.
+- **옵션 → 인터페이스 → 진단 및 캐시**에서 로그·셰이더 캐시 폴더를 열거나 캐시를 비울 수 있으며, `data/cache/shaders/` 폴더를 직접 지워도 다음 실행이나 로드 시 자동으로 다시 생성됩니다.
 - 버그 제보 시 `mirage-prism-fatal-…` 또는 `mirage-prism-panic-…` 파일과 같은 세션 ID를 공유하는 분할 로그 파일을 함께 첨부해 주세요.
-
-## 셰이더 캐시
-
-다음 실행부터 셰이더 컴파일 시간을 줄이기 위해 컴파일된 내장 HLSL 셰이더를 `%LOCALAPPDATA%\Mirage Prism\shader-cache`에 저장합니다(`LOCALAPPDATA`를 사용할 수 없으면 `%TEMP%\mirage-prism-shader-cache`에 저장).
-
-- 각 캐시 파일은 셰이더 소스와 컴파일러 버전을 해시로 구분하며, 총용량이 `64 MiB`를 넘으면 오래된 항목부터 자동으로 정리합니다.
-- **옵션 → 인터페이스 → 진단 및 캐시**에서 `셰이더 캐시 폴더 열기` / `셰이더 캐시 비우기`로 관리하거나 폴더를 직접 삭제할 수 있습니다. 삭제해도 다음 실행이나 로드 시 자동으로 다시 생성됩니다.
 
 ## 크레딧 및 서드파티 라이선스
 

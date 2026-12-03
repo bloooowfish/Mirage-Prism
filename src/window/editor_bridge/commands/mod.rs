@@ -42,6 +42,7 @@ pub(in crate::window) struct CommandDispatchEnv<'a> {
     pub options: &'a mut RenderOptions,
     pub cli_render: &'a mut crate::launch::LaunchRenderOverrides,
     pub limit_inactive_fps: &'a mut bool,
+    pub limit_idle_fps: &'a mut bool,
     pub settings: &'a mut AppSettings,
     pub settings_save_now: &'a mut bool,
     pub pending_window_cmd: &'a mut Option<WindowCommand>,

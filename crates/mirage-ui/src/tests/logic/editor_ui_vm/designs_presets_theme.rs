@@ -308,7 +308,7 @@ fn theme_tokens_and_sizing_contract() {
             theme::radius::CARD,
             theme::radius::SHELL
         ),
-        (4, 6, 10)
+        (3, 4, 6)
     );
 
     for (color, expected_alpha) in [
@@ -317,9 +317,9 @@ fn theme_tokens_and_sizing_contract() {
         (theme::GLASS_SECTION_BG, 10),
         (theme::GLASS_INPUT_BG, 225),
         (theme::GLASS_INPUT_HOVER_BG, 240),
-        (theme::GLASS_INPUT_STROKE, 28),
-        (theme::GLASS_BORDER, 20),
-        (theme::GLASS_HAIRLINE, 16),
+        (theme::GLASS_INPUT_STROKE, 34),
+        (theme::GLASS_BORDER, 32),
+        (theme::GLASS_HAIRLINE, 20),
         (theme::GLASS_ROW_HOVER, 14),
         (theme::GLASS_DANGER_BG, 228),
         (theme::GLASS_FILL_SUBTLE, 13),

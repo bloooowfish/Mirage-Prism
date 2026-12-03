@@ -297,7 +297,7 @@ fn paint_and_interact_vscroll_bar<R>(
         );
     }
 
-    let cr = CornerRadius::same(3);
+    let cr = CornerRadius::same(2);
     let painter = ui.painter();
     painter.rect_filled(geom.track_rect, cr, GLASS_INPUT_BG.gamma_multiply(0.55));
     let handle_col = if resp.is_pointer_button_down_on() || resp.dragged() {

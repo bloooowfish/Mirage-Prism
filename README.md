@@ -86,20 +86,19 @@ cargo build --release
 .\scripts\check.ps1 -Mode full
 ```
 
-## Diagnostic Logs & Bug Reports
+## Portable Data, Logs & Shader Cache
 
-Mirage Prism writes diagnostic logs to `logs/` next to the executable (falling back to `%LOCALAPPDATA%\Mirage Prism\logs` if unwritable).
+Mirage Prism stores all generated user data inside a single `data/` folder next to `mirage-prism.exe` (falling back to `%LOCALAPPDATA%\Mirage Prism\` when the executable folder is not writable):
 
-- Override the log folder via `MIRAGE_PRISM_LOG_DIR`.
-- Adjust log verbosity in Settings or via `MIRAGE_PRISM_LOG=warn,mirage_prism=debug`.
+- `data/settings.json` — application preferences and display/graphics settings
+- `data/presets/` — saved layouts, custom `designs/`, `autosave/`, and `trash/`
+- `data/captures/` — captured viewport screenshots
+- `data/logs/` — diagnostic logs (`MIRAGE_PRISM_LOG_DIR` overrides the log folder; `MIRAGE_PRISM_LOG=warn,mirage_prism=debug` overrides verbosity)
+- `data/cache/shaders/` — compiled built-in HLSL DXBC cache (auto-trimmed when exceeding `64 MiB`)
+
+- Override the base data directory via `MIRAGE_PRISM_DATA_DIR`, or the presets folder via `MIRAGE_PRISM_PRESETS_DIR`.
+- You can open the log or shader cache folder—and clear the shader cache—in **Options → Interface → Diagnostics & Cache**, or delete `data/cache/shaders/` manually (regenerated automatically on the next launch or load).
 - When reporting a bug, attach any `mirage-prism-fatal-…` or `mirage-prism-panic-…` file along with numbered log segments sharing the same session ID.
-
-## Shader Cache
-
-Compiled built-in HLSL shaders are cached on disk at `%LOCALAPPDATA%\Mirage Prism\shader-cache` (falling back to `%TEMP%\mirage-prism-shader-cache` if `LOCALAPPDATA` is unavailable) so subsequent launches skip shader compilation.
-
-- Each entry is keyed by shader source and compiler version, and the cache automatically trims older entries when total size exceeds `64 MiB`.
-- You can inspect or clear the cache in **Options → Interface → Diagnostics & Cache** (`Open shader cache folder` / `Clear shader cache`), or delete the folder manually—cached shaders regenerate automatically on the next launch or load.
 
 ## Credits & Third-Party Licenses
 

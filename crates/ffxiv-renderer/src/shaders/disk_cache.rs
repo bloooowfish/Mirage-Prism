@@ -18,12 +18,17 @@ const CLEANUP_INTERVAL_STORES: u64 = 16;
 static HLSL_MEM_CACHE: OnceLock<Mutex<HashMap<[u8; 32], Vec<u8>>>> = OnceLock::new();
 static HLSL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static HLSL_STORE_COUNT: AtomicU64 = AtomicU64::new(0);
+static SHADER_CACHE_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShaderCacheClearReport {
     pub removed_files: usize,
     pub removed_bytes: u64,
     pub failed_files: usize,
+}
+
+pub fn set_shader_cache_dir(dir: PathBuf) {
+    let _ = SHADER_CACHE_DIR_OVERRIDE.set(dir);
 }
 
 pub(super) fn hlsl_cache_key(source: &str, entry: &str, target: &str) -> [u8; 32] {
@@ -41,12 +46,18 @@ fn shader_cache_dir_from(local_app_data: Option<&OsStr>) -> PathBuf {
     if let Some(dir) = local_app_data
         && !dir.is_empty()
     {
-        return PathBuf::from(dir).join("Mirage Prism").join("shader-cache");
+        return PathBuf::from(dir)
+            .join("Mirage Prism")
+            .join("cache")
+            .join("shaders");
     }
     std::env::temp_dir().join("mirage-prism-shader-cache")
 }
 
 pub fn shader_cache_dir() -> PathBuf {
+    if let Some(dir) = SHADER_CACHE_DIR_OVERRIDE.get() {
+        return dir.clone();
+    }
     shader_cache_dir_from(std::env::var_os("LOCALAPPDATA").as_deref())
 }
 
@@ -230,7 +241,8 @@ mod tests {
             shader_cache_dir_from(Some(local)),
             PathBuf::from(local)
                 .join("Mirage Prism")
-                .join("shader-cache")
+                .join("cache")
+                .join("shaders")
         );
 
         let fallback = std::env::temp_dir().join("mirage-prism-shader-cache");

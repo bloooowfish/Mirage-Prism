@@ -11,9 +11,9 @@ pub mod sp {
 }
 
 pub mod radius {
-    pub const CTRL: u8 = 4;
-    pub const CARD: u8 = 6;
-    pub const SHELL: u8 = 10;
+    pub const CTRL: u8 = 3;
+    pub const CARD: u8 = 4;
+    pub const SHELL: u8 = 6;
 }
 
 // Surfaces
@@ -25,9 +25,9 @@ pub(crate) const GLASS_POPUP_BG: Color32 = rgba_glass(14, 17, 25, 246);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(255, 255, 255, 10);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
 pub(crate) const GLASS_INPUT_HOVER_BG: Color32 = rgba_glass(12, 16, 26, 240);
-pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 28);
-pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 20);
-pub(crate) const GLASS_HAIRLINE: Color32 = rgba_glass(255, 255, 255, 16);
+pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 34);
+pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 32);
+pub(crate) const GLASS_HAIRLINE: Color32 = rgba_glass(255, 255, 255, 20);
 pub(crate) const GLASS_ROW_HOVER: Color32 = rgba_glass(255, 255, 255, 14);
 
 // Buttons & selection
@@ -141,7 +141,7 @@ pub fn banner_frame(accent: Color32) -> Frame {
 pub fn modal_frame() -> Frame {
     Frame::new()
         .fill(rgba_glass(14, 18, 26, 242))
-        .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
+        .stroke(Stroke::new(1.0, rgba_glass(150, 196, 245, 76)))
         .corner_radius(CornerRadius::same(radius::SHELL))
         .inner_margin(Margin::same(sp::XL as i8))
 }

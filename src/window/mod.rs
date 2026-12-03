@@ -48,6 +48,8 @@ pub(crate) use self::editor_bridge::{
     shopping_fallback_stain_name, step_fly_speed, trash_emptied_toast,
 };
 #[cfg(test)]
+pub(crate) use self::frame::{effective_target_fps, is_idle_fps_active};
+#[cfg(test)]
 pub(crate) use self::title::format_clean_title;
 #[cfg(all(test, any(debug_assertions, feature = "debug-compare")))]
 pub(crate) use self::title::{TitleTelemetry, format_debug_title};
@@ -55,6 +57,8 @@ pub(crate) use input::SprintState;
 use native::NativeWindow;
 
 use settings_writer::SettingsWriter;
+
+pub(crate) const IDLE_FPS_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct InteractiveLaunch {
     pub width: u32,
@@ -80,6 +84,9 @@ struct WindowState {
     quit: bool,
     window_active: bool,
     limit_inactive_fps: bool,
+    limit_idle_fps: bool,
+    last_user_activity: Instant,
+    idle_fps_active: bool,
     size_explicit: bool,
     camera: Camera,
     sprint: SprintState,
@@ -136,6 +143,7 @@ fn update_window_settings_with_bounds(
         state.previous_window = (borderless, size);
     }
     next.display.limit_inactive_fps = state.limit_inactive_fps;
+    next.display.limit_idle_fps = state.limit_idle_fps;
     next.interface.font_size_px = clamp_font_size(state.editor.ui_state.prefs.font_size_px);
     next.interface.ui_scale_override = state.editor.ui_state.prefs.ui_scale_override;
     if next.interface.favorite_stains != state.editor.ui_state.prefs.favorite_stains {
@@ -296,10 +304,14 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         dpi_scale = window.dpi_scale(), "Opened editor window");
 
     let limit_inactive_fps = settings.display.limit_inactive_fps;
+    let limit_idle_fps = settings.display.limit_idle_fps;
     let mut state = WindowState {
         quit: false,
         window_active: true,
         limit_inactive_fps,
+        limit_idle_fps,
+        last_user_activity: Instant::now(),
+        idle_fps_active: false,
         size_explicit,
         camera: initial_camera,
         sprint: SprintState::default(),
@@ -393,6 +405,11 @@ fn run_event_loop(
             resized_this_tick = true;
         }
         let cam_moved = frame::update_input(state, window, renderer, dt);
+        if (active_changed && state.window_active) || resized_this_tick || cam_moved {
+            state.last_user_activity = frame_start;
+        }
+        state.idle_fps_active =
+            frame::is_idle_fps_active(state.limit_idle_fps, state.last_user_activity, frame_start);
         if !should_redraw_frame(
             state,
             renderer,
@@ -496,6 +513,13 @@ fn persist_settings_on_exit(state: &mut WindowState, window: &NativeWindow) -> R
     })
 }
 
+fn is_user_activity_event(event: &wndproc::InputEvent) -> bool {
+    !matches!(
+        event,
+        wndproc::InputEvent::FocusLost | wndproc::InputEvent::CaptureLost
+    )
+}
+
 fn dispatch_input(
     state: &mut WindowState,
     window: &NativeWindow,
@@ -507,7 +531,11 @@ fn dispatch_input(
     state.ui.set_pixels_per_point(w, h, window.dpi_scale());
     let events = window.messages.take();
     let had_events = !events.is_empty();
+    let now = Instant::now();
     for event in events {
+        if is_user_activity_event(&event) {
+            state.last_user_activity = now;
+        }
         if state.editor.scene_ready() {
             actions::apply(state, window, renderer, assets, event);
         } else {

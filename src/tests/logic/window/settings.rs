@@ -20,6 +20,12 @@ fn resolve_settings_path_handles_portable_presets_parent_and_temp_dirs() {
         PathBuf::from(r"C:\MiragePrism").join(SETTINGS_FILE)
     );
 
+    let data_portable = Path::new(r"C:\MiragePrism\data\presets");
+    assert_eq!(
+        resolve_settings_path(data_portable),
+        PathBuf::from(r"C:\MiragePrism\data").join(SETTINGS_FILE)
+    );
+
     let isolated = Path::new(r"C:\Temp\custom_test_dir");
     assert_eq!(
         resolve_settings_path(isolated),
@@ -194,6 +200,11 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(defaults.display.windowed_height, 900);
     assert_eq!(defaults.display.max_fps, 0);
     assert!(defaults.display.limit_inactive_fps);
+    assert!(defaults.display.limit_idle_fps);
+    let legacy_display: DisplaySettings =
+        serde_json::from_str(r#"{"limit_inactive_fps":false}"#).unwrap();
+    assert!(!legacy_display.limit_inactive_fps);
+    assert!(legacy_display.limit_idle_fps);
     assert_eq!(defaults.interface.ui_language, None);
     assert_eq!(defaults.interface.game_language, None);
     assert_eq!(defaults.interface.ui_scale_override, None);
@@ -219,6 +230,7 @@ fn app_settings_defaults_and_json_roundtrip() {
             windowed_height: 1080,
             max_fps: 144,
             limit_inactive_fps: false,
+            limit_idle_fps: false,
         },
         graphics: GraphicsSettings {
             show_furniture: false,
@@ -315,6 +327,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             windowed_height: 99_999,
             max_fps: 9_999,
             limit_inactive_fps: true,
+            limit_idle_fps: true,
         },
         graphics: GraphicsSettings {
             gtao_quality: GtaoQuality::Off,

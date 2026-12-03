@@ -55,6 +55,7 @@ pub struct DisplaySettings {
     pub windowed_height: u32,
     pub max_fps: u32,
     pub limit_inactive_fps: bool,
+    pub limit_idle_fps: bool,
 }
 
 impl Default for DisplaySettings {
@@ -65,6 +66,7 @@ impl Default for DisplaySettings {
             windowed_height: DEFAULT_WINDOWED_HEIGHT,
             max_fps: 0,
             limit_inactive_fps: true,
+            limit_idle_fps: true,
         }
     }
 }
@@ -81,6 +83,7 @@ impl DisplaySettings {
                 .clamp(MIN_WINDOWED_HEIGHT, MAX_WINDOWED_HEIGHT),
             max_fps: self.max_fps.min(MAX_FPS_LIMIT),
             limit_inactive_fps: self.limit_inactive_fps,
+            limit_idle_fps: self.limit_idle_fps,
         }
     }
 }

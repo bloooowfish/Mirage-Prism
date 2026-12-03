@@ -113,6 +113,7 @@ fn format_title_debug_includes_telemetry_and_compare_tags() {
             camera_pos: [1.5, 2.0, -3.5],
             window_active: true,
             limit_inactive_fps: true,
+            idle_fps_active: false,
             max_fps: 144,
             sprint_active: true,
             compare_sync_controlling: true,
@@ -142,6 +143,7 @@ fn format_title_debug_includes_telemetry_and_compare_tags() {
             camera_pos: [0.0, 1.0, 2.0],
             window_active: false,
             limit_inactive_fps: true,
+            idle_fps_active: false,
             max_fps: 0,
             sprint_active: false,
             compare_sync_controlling: false,
@@ -171,6 +173,7 @@ fn format_title_debug_includes_telemetry_and_compare_tags() {
             camera_pos: [-1.0, 0.5, 4.0],
             window_active: true,
             limit_inactive_fps: true,
+            idle_fps_active: false,
             max_fps: 0,
             sprint_active: false,
             compare_sync_controlling: false,
@@ -180,6 +183,76 @@ fn format_title_debug_includes_telemetry_and_compare_tags() {
         },
     );
     assert!(unl.ends_with("| UI_L=0 | ET=12:00 | Lit | cam=(-1.0,0.5,4.0) [UNL]"));
+
+    let idle = format_debug_title(
+        "Idle",
+        false,
+        WorkspaceMode::Edit,
+        &TitleTelemetry {
+            fps: 15.0,
+            ms: 66.67,
+            items_used: 0,
+            items_limit: 400,
+            draws: 10,
+            light_level: 0,
+            eorzea_hour: 0.0,
+            debug_mode: 1,
+            camera_pos: [0.0, 1.0, 2.0],
+            window_active: true,
+            limit_inactive_fps: true,
+            idle_fps_active: true,
+            max_fps: 0,
+            sprint_active: false,
+            compare_sync_controlling: false,
+            compare_sync_enabled: false,
+            compare_write_control: false,
+            compare_overlay_active: false,
+        },
+    );
+    assert!(idle.ends_with("cam=(0.0,1.0,2.0) [IDLE 15 FPS]"));
+}
+
+#[test]
+fn quick_no_assets_idle_fps_timeout_and_target_caps() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    assert!(!crate::window::is_idle_fps_active(
+        true,
+        base,
+        base + Duration::from_secs(59)
+    ));
+    assert!(crate::window::is_idle_fps_active(
+        true,
+        base,
+        base + Duration::from_secs(60)
+    ));
+    assert!(!crate::window::is_idle_fps_active(
+        false,
+        base,
+        base + Duration::from_secs(120)
+    ));
+
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, true),
+        (Some(15), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(10, true, true, true),
+        (Some(10), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(144, true, true, false),
+        (Some(144), false)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, false),
+        (None, false)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(0, false, true, false),
+        (Some(15), true)
+    );
 }
 
 // Moved from editor_ui_vm.rs when pure UI tests extracted to `crates/mirage-ui`.

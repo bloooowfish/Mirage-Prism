@@ -114,6 +114,7 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
                 options: &mut options,
                 cli_render: &mut Default::default(),
                 limit_inactive_fps: &mut false,
+                limit_idle_fps: &mut false,
                 settings: &mut settings,
                 settings_save_now: &mut false,
                 pending_window_cmd: &mut None,

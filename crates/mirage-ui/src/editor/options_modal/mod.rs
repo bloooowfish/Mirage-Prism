@@ -41,6 +41,7 @@ pub struct OptionsModalArgs<'a> {
     pub camera: &'a mut Camera,
     pub options: &'a mut RenderOptions,
     pub limit_inactive_fps: &'a mut bool,
+    pub limit_idle_fps: &'a mut bool,
     pub wheel_mode: &'a mut WheelMode,
     pub locks: SyncUiLocks,
     pub actions: &'a mut UiActions,

@@ -108,6 +108,7 @@ impl EditFixture {
                 options: &mut self.options,
                 cli_render: &mut Default::default(),
                 limit_inactive_fps: &mut false,
+                limit_idle_fps: &mut false,
                 settings: &mut self.settings,
                 settings_save_now: &mut false,
                 pending_window_cmd: &mut None,

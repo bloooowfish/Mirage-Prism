@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_paths;
 mod cli;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod debug_compare;
@@ -35,9 +36,7 @@ use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
 use crate::editor::document::{AtmosphereSettings, PresetDocument, PresetId};
 use crate::editor::makeplace::PresetInput;
-use crate::editor::repo::{
-    PresetRepository, current_unix_seconds, initial_estate_or_blank, resolve_presets_root,
-};
+use crate::editor::repo::{PresetRepository, current_unix_seconds, initial_estate_or_blank};
 use crate::launch::{LaunchRenderOverrides, PreviewOverrides};
 use crate::renderer::RenderOptions;
 use crate::scene::Scene;
@@ -120,9 +119,11 @@ fn open_game_assets(dir: &Path) -> Result<GameAssets> {
 
 fn run_main(args: CliArgs) -> Result<()> {
     let t_start = Instant::now();
+    let app_paths = app_paths::resolve_app_paths(args.scene.presets_dir.as_deref());
+    renderer::shaders::set_shader_cache_dir(app_paths.shader_cache_dir.clone());
 
     if args.window.benchmark.is_some() || args.window.screenshot.is_some() {
-        let startup = settings::load_or_migrate_settings(&preset_root(&args));
+        let startup = settings::load_or_migrate_settings(&app_paths.presets_dir);
         logging::apply_saved_filter(startup.settings.interface.verbose_logging);
         let game_dir = headless::resolve_headless_game_dir(&args, &startup.settings);
         let mut assets = open_game_assets(&game_dir)?;
@@ -130,7 +131,9 @@ fn run_main(args: CliArgs) -> Result<()> {
         return headless::run_headless(&args, &mut assets, t_start, t_assets);
     }
 
-    let repo = logging::operation("preset_repository_open", || open_preset_repository(&args))?;
+    let repo = logging::operation("preset_repository_open", || {
+        PresetRepository::open(app_paths.presets_dir.clone())
+    })?;
     let mut startup = settings::load_or_migrate_settings(repo.root());
     logging::apply_saved_filter(startup.settings.interface.verbose_logging);
     let game_dir = if args.scene.game_dir_explicit {
@@ -152,25 +155,19 @@ fn run_main(args: CliArgs) -> Result<()> {
 
     let assets = open_game_assets(&game_dir)?;
     let t_assets = t_start.elapsed();
-    run_interactive_launch(&args, assets, repo, startup, game_dir, t_start, t_assets)
-}
-
-fn preset_root(args: &CliArgs) -> PathBuf {
-    let env_dir = std::env::var_os("MIRAGE_PRISM_PRESETS_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    resolve_presets_root(
-        args.scene.presets_dir.as_deref(),
-        env_dir.as_deref(),
-        exe_dir.as_deref(),
+    run_interactive_launch(
+        &args,
+        assets,
+        repo,
+        startup,
+        (game_dir, app_paths.captures_dir),
+        (t_start, t_assets),
     )
 }
 
 pub(crate) fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
-    PresetRepository::open(preset_root(args))
+    let app_paths = app_paths::resolve_app_paths(args.scene.presets_dir.as_deref());
+    PresetRepository::open(app_paths.presets_dir)
 }
 
 pub(crate) fn load_preset_from_spec(
@@ -262,9 +259,8 @@ fn run_interactive_launch(
     mut assets: GameAssets,
     repo: PresetRepository,
     startup: settings::StartupSettings,
-    active_game_dir: PathBuf,
-    t_start: Instant,
-    t_assets: std::time::Duration,
+    (active_game_dir, captures_dir): (PathBuf, PathBuf),
+    (t_start, t_assets): (Instant, std::time::Duration),
 ) -> Result<()> {
     let settings::StartupSettings {
         settings: app_settings,
@@ -293,7 +289,7 @@ fn run_interactive_launch(
     let debug_init = debug_compare::DebugCompareInit {
         ref_image: args.debug_compare.ref_image.clone(),
         sync_ffxiv: args.debug_compare.sync_ffxiv,
-        pair_dir: PathBuf::from("captures").join("AB-pair"),
+        pair_dir: captures_dir.join("AB-pair"),
         weather_catalog: scene.weather_catalog.clone(),
     };
 
@@ -312,7 +308,7 @@ fn run_interactive_launch(
         cli_render: LaunchRenderOverrides::from_cli(args),
         settings: app_settings,
         migration_pending,
-        screenshot_dir: PathBuf::from("captures"),
+        screenshot_dir: captures_dir,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
     })

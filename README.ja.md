@@ -86,20 +86,19 @@ cargo build --release
 .\scripts\check.ps1 -Mode full
 ```
 
-## 診断ログおよびバグ報告
+## ポータブルデータ、ログおよびシェーダーキャッシュ
 
-実行ファイルと同じディレクトリの `logs/` フォルダーに診断ログを保存します（書き込めない場合は `%LOCALAPPDATA%\Mirage Prism\logs` に保存されます）。
+Mirage Prism が生成するすべてのユーザーデータとキャッシュは、`mirage-prism.exe` と同じディレクトリの `data/` フォルダーにまとめて保存されます（書き込み権限がない場合は `%LOCALAPPDATA%\Mirage Prism\` に保存されます）。
 
-- `MIRAGE_PRISM_LOG_DIR` 環境変数でログ出力先を変更できます。
-- 設定画面または `MIRAGE_PRISM_LOG=warn,mirage_prism=debug` 環境変数でログレベルを調整できます。
+- `data/settings.json` — アプリ設定・グラフィック・ディスプレイ設定
+- `data/presets/` — 保存したレイアウト、カスタムデザイン (`designs/`)、自動保存 (`autosave/`)、ゴミ箱 (`trash/`)
+- `data/captures/` — ビューポートのスクリーンショット
+- `data/logs/` — 診断ログ（`MIRAGE_PRISM_LOG_DIR` で保存先変更、`MIRAGE_PRISM_LOG=warn,mirage_prism=debug` でレベル調整）
+- `data/cache/shaders/` — コンパイル済み組み込み HLSL DXBC シェーダーキャッシュ（合計 `64 MiB` 超過時に自動整理）
+
+- `MIRAGE_PRISM_DATA_DIR` 環境変数で基準データフォルダーを、`MIRAGE_PRISM_PRESETS_DIR` でプリセットフォルダーを変更できます。
+- **オプション → インターフェース → 診断とキャッシュ**からログやシェーダーキャッシュフォルダーを開いたりキャッシュを削除できます。`data/cache/shaders/` を手動で削除しても、次回の起動・読み込み時に自動で再生成されます。
 - バグ報告の際は、`mirage-prism-fatal-…` または `mirage-prism-panic-…` ファイルと、同じセッション ID を共有する分割ログファイルをあわせて添付してください。
-
-## シェーダーキャッシュ
-
-次回以降の起動時にシェーダーコンパイルを省略するため、コンパイル済みの組み込み HLSL シェーダーを `%LOCALAPPDATA%\Mirage Prism\shader-cache` に保存します（`LOCALAPPDATA` が利用できない場合は `%TEMP%\mirage-prism-shader-cache` に保存されます）。
-
-- 各エントリーはシェーダーソースとコンパイラーバージョンのハッシュで管理され、合計サイズが `64 MiB` を超えると古いものから自動的に削除されます。
-- **オプション → インターフェース → 診断とキャッシュ**の `シェーダーキャッシュフォルダーを開く` / `シェーダーキャッシュを削除` から管理するか、フォルダーを手動で削除できます（削除しても次回の起動・読み込み時に自動で再生成されます）。
 
 ## クレジットおよびサードパーティライセンス
 

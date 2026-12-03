@@ -80,9 +80,10 @@ fn env_path(key: &str) -> Option<PathBuf> {
 fn candidates() -> Vec<PathBuf> {
     [
         env_path("MIRAGE_PRISM_LOG_DIR"),
+        env_path("MIRAGE_PRISM_DATA_DIR").map(|d| d.join("logs")),
         std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("logs"))),
+            .and_then(|p| p.parent().map(|d| d.join("data").join("logs"))),
         env_path("LOCALAPPDATA").map(|p| p.join("Mirage Prism").join("logs")),
     ]
     .into_iter()

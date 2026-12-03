@@ -41,7 +41,11 @@ pub(crate) fn paint_icon_tile(
     icon_id: u32,
     rect: Rect,
 ) {
-    painter.rect_filled(rect, CornerRadius::same(4), GLASS_PLACEHOLDER);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(theme::radius::CTRL),
+        GLASS_PLACEHOLDER,
+    );
     if icon_id != 0
         && let Some(uv) = atlas.request_uv(icon_id, frame_index)
     {
@@ -59,7 +63,7 @@ pub(crate) fn paint_icon_tile(
 /// "Nothing selected" tile: same footprint as an icon tile, with the red diagonal slash the dye
 /// picker uses for "no dye", so an empty choice reads as a real option rather than a header.
 pub(crate) fn paint_none_tile(painter: &egui::Painter, rect: Rect) {
-    let cr = CornerRadius::same(4);
+    let cr = CornerRadius::same(theme::radius::CTRL);
     painter.rect_filled(rect, cr, GLASS_PLACEHOLDER);
     painter.rect_stroke(
         rect,
