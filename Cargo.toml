@@ -68,16 +68,10 @@ ffxiv-scene = { path = "crates/ffxiv-scene" }
 mirage-housing = { path = "crates/mirage-housing" }
 mirage-ui = { path = "crates/mirage-ui" }
 glam.workspace = true
-half.workspace = true
-libsqlite3-sys.workspace = true
-physis.workspace = true
 png.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-unicode-normalization.workspace = true
 windows-version.workspace = true
 
 [dependencies.windows]
@@ -100,7 +94,6 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Threading",
-    "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input",
     "Win32_UI_Input_Ime",
@@ -116,6 +109,10 @@ ffxiv-assets = { path = "crates/ffxiv-assets", features = ["test-hooks"] }
 ffxiv-renderer = { path = "crates/ffxiv-renderer", features = ["test-hooks"] }
 ffxiv-scene = { path = "crates/ffxiv-scene", features = ["test-hooks"] }
 mirage-housing = { path = "crates/mirage-housing", features = ["test-hooks"] }
+libsqlite3-sys.workspace = true
+physis.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies.windows]
 workspace = true

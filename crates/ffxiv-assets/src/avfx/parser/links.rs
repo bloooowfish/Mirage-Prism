@@ -1,4 +1,4 @@
-use super::{EmitItemLink, decode_tag, read_f32_or_i32_le, read_i32_le};
+use super::{EmitItemLink, iter_chunks, read_f32_or_i32_le, read_i32_le};
 
 const RECORD_LEN: usize = 312;
 
@@ -39,18 +39,9 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
         let mut ov_life = 60.0f32;
         let mut start_frame = 0.0f32;
         let mut create_prob = 100.0f32;
-        let mut p = 0;
-        let rend = RECORD_LEN;
-        while p + 8 <= rend {
-            let tag = decode_tag(&data[p..p + 4]);
-            let sz_i = read_i32_le(data, p + 4).unwrap_or(0);
-            if sz_i < 0 {
-                break;
-            }
-            let sz = sz_i as usize;
-            let sps = p + 8;
-            let snext = sps.saturating_add((sz + 3) & !3);
-            match tag.as_str() {
+        for chunk in iter_chunks(data, 0, RECORD_LEN) {
+            let sps = chunk.start;
+            match chunk.tag_str() {
                 "bEnb" => enabled = read_i32_le(data, sps).unwrap_or(1) != 0,
                 "TgtB" => {
                     if let Some(t) = read_i32_le(data, sps)
@@ -83,10 +74,6 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
                 }
                 _ => {}
             }
-            if snext <= p {
-                break;
-            }
-            p = snext;
         }
         if let Some(target_idx) = target {
             let count = if !spawn_on_start && authored_count <= 0 {

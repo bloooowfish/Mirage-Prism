@@ -1,16 +1,10 @@
-use super::{decode_tag, links::*, parse_emit_chunk};
+use super::{iter_chunks, links::*, parse_emit_chunk};
 use crate::assets::GameAssets;
 
 fn chunks(bytes: &[u8]) -> Vec<(String, &[u8])> {
-    let mut cursor = bytes;
-    let mut out = Vec::new();
-    while cursor.len() >= 8 {
-        let tag = decode_tag(&cursor[..4]);
-        let size = u32::from_le_bytes(cursor[4..8].try_into().unwrap()) as usize;
-        out.push((tag, &cursor[8..8 + size]));
-        cursor = &cursor[8 + size.next_multiple_of(4)..];
-    }
-    out
+    iter_chunks(bytes, 0, bytes.len())
+        .map(|c| (c.tag_str().to_string(), c.payload))
+        .collect()
 }
 
 fn read_effect(name: &str) -> Vec<u8> {
@@ -121,10 +115,10 @@ fn two_retail_emitters_keep_independent_curves_for_shared_particles() {
         let d = &parsed.particles[i];
         assert_eq!(
             (
-                d.emit.pos_curves[1].keys.clone(),
-                d.emit.scl_curves[1].keys.clone(),
-                d.emit_offset,
-                d.emit_scale
+                d.resolved.emit.pos_curves[1].keys.clone(),
+                d.resolved.emit.scl_curves[1].keys.clone(),
+                d.resolved.emit_offset,
+                d.resolved.emit_scale
             ),
             make_sig(&emitters[owner])
         );
@@ -190,21 +184,21 @@ fn synthetic_root_lighting_spfr_and_smpl_bcrn_sipt_parse() {
     assert!((lit.soft_particle_fade_range - 0.05).abs() < 1e-6);
     assert_eq!(lit.particles.len(), 1);
     let p = &lit.particles[0];
-    assert!(p.dir_light_enabled);
-    assert!(p.point_light_enabled);
-    assert_eq!(p.dir_light_source_type, 2);
-    assert_eq!(p.point_light1_source, 1);
-    assert_eq!(p.point_light2_source, 0);
-    assert!((p.soft_particle_fade_range - 0.05).abs() < 1e-6);
+    assert!(p.render.dir_light_enabled);
+    assert!(p.render.point_light_enabled);
+    assert_eq!(p.render.dir_light_source_type, 2);
+    assert_eq!(p.render.point_light1_source, 1);
+    assert_eq!(p.render.point_light2_source, 0);
+    assert!((p.render.soft_particle_fade_range - 0.05).abs() < 1e-6);
     let s = p.simple.as_ref().expect("expected Smpl");
     assert!(!s.create_new);
     assert_eq!(s.inject_pos_type, 1);
     assert_eq!(s.inject_dir_type, 5);
 
     let no_pl = super::parse_avfx(&build_avfx(0, 0));
-    assert!(no_pl.particles[0].dir_light_enabled);
+    assert!(no_pl.particles[0].render.dir_light_enabled);
     assert!(
-        !no_pl.particles[0].point_light_enabled,
+        !no_pl.particles[0].render.point_light_enabled,
         "PL1S=0 && PL2S=0 must keep point_light_enabled=false even when bLgt=1"
     );
 }
@@ -216,9 +210,9 @@ fn retail_incense_and_waterfall_root_lighting_and_spfr() {
     assert_eq!(incense.point_light1_source, 0);
     assert_eq!(incense.point_light2_source, 0);
     assert!((incense.soft_particle_fade_range - 0.40).abs() < 1e-3);
-    assert!(incense.particles[0].dir_light_enabled);
-    assert!(!incense.particles[0].point_light_enabled);
-    assert_eq!(incense.particles[0].dir_light_source_type, 0);
+    assert!(incense.particles[0].render.dir_light_enabled);
+    assert!(!incense.particles[0].render.point_light_enabled);
+    assert_eq!(incense.particles[0].render.dir_light_source_type, 0);
 
     let waterfall = super::parse_avfx(&read_effect("igene_1078f1"));
     assert!((waterfall.soft_particle_fade_range - 0.05).abs() < 1e-3);
@@ -242,12 +236,12 @@ fn retail_incense_and_waterfall_root_lighting_and_spfr() {
     assert!(s4.random_uv_flip);
 
     // Retail P2-2 `Moph` mesh morph on `igene_0452_y` (incense smoke)
-    assert_eq!(incense.particles[0].morph_model_indices, vec![1, 0]);
-    assert_eq!(incense.particles[0].morph_curve.keys.len(), 2);
-    assert!((incense.particles[0].morph_curve.keys[0].0 - 0.0).abs() < 1e-4);
-    assert!((incense.particles[0].morph_curve.keys[0].1 - 0.0).abs() < 1e-4);
-    assert!((incense.particles[0].morph_curve.keys[1].0 - 80.0).abs() < 1e-4);
-    assert!((incense.particles[0].morph_curve.keys[1].1 - 0.76786).abs() < 1e-3);
+    assert_eq!(incense.particles[0].curves.morph_model_indices, vec![1, 0]);
+    assert_eq!(incense.particles[0].curves.morph_curve.keys.len(), 2);
+    assert!((incense.particles[0].curves.morph_curve.keys[0].0 - 0.0).abs() < 1e-4);
+    assert!((incense.particles[0].curves.morph_curve.keys[0].1 - 0.0).abs() < 1e-4);
+    assert!((incense.particles[0].curves.morph_curve.keys[1].0 - 80.0).abs() < 1e-4);
+    assert!((incense.particles[0].curves.morph_curve.keys[1].1 - 0.76786).abs() < 1e-3);
     assert_eq!(incense.models[0].raw_vdrw.len(), 108 * 36);
     assert_eq!(incense.models[1].raw_vdrw.len(), 108 * 36);
 }
@@ -313,8 +307,11 @@ fn synthetic_morph_mdno_moph_and_smpl_flags_parse() {
     let parsed = super::parse_avfx(&encode_chunk("AVFX", &body));
 
     assert_eq!(parsed.particles.len(), 2);
-    assert_eq!(parsed.particles[0].morph_model_indices, vec![2, 0, 1]);
-    assert!((parsed.particles[0].morph_curve.eval(15.0, 0.0) - 0.75).abs() < 1e-4);
+    assert_eq!(
+        parsed.particles[0].curves.morph_model_indices,
+        vec![2, 0, 1]
+    );
+    assert!((parsed.particles[0].curves.morph_curve.eval(15.0, 0.0) - 0.75).abs() < 1e-4);
 
     let s = parsed.particles[1].simple.as_ref().expect("Smpl");
     assert!(!s.bind_parent);
@@ -355,20 +352,20 @@ fn synthetic_ptcl_uvsn_explicit_clamp_and_uv_sets_fallback() {
     let parsed = super::parse_avfx(&encode_chunk("AVFX", &body));
 
     assert_eq!(parsed.particles.len(), 3);
-    assert_eq!(parsed.particles[0].uv_set_count, 3);
-    assert_eq!(parsed.particles[1].uv_set_count, 4);
-    assert_eq!(parsed.particles[2].uv_set_count, 2);
+    assert_eq!(parsed.particles[0].textures.uv_set_count, 3);
+    assert_eq!(parsed.particles[1].textures.uv_set_count, 4);
+    assert_eq!(parsed.particles[2].textures.uv_set_count, 2);
 }
 
 #[test]
 fn retail_marimo_lamp_uvsn_counts() {
     let halo = super::parse_avfx(&read_effect("igene_0776au"));
     assert_eq!(halo.particles.len(), 2);
-    assert_eq!(halo.particles[1].uv_set_count, 1);
+    assert_eq!(halo.particles[1].textures.uv_set_count, 1);
 
     let orb = super::parse_avfx(&read_effect("igene_0776_u"));
     assert_eq!(orb.particles.len(), 3);
-    assert_eq!(orb.particles[0].uv_set_count, 3);
-    assert_eq!(orb.particles[1].uv_set_count, 3);
-    assert_eq!(orb.particles[2].uv_set_count, 3);
+    assert_eq!(orb.particles[0].textures.uv_set_count, 3);
+    assert_eq!(orb.particles[1].textures.uv_set_count, 3);
+    assert_eq!(orb.particles[2].textures.uv_set_count, 3);
 }

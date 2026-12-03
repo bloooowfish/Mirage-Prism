@@ -1,5 +1,35 @@
 use super::*;
 
+pub(crate) fn collect_animated_indices_and_tag(
+    batches: &mut [PreparedBatch],
+    lights: &[SceneLight],
+) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
+    let mut animated_batch_instances = Vec::new();
+    let mut animated_batches = Vec::new();
+    for (bi, b) in batches.iter_mut().enumerate() {
+        let mut batch_has_anim = false;
+        for (ii, inst) in b.instances.iter_mut().enumerate() {
+            if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
+                let slot = animated_batch_instances.len();
+                animated_batch_instances.push((bi, ii));
+                inst.anim_list_slot = Some(slot);
+                batch_has_anim = true;
+            } else {
+                inst.anim_list_slot = None;
+            }
+        }
+        if batch_has_anim {
+            animated_batches.push(bi);
+        }
+    }
+    let animated_lights: Vec<usize> = lights
+        .iter()
+        .enumerate()
+        .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
+        .collect();
+    (animated_batch_instances, animated_batches, animated_lights)
+}
+
 impl SceneGpuData {
     pub(crate) fn update_animated_instances(
         &mut self,
@@ -10,18 +40,18 @@ impl SceneGpuData {
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
         }
-        let t = if options.enable_sgb_anim {
+        let t = if options.scene.enable_sgb_anim {
             anim_time_sec
         } else {
             0.0
         };
-        let eorzea_hour = options.eorzea_hour;
-        let weather = self.env.active_weather_id;
+        let eorzea_hour = options.atmosphere.eorzea_hour;
+        let weather = self.env.active.weather_id;
         if self
             .last_sgb_anim_eval
             .is_some_and(|(en, lt, lh, previous_weather)| {
                 previous_weather == weather
-                    && en == options.enable_sgb_anim
+                    && en == options.scene.enable_sgb_anim
                     && (lt - t).abs() < 1e-6
                     && (lh - eorzea_hour).abs() < 1e-5
             })
@@ -34,7 +64,7 @@ impl SceneGpuData {
             return;
         }
         let first_eval = self.last_sgb_anim_eval.is_none();
-        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour, weather));
+        self.last_sgb_anim_eval = Some((options.scene.enable_sgb_anim, t, eorzea_hour, weather));
         let mut any_motion = false;
 
         for &(bi, ii) in &self.animated_batch_instances {
@@ -89,7 +119,7 @@ impl SceneGpuData {
                 && !is_transparent
                 && inst.cast_omni_shadow
                 && !inst.is_chandelier
-                && (options.show_furniture || !inst.is_furniture)
+                && (options.scene.show_furniture || !inst.is_furniture)
             {
                 self.shadow_changes.caster(
                     inst.owner_furniture_id,

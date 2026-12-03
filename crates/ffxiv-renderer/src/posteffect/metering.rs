@@ -1,7 +1,8 @@
-use super::PostEffectPipeline;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIEWPORT, ID3D11DeviceContext, ID3D11SamplerState, ID3D11ShaderResourceView,
 };
+
+use super::PostEffectPipeline;
 
 /// 7.58 MeasureLum (0x140365810) caps each initial tap at a quarter destination texel.
 /// The sampling CB writer at 0x140346310 divides the offsets by the destination size.
@@ -42,8 +43,8 @@ impl PostEffectPipeline {
         // SAFETY: Every draw uses a source and destination belonging to distinct live textures
         // on this context. Unbinding the input avoids read/write aliasing when recycling targets.
         unsafe {
-            ctx.VSSetShader(&self.post_vs, None);
-            ctx.PSSetShader(&self.ps_downscale2x2, None);
+            ctx.VSSetShader(&self.shaders.post_vs, None);
+            ctx.PSSetShader(&self.shaders.ps_downscale2x2, None);
             ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
             for (source, target, (w, h)) in chain {
                 ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {

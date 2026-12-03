@@ -274,33 +274,33 @@ fn draw_lighting_time_weather(
     draw_labeled_slider(
         ui,
         lang.t("panels.render.exposure"),
-        egui::Slider::new(&mut options.exposure, 0.2..=3.0)
+        egui::Slider::new(&mut options.postfx.exposure, 0.2..=3.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
         lang.t("panels.render.gamma"),
-        egui::Slider::new(&mut options.gamma, 0.5..=2.0)
+        egui::Slider::new(&mut options.postfx.gamma, 0.5..=2.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
         lang.t("panels.render.soft_focus"),
-        egui::Slider::new(&mut options.soft_focus, 0.0..=1.0)
+        egui::Slider::new(&mut options.postfx.soft_focus, 0.0..=1.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
         lang.t("panels.render.chromatic_aberration"),
-        egui::Slider::new(&mut options.chromatic_aberration, 0.0..=1.0)
+        egui::Slider::new(&mut options.postfx.chromatic_aberration, 0.0..=1.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     ui.checkbox(
-        &mut options.enable_auto_exposure,
+        &mut options.postfx.enable_auto_exposure,
         lang.t("panels.render.auto_exposure"),
     );
 }
@@ -312,7 +312,7 @@ fn draw_indoor_brightness_controls(
     lang: UiLanguage,
 ) {
     ui.add_enabled_ui(!locked, |ui| {
-        let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
+        let mut ui_bright = 5u8.saturating_sub(options.atmosphere.light_level.min(5)) as i32;
         if draw_labeled_slider(
             ui,
             lang.t("panels.render.indoor_lighting"),
@@ -320,12 +320,12 @@ fn draw_indoor_brightness_controls(
         )
         .changed()
         {
-            options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
+            options.atmosphere.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::sp::S;
-            let is_full_bright = options.light_level == 0;
-            let is_dark = options.light_level >= 5;
+            let is_full_bright = options.atmosphere.light_level == 0;
+            let is_dark = options.atmosphere.light_level >= 5;
             if theme::toned_button(
                 ui,
                 lang.t("panels.render.full_bright"),
@@ -335,7 +335,7 @@ fn draw_indoor_brightness_controls(
             )
             .clicked()
             {
-                options.light_level = 0;
+                options.atmosphere.light_level = 0;
             }
             if theme::toned_button(
                 ui,
@@ -346,7 +346,7 @@ fn draw_indoor_brightness_controls(
             )
             .clicked()
             {
-                options.light_level = 5;
+                options.atmosphere.light_level = 5;
             }
         });
     });
@@ -388,7 +388,7 @@ fn draw_eorzea_time_controls(
         draw_labeled_slider(
             ui,
             lang.t("panels.render.eorzea_time"),
-            egui::Slider::new(&mut options.eorzea_hour, 0.0..=24.0)
+            egui::Slider::new(&mut options.atmosphere.eorzea_hour, 0.0..=24.0)
                 .step_by(0.25)
                 .custom_formatter(|v, _| {
                     let mins = (v.rem_euclid(24.0) * 60.0).round() as u32;
@@ -396,7 +396,7 @@ fn draw_eorzea_time_controls(
                 })
                 .custom_parser(parse_eorzea_time_input),
         );
-        let mut preset = eorzea_hour_to_preset(options.eorzea_hour);
+        let mut preset = eorzea_hour_to_preset(options.atmosphere.eorzea_hour);
         let items = [
             (
                 TimePreset::Dawn,
@@ -420,7 +420,7 @@ fn draw_eorzea_time_controls(
             ),
         ];
         if theme::segmented(ui, &mut preset, &items) {
-            options.eorzea_hour = match preset {
+            options.atmosphere.eorzea_hour = match preset {
                 TimePreset::Dawn => 7.0,
                 TimePreset::Noon => 12.0,
                 TimePreset::Dusk => 17.5,
@@ -446,10 +446,14 @@ fn draw_weather_selector(
                 egui::ComboBox::from_id_salt("mp_render_weather")
                     .width(ctrl_w)
                     .truncate()
-                    .selected_text(catalog.label(options.weather_id))
+                    .selected_text(catalog.label(options.atmosphere.weather_id))
                     .show_ui(ui, |ui| {
                         for w in &catalog.zone_weathers {
-                            ui.selectable_value(&mut options.weather_id, w.id, catalog.label(w.id));
+                            ui.selectable_value(
+                                &mut options.atmosphere.weather_id,
+                                w.id,
+                                catalog.label(w.id),
+                            );
                         }
                     });
             });
@@ -460,7 +464,7 @@ fn draw_weather_selector(
             egui::Label::new(
                 egui::RichText::new(format!(
                     "{weather_lbl}: {} {single_suffix}",
-                    catalog.label(options.weather_id)
+                    catalog.label(options.atmosphere.weather_id)
                 ))
                 .small()
                 .color(theme::GLASS_MUTED),
@@ -468,16 +472,6 @@ fn draw_weather_selector(
             .wrap(),
         );
     }
-}
-
-fn color_filter_label(mode: OutputLutMode, lang: UiLanguage) -> &'static str {
-    let key = match mode {
-        OutputLutMode::Off => "panels.color_filter.off",
-        OutputLutMode::Protanopia => "panels.color_filter.protanopia",
-        OutputLutMode::Deuteranopia => "panels.color_filter.deuteranopia",
-        OutputLutMode::Tritanopia => "panels.color_filter.tritanopia",
-    };
-    lang.t(key)
 }
 
 fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
@@ -488,7 +482,10 @@ fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, la
         egui::ComboBox::from_id_salt("mp_render_color_filter")
             .width(ctrl_w)
             .truncate()
-            .selected_text(color_filter_label(options.output_lut_mode, lang))
+            .selected_text(crate::editor::color_filter_label(
+                options.postfx.output_lut_mode,
+                lang,
+            ))
             .show_ui(ui, |ui| {
                 for mode in [
                     OutputLutMode::Off,
@@ -497,18 +494,18 @@ fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, la
                     OutputLutMode::Tritanopia,
                 ] {
                     ui.selectable_value(
-                        &mut options.output_lut_mode,
+                        &mut options.postfx.output_lut_mode,
                         mode,
-                        color_filter_label(mode, lang),
+                        crate::editor::color_filter_label(mode, lang),
                     );
                 }
             });
     });
-    if options.output_lut_mode != OutputLutMode::Off {
+    if options.postfx.output_lut_mode != OutputLutMode::Off {
         draw_labeled_slider(
             ui,
             lang.t("panels.color_filter.range"),
-            egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
+            egui::Slider::new(&mut options.postfx.output_lut_strength, 0.0..=1.0)
                 .step_by(0.05)
                 .fixed_decimals(2),
         );
@@ -516,13 +513,13 @@ fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, la
 }
 
 fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    ui.checkbox(&mut options.enable_dof, lang.t("panels.fx.dof"))
+    ui.checkbox(&mut options.postfx.enable_dof, lang.t("panels.fx.dof"))
         .on_hover_text(lang.t("panels.fx.dof_tip"));
-    if options.enable_dof {
+    if options.postfx.enable_dof {
         draw_labeled_slider(
             ui,
             lang.t("panels.fx.focus_distance"),
-            egui::Slider::new(&mut options.dof_focus_dist, 0.3..=50.0)
+            egui::Slider::new(&mut options.postfx.dof_focus_dist, 0.3..=50.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .suffix(" m"),
@@ -530,25 +527,28 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
         draw_labeled_slider(
             ui,
             lang.t("panels.fx.aperture"),
-            egui::Slider::new(&mut options.dof_aperture, 1.0..=16.0)
+            egui::Slider::new(&mut options.postfx.dof_aperture, 1.0..=16.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .prefix("f/"),
         );
     }
     ui.checkbox(
-        &mut options.enable_motion_blur,
+        &mut options.postfx.enable_motion_blur,
         lang.t("panels.fx.motion_blur"),
     );
-    if options.enable_motion_blur {
+    if options.postfx.enable_motion_blur {
         draw_labeled_slider(
             ui,
             lang.t("panels.fx.blur_strength"),
-            egui::Slider::new(&mut options.motion_blur_strength, 0.0..=2.0)
+            egui::Slider::new(&mut options.postfx.motion_blur_strength, 0.0..=2.0)
                 .step_by(0.05)
                 .fixed_decimals(2),
         );
     }
-    ui.checkbox(&mut options.enable_godrays, lang.t("panels.fx.godrays"));
+    ui.checkbox(
+        &mut options.postfx.enable_godrays,
+        lang.t("panels.fx.godrays"),
+    );
     draw_color_filter_selector(ui, options, lang);
 }

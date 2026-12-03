@@ -14,8 +14,8 @@ fn eval_desc_uv_point(
     du: f32,
     dv: f32,
 ) -> [f32; 2] {
-    let mut uv = eval_uv_point(&desc.uv_sets, idx, frame, du, dv);
-    if idx == desc.tc1.uv_set
+    let mut uv = eval_uv_point(&desc.textures.uv_sets, idx, frame, du, dv);
+    if idx == desc.textures.tc[0].binding.uv_set
         && let Some(smpl) = &desc.simple
         && (smpl.uv_cell_u > 1 || smpl.uv_cell_v > 1)
     {
@@ -45,7 +45,7 @@ fn make_shape_vert(
     let u2 = eval_desc_uv_point(desc, 2, frame, du, dv);
     let u3 = eval_desc_uv_point(desc, 3, frame, du, dv);
     ApricotShapeVertex {
-        pos_depth: [p.x, p.y, p.z, desc.depth_offset],
+        pos_depth: [p.x, p.y, p.z, desc.render.depth_offset],
         color_int4: to_int4_scaled(col_sqrt),
         uv0_uv1_int4: to_int4_scaled([u0[0], u0[1], u1[0], u1[1]]),
         uv2_uv3_int4: to_int4_scaled([u2[0], u2[1], u3[0], u3[1]]),
@@ -84,26 +84,34 @@ pub(crate) fn windmill_quadrants(mirror: bool) -> [WindmillQuadrant; 4] {
     ]
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
-pub(super) fn push_shape_quad(
-    out: &mut Vec<ApricotShapeVertex>,
-    desc: &AvfxParticleDesc,
-    frame: f32,
-    center: Vec3,
-    right: Vec3,
-    up: Vec3,
-    sx: f32,
-    sy: f32,
-    col_sqrt: [f32; 4],
-    dist_power: f32,
-) {
+pub(super) struct ShapeQuadArgs<'a> {
+    pub(super) desc: &'a AvfxParticleDesc,
+    pub(super) frame: f32,
+    pub(super) center: Vec3,
+    pub(super) right: Vec3,
+    pub(super) up: Vec3,
+    pub(super) sx: f32,
+    pub(super) sy: f32,
+    pub(super) col_sqrt: [f32; 4],
+    pub(super) dist_power: f32,
+}
+
+pub(super) fn push_shape_quad(out: &mut Vec<ApricotShapeVertex>, args: &ShapeQuadArgs<'_>) {
+    let &ShapeQuadArgs {
+        desc,
+        frame,
+        center,
+        right,
+        up,
+        sx,
+        sy,
+        col_sqrt,
+        dist_power,
+    } = args;
     let hx = right * (sx * 0.5);
     let hy = up * (sy * 0.5);
     if desc.kind == AvfxParticleKind::Windmill {
-        for (p_fracs, uvs) in windmill_quadrants(desc.windmill_uv_type == 1) {
+        for (p_fracs, uvs) in windmill_quadrants(desc.render.windmill_uv_type == 1) {
             let mk_v = |k: usize| {
                 let (fx, fy) = p_fracs[k];
                 let (du, dv) = uvs[k];
@@ -184,14 +192,14 @@ pub(super) fn push_powder_quad(
     let wc = quad.center.to_array();
     let rot_xyz = [0.0, 0.0, quad.spin_z];
     let mk_v = |lx: f32, ly: f32, du: f32, dv: f32| ApricotPowderVertex {
-        local_pos: [lx, ly, desc.depth_offset],
+        local_pos: [lx, ly, desc.render.depth_offset],
         rot_xyz,
         world_center: wc,
-        uv: eval_desc_uv_point(desc, desc.tc1.uv_set, frame, du, dv),
+        uv: eval_desc_uv_point(desc, desc.textures.tc[0].binding.uv_set, frame, du, dv),
         color_int4: vcol,
     };
     if desc.kind == AvfxParticleKind::Windmill {
-        for (p_fracs, uvs) in windmill_quadrants(desc.windmill_uv_type == 1) {
+        for (p_fracs, uvs) in windmill_quadrants(desc.render.windmill_uv_type == 1) {
             let v0 = mk_v(p_fracs[0].0 * hx, p_fracs[0].1 * hy, uvs[0].0, uvs[0].1);
             let v1 = mk_v(p_fracs[1].0 * hx, p_fracs[1].1 * hy, uvs[1].0, uvs[1].1);
             let v2 = mk_v(p_fracs[2].0 * hx, p_fracs[2].1 * hy, uvs[2].0, uvs[2].1);
@@ -251,21 +259,33 @@ fn eval_ribbon_endpoints(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
+pub(super) struct ShapeStrokeArgs<'a> {
+    pub(super) em: &'a VfxQuadEmitter,
+    pub(super) particle: &'a SimulatedParticle,
+    pub(super) emit_world: Mat4,
+    pub(super) frame: f32,
+    pub(super) base_sx: f32,
+    pub(super) base_col: [f32; 4],
+    pub(super) dist_power: f32,
+    pub(super) camera_pos: Vec3,
+    pub(super) cam_right: Vec3,
+}
+
 pub(super) fn emit_polyline_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
-    em: &VfxQuadEmitter,
-    p: &SimulatedParticle,
-    emit_world: Mat4,
-    frame: f32,
-    base_col: [f32; 4],
-    dist_power: f32,
-    camera_pos: Vec3,
-    cam_right: Vec3,
+    args: &ShapeStrokeArgs<'_>,
 ) {
+    let &ShapeStrokeArgs {
+        em,
+        particle: p,
+        emit_world,
+        frame,
+        base_col,
+        dist_power,
+        camera_pos,
+        cam_right,
+        ..
+    } = args;
     let g = &em.desc.geom;
     let axis_scale = em.inst_scale_x.max(em.inst_scale_y).clamp(0.05, 4.0);
     let base_w = (g.width.eval(frame, 0.14).abs() * axis_scale).clamp(0.015, 2.0);
@@ -340,25 +360,21 @@ pub(super) fn emit_polyline_shape_verts(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
-pub(super) fn emit_line_shape_verts(
-    out: &mut Vec<ApricotShapeVertex>,
-    em: &VfxQuadEmitter,
-    p: &SimulatedParticle,
-    emit_world: Mat4,
-    frame: f32,
-    base_sx: f32,
-    base_col: [f32; 4],
-    dist_power: f32,
-    camera_pos: Vec3,
-    cam_right: Vec3,
-) {
+pub(super) fn emit_line_shape_verts(out: &mut Vec<ApricotShapeVertex>, args: &ShapeStrokeArgs<'_>) {
     if out.len() + 6 > MAX_QUAD_VERTS {
         return;
     }
+    let &ShapeStrokeArgs {
+        em,
+        particle: p,
+        emit_world,
+        frame,
+        base_sx,
+        base_col,
+        dist_power,
+        camera_pos,
+        cam_right,
+    } = args;
     let ptcl_off = eval_ptcl_pos_offset(&em.desc, frame);
     let lp0 = p.pos_local + ptcl_off;
     let p0 = (emit_world * Vec4::new(lp0.x, lp0.y, lp0.z, 1.0)).truncate();
@@ -384,25 +400,24 @@ pub(super) fn emit_line_shape_verts(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
 pub(super) fn emit_laser_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
-    em: &VfxQuadEmitter,
-    p: &SimulatedParticle,
-    emit_world: Mat4,
-    frame: f32,
-    base_sx: f32,
-    base_col: [f32; 4],
-    dist_power: f32,
-    camera_pos: Vec3,
-    cam_right: Vec3,
+    args: &ShapeStrokeArgs<'_>,
 ) {
     if out.len() + 6 > MAX_QUAD_VERTS {
         return;
     }
+    let &ShapeStrokeArgs {
+        em,
+        particle: p,
+        emit_world,
+        frame,
+        base_sx,
+        base_col,
+        dist_power,
+        camera_pos,
+        cam_right,
+    } = args;
     let ptcl_off = eval_ptcl_pos_offset(&em.desc, frame);
     let lp0 = p.pos_local + ptcl_off;
     let p0 = (emit_world * Vec4::new(lp0.x, lp0.y, lp0.z, 1.0)).truncate();
@@ -501,6 +516,7 @@ pub(super) fn emit_disc_shape_verts(
 }
 
 pub(super) fn is_shape_emitter(em: &VfxQuadEmitter) -> bool {
+    let tex = &em.desc.textures;
     matches!(
         em.desc.kind,
         AvfxParticleKind::Quad
@@ -508,10 +524,10 @@ pub(super) fn is_shape_emitter(em: &VfxQuadEmitter) -> bool {
             | AvfxParticleKind::Laser
             | AvfxParticleKind::Polyline
             | AvfxParticleKind::Disc
-    ) || (em.desc.tc2.enabled && em.extra.tc2.is_some())
-        || (em.desc.tc3.enabled && em.extra.tc3.is_some())
-        || (em.desc.tc4.enabled && em.extra.tc4.is_some())
-        || (em.desc.td.enabled && em.extra.td.is_some())
-        || (em.desc.tp.enabled && em.extra.tp.is_some())
-        || em.desc.tc1.use_screen_copy
+    ) || (tex.tc[1].binding.enabled && em.extra.tc2.is_some())
+        || (tex.tc[2].binding.enabled && em.extra.tc3.is_some())
+        || (tex.tc[3].binding.enabled && em.extra.tc4.is_some())
+        || (tex.td.binding.enabled && em.extra.td.is_some())
+        || (tex.tp.binding.enabled && em.extra.tp.is_some())
+        || tex.tc[0].binding.use_screen_copy
 }

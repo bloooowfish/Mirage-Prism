@@ -1,31 +1,20 @@
 use std::ffi::c_void;
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::BufWriter;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HDC,
     HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PW_CLIENTONLY, PrintWindow};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
-};
-use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
-    IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::BOOL;
 
 use crate::assets::env::WeatherCatalog;
 use crate::renderer::RenderOptions;
@@ -101,13 +90,14 @@ pub fn next_pair_sequence(existing_names: &[String]) -> u32 {
 }
 
 pub fn format_pair_stem(seq: u32, camera: &Camera, options: &RenderOptions) -> String {
-    let et_total_min = ((options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
+    let et_total_min =
+        ((options.atmosphere.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
     let hh = et_total_min / 60;
     let mm = et_total_min % 60;
-    let ui_bright = 5u8.saturating_sub(options.light_level.min(5));
-    let ssao = u8::from(options.enable_housing_ssao);
-    let weather_seg = if options.weather_id != 0 {
-        format!("-w{}", options.weather_id)
+    let ui_bright = 5u8.saturating_sub(options.atmosphere.light_level.min(5));
+    let ssao = u8::from(options.postfx.enable_housing_ssao);
+    let weather_seg = if options.atmosphere.weather_id != 0 {
+        format!("-w{}", options.atmosphere.weather_id)
     } else {
         String::new()
     };
@@ -220,57 +210,58 @@ fn append_app_options_section(
     options: &RenderOptions,
     weather_catalog: &WeatherCatalog,
 ) {
-    let et_total_min = ((options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
+    let et_total_min =
+        ((options.atmosphere.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
     let hh = et_total_min / 60;
     let mm = et_total_min % 60;
-    let ui_bright = 5u8.saturating_sub(options.light_level.min(5));
+    let ui_bright = 5u8.saturating_sub(options.atmosphere.light_level.min(5));
 
     let _ = writeln!(out);
     let _ = writeln!(out, "[Mirage Prism Options]");
     let _ = writeln!(
         out,
         "eorzea_time={hh:02}:{mm:02} ({:.2}h)",
-        options.eorzea_hour
+        options.atmosphere.eorzea_hour
     );
     let _ = writeln!(
         out,
         "weather={} ({})",
-        weather_catalog.label(options.weather_id),
-        options.weather_id
+        weather_catalog.label(options.atmosphere.weather_id),
+        options.atmosphere.weather_id
     );
     let _ = writeln!(
         out,
         "brightness=UI {} (pkt {})",
         ui_bright,
-        options.light_level.min(5)
+        options.atmosphere.light_level.min(5)
     );
     let _ = writeln!(
         out,
         "indoor={} housing_ssao={} gtao={}:{:?} ssr={:?}",
-        options.is_indoor,
-        options.enable_housing_ssao,
-        options.enable_gtao,
-        options.gtao_quality,
-        options.ssr_quality,
+        options.atmosphere.is_indoor,
+        options.postfx.enable_housing_ssao,
+        options.postfx.enable_gtao,
+        options.postfx.gtao_quality,
+        options.postfx.ssr_quality,
     );
     let _ = writeln!(
         out,
         "post=bloom:{} gamma:{:.2} exposure:{:.2} vignette:{} dof:{} taa:{} fxaa:{}",
-        options.enable_bloom,
-        options.gamma,
-        options.exposure,
-        options.enable_vignette,
-        options.enable_dof,
-        options.enable_taa,
-        options.enable_fxaa,
+        options.postfx.enable_bloom,
+        options.postfx.gamma,
+        options.postfx.exposure,
+        options.postfx.enable_vignette,
+        options.postfx.enable_dof,
+        options.postfx.enable_taa,
+        options.postfx.enable_fxaa,
     );
     let _ = writeln!(
         out,
         "lights=shadows:{} omni_shadows:{} vfx:{} lightshafts:{}",
-        options.enable_shadows,
-        options.enable_omni_shadows,
-        options.enable_vfx,
-        options.enable_lightshafts,
+        options.shadow.enabled,
+        options.shadow.omni_enabled,
+        options.scene.enable_vfx,
+        options.scene.enable_lightshafts,
     );
 }
 
@@ -413,52 +404,6 @@ impl Drop for SelectedBitmap {
         unsafe {
             let _ = SelectObject(self.dc, self.old);
             let _ = DeleteObject(HGDIOBJ(self.bmp.0));
-        }
-    }
-}
-
-struct ComInitGuard {
-    uninit_on_drop: bool,
-}
-
-impl ComInitGuard {
-    fn enter() -> Result<Self> {
-        // SAFETY: Initializes COM STA on the current UI thread without external pointers.
-        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        if hr == S_OK || hr == S_FALSE {
-            Ok(Self {
-                uninit_on_drop: true,
-            })
-        } else if hr == RPC_E_CHANGED_MODE {
-            Ok(Self {
-                uninit_on_drop: false,
-            })
-        } else {
-            Err(anyhow!("CoInitializeEx 실패: {hr:?}"))
-        }
-    }
-}
-
-impl Drop for ComInitGuard {
-    fn drop(&mut self) {
-        if self.uninit_on_drop {
-            // SAFETY: Balances the successful CoInitializeEx call made on this thread.
-            unsafe {
-                CoUninitialize();
-            }
-        }
-    }
-}
-
-struct CoTaskPwstr(PWSTR);
-
-impl Drop for CoTaskPwstr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: Releases a COM task-allocated UTF-16 string returned by IShellItem::GetDisplayName.
-            unsafe {
-                CoTaskMemFree(Some(self.0.0.cast()));
-            }
         }
     }
 }
@@ -692,81 +637,14 @@ pub fn scan_next_pair_sequence(dir: &Path) -> u32 {
 }
 
 pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file =
-        File::create(path).with_context(|| format!("PNG 파일 생성 실패: {}", path.display()))?;
-    let bw = BufWriter::new(file);
-    let mut encoder = png::Encoder::new(bw, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(rgba)?;
-    Ok(())
+    crate::screenshot::save_rgba8_png(path, width, height, rgba)
+        .with_context(|| format!("PNG 파일 생성 실패: {}", path.display()))
 }
 
 pub fn pick_folder_dialog(hwnd: Option<HWND>, initial_dir: Option<&Path>) -> Option<PathBuf> {
-    let _com = ComInitGuard::enter().ok()?;
-    pick_folder_dialog_inner(hwnd, initial_dir)
-}
-
-fn pick_folder_dialog_inner(hwnd: Option<HWND>, initial_dir: Option<&Path>) -> Option<PathBuf> {
-    // SAFETY: COM STA is initialized by ComInitGuard in the caller and dropped only after all COM objects here drop.
-    let dialog = unsafe {
-        CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-    }
-    .ok()?;
-
-    // SAFETY: Retrieves current FileOpenDialog flags and restricts selection to existing filesystem folders.
-    let opts = unsafe { dialog.GetOptions() }.ok()?;
-    // SAFETY: Applies folder-picker options before displaying the modal dialog.
-    unsafe {
-        dialog
-            .SetOptions(
-                opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
-            )
-            .ok()?;
-    }
-
-    let title: Vec<u16> = "A/B 동시 촬영 저장 폴더 선택"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: title stays pinned for the synchronous SetTitle call.
-    let _ = unsafe { dialog.SetTitle(PCWSTR(title.as_ptr())) };
-
-    if let Some(dir) = initial_dir.filter(|d| d.is_dir()) {
-        let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let wide: Vec<u16> = abs
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: wide is NUL-terminated for SHCreateItemFromParsingName on this initialized COM STA thread.
-        if let Ok(item) = unsafe {
-            SHCreateItemFromParsingName::<PCWSTR, Option<&IBindCtx>, IShellItem>(
-                PCWSTR(wide.as_ptr()),
-                None,
-            )
-        } {
-            // SAFETY: item is a valid IShellItem representing the initial folder.
-            let _ = unsafe { dialog.SetFolder(&item) };
-        }
-    }
-
-    // SAFETY: Show runs synchronously with optional parent HWND.
-    unsafe { dialog.Show(hwnd) }.ok()?;
-    // SAFETY: GetResult retrieves the single chosen folder IShellItem.
-    let result_item = unsafe { dialog.GetResult() }.ok()?;
-    // SAFETY: GetDisplayName allocates a CoTaskMem UTF-16 path freed by CoTaskPwstr on Drop.
-    let pwstr = CoTaskPwstr(unsafe { result_item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?);
-    if pwstr.0.is_null() {
-        return None;
-    }
-    // SAFETY: pwstr holds a valid non-null NUL-terminated UTF-16 string from SIGDN_FILESYSPATH.
-    let selected = unsafe { String::from_utf16_lossy(pwstr.0.as_wide()) };
-    (!selected.is_empty()).then(|| PathBuf::from(selected))
+    crate::window::file_dialog::pick_folder_dialog(
+        hwnd,
+        "A/B 동시 촬영 저장 폴더 선택",
+        initial_dir,
+    )
 }

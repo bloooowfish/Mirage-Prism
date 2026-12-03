@@ -1,5 +1,5 @@
 mod actions;
-pub(crate) mod arbitration;
+pub(crate) use crate::editor::arbitration;
 pub(crate) mod autosave;
 pub(crate) mod clipboard;
 mod device_recovery;
@@ -10,6 +10,7 @@ mod frame;
 mod input;
 pub(crate) mod layout;
 mod native;
+pub(crate) use native::detect_win32_ui_lang_id;
 pub(crate) mod onboarding;
 pub(crate) mod recovery_state;
 pub(crate) mod settings_writer;
@@ -36,11 +37,15 @@ use crate::settings::{AppSettings, DisplayModeSetting, compute_effective_ppp, sa
 use crate::ui::editor::clamp_font_size;
 use crate::ui::{UiOverlay, WindowCommand};
 
+#[cfg(test)]
+pub(crate) use self::actions::{rotate_shortcut_command, select_all_command};
 use self::editor_bridge::EditorRuntime;
 #[cfg(test)]
 pub(crate) use self::editor_bridge::{
-    apply_shell_click_to_ui_state, classify_shell_click_hit, format_save_toast,
-    has_viewport_highlight_error, step_fly_speed,
+    apply_shell_click_to_ui_state, classify_shell_click_hit, design_zone_mismatch_toast,
+    format_delete_toast, format_save_toast, furniture_zone_changed_toast,
+    has_viewport_highlight_error, shopping_dialog_meta, shopping_fallback_item_name,
+    shopping_fallback_stain_name, step_fly_speed, trash_emptied_toast,
 };
 #[cfg(test)]
 pub(crate) use self::title::format_clean_title;
@@ -118,13 +123,13 @@ fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
         state.previous_window = (borderless, size);
     }
     next.display.limit_inactive_fps = state.limit_inactive_fps;
-    next.interface.font_size_px = clamp_font_size(state.editor.ui_state.font_size_px);
-    next.interface.ui_scale_override = state.editor.ui_state.ui_scale_override;
-    next.interface.favorite_stains = state.editor.ui_state.favorite_stains.clone();
-    next.interface.favorite_furniture = state.editor.ui_state.favorite_furniture.clone();
-    next.interface.show_validation_highlights = state.editor.show_validation_highlights;
-    next.interface.auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
-    next.camera.wheel_mode = state.editor.arbitrator.wheel_mode();
+    next.interface.font_size_px = clamp_font_size(state.editor.ui_state.prefs.font_size_px);
+    next.interface.ui_scale_override = state.editor.ui_state.prefs.ui_scale_override;
+    next.interface.favorite_stains = state.editor.ui_state.prefs.favorite_stains.clone();
+    next.interface.favorite_furniture = state.editor.ui_state.prefs.favorite_furniture.clone();
+    next.interface.show_validation_highlights = state.editor.view_flags.show_validation_highlights;
+    next.interface.auto_attach_wall_mounted = state.editor.view_flags.auto_attach_wall_mounted;
+    next.camera.wheel_mode = state.editor.viewport.arbitrator.wheel_mode();
 }
 
 fn request_user_window_command(state: &mut WindowState, window: &NativeWindow, cmd: WindowCommand) {
@@ -158,7 +163,7 @@ fn maybe_persist_settings(
         Instant::now(),
         immediate,
         force,
-        |settings| save_settings(state.editor.repo.root(), settings),
+        |settings| save_settings(state.editor.library.repo.root(), settings),
     );
     if let Err(err) = &result {
         if !retrying {
@@ -175,6 +180,7 @@ fn persist_frame_settings(state: &mut WindowState, window: &NativeWindow) {
         let msg = state
             .editor
             .ui_state
+            .prefs
             .ui_lang
             .t("window.settings_save_failed");
         state.editor.show_warning_toast(msg);
@@ -242,6 +248,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let (init_w, init_h) = window.client_size();
     let mut renderer = create_interactive_renderer(&window, &mut assets, &scene)?;
     let initial_mounts = crate::housing_scene::fixture_mounts(&scene);
+    let initial_shell_collision = scene.shell_collision.clone();
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
@@ -254,7 +261,8 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
 
     let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
     editor.live.set_fixture_mounts(initial_mounts);
-    editor.ui_state.active_game_dir = active_game_dir;
+    editor.live.set_shell_collision(initial_shell_collision);
+    editor.ui_state.infra.active_game_dir = active_game_dir;
     editor.refresh_detected_ffxiv_cfgs();
 
     editor.preview = preview;
@@ -264,7 +272,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         window.dpi_scale(),
         settings.interface.ui_scale_override,
     );
-    editor.ui_state.effective_ui_scale = effective_ppp;
+    editor.ui_state.prefs.effective_ui_scale = effective_ppp;
     let ui_lang = settings.resolved_ui_language();
     tracing::info!(target: "mirage_prism::window", width = init_w, height = init_h,
         borderless = start_borderless, language = ui_lang.code(), scale = effective_ppp,
@@ -315,7 +323,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         device_recovery::retry(&mut state, &window, &mut renderer, &mut assets, frame_start);
         state.editor.tick(&mut assets);
         if !state.editor.scene_ready() {
-            let title = editor_bridge::restoring_scene_title(state.editor.ui_state.ui_lang);
+            let title = editor_bridge::restoring_scene_title(state.editor.ui_state.prefs.ui_lang);
             window.title(title.to_owned());
             std::thread::sleep(std::time::Duration::from_millis(40));
             continue;
@@ -330,7 +338,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
             })? {
                 continue;
             }
-            state.editor.last_viewport_size = [w, h];
+            state.editor.viewport.last_viewport_size = [w, h];
         }
         frame::update_input(&mut state, &window, &renderer, dt);
         if !crate::logging::operation("frame_draw", || {

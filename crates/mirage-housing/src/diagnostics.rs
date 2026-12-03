@@ -104,6 +104,13 @@ pub fn io_error(err: &anyhow::Error) -> Option<&std::io::Error> {
         })
 }
 
+pub fn physis_zlib_code(err: &anyhow::Error) -> Option<i32> {
+    match err.downcast_ref::<physis::Error>()? {
+        physis::Error::Zlib(code) => Some(*code),
+        _ => None,
+    }
+}
+
 pub fn error_kind(error: &anyhow::Error) -> &'static str {
     if let Some(ctx) = error.downcast_ref::<InputContext>() {
         return ctx.detail.kind;
@@ -175,10 +182,7 @@ pub fn report_input_error(operation: &'static str, err: &anyhow::Error) {
         .and_then(|e| e.raw_os_error())
         .or_else(|| err.downcast_ref::<crate::diag::CoreError>()?.hresult())
         .or_else(|| err.downcast_ref::<ClassifiedError>()?.hresult_raw())
-        .or_else(|| match err.downcast_ref::<physis::Error>()? {
-            physis::Error::Zlib(code) => Some(*code),
-            _ => None,
-        })
+        .or_else(|| physis_zlib_code(err))
         .or_else(|| err.downcast_ref::<ClassifiedError>()?.sqlite_code());
     tracing::error!(
         target: "mirage_prism::editor::io",

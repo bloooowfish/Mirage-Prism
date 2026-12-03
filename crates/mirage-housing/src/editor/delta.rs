@@ -1,23 +1,7 @@
-use glam::Mat4;
-
-use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{AtmosphereSettings, PlacedObject, Transform3D};
 use crate::housing_scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, ZoneScope};
-
-/// Full build specification for a single placed item spliced in or out of `SceneGpuData`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ObjectBuildSpec {
-    pub id: ObjectId,
-    pub scope: ZoneScope,
-    pub catalog_id: u16,
-    pub world: Mat4,
-    pub stain: u8,
-    pub material_item_key: u16,
-    pub object_data: FurnitureObjectData,
-    pub sgb_state: u8,
-    pub hidden: bool,
-    pub vfx_disabled: bool,
-}
+pub use crate::housing_scene::input::ObjectBuildSpec;
+use crate::model::{StoredHouseExterior, StoredHouseInterior};
 
 impl ObjectBuildSpec {
     pub fn from_placed(scope: ZoneScope, obj: &PlacedObject) -> Self {

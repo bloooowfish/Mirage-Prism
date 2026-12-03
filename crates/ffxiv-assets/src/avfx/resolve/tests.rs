@@ -1,5 +1,5 @@
 use super::*;
-use crate::assets::avfx::ParsedAvfx;
+use crate::assets::avfx::{AvfxParticleCurves, AvfxResolvedInstance, ParsedAvfx};
 
 fn tl_root(emit_idx: usize, binder: Option<usize>, timeline_mask: u32) -> TimelineRoot {
     TimelineRoot {
@@ -58,10 +58,13 @@ impl crate::tests::logic::core_regressions::AvfxInstances {
             .iter()
             .map(|d| {
                 (
-                    d.emit_parent.transform_point3(Vec3::from(d.emit_offset)).x,
-                    d.emit.start_frame,
-                    d.binder_offset[0],
-                    d.emit_override_life,
+                    d.resolved
+                        .emit_parent
+                        .transform_point3(Vec3::from(d.resolved.emit_offset))
+                        .x,
+                    d.resolved.emit.start_frame,
+                    d.resolved.binder_offset[0],
+                    d.resolved.emit_override_life,
                 )
             })
             .collect();
@@ -91,7 +94,10 @@ impl crate::tests::logic::core_regressions::AvfxInstances {
         for count in [63, 64, 65] {
             let particles = (0..count)
                 .map(|i| AvfxParticleDesc {
-                    emit_offset: [i as f32, 0., 0.],
+                    resolved: AvfxResolvedInstance {
+                        emit_offset: [i as f32, 0., 0.],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
                 .collect();
@@ -101,7 +107,7 @@ impl crate::tests::logic::core_regressions::AvfxInstances {
             };
             let selected: Vec<_> = effect
                 .prepared_particles()
-                .map(|p| p.emit_offset[0] as usize)
+                .map(|p| p.resolved.emit_offset[0] as usize)
                 .collect();
             assert_eq!(selected, (0..count.min(64)).collect::<Vec<_>>());
         }
@@ -122,7 +128,10 @@ impl crate::tests::logic::core_regressions::AvfxInstances {
         let instances =
             resolve_particle_instances(&[Some(Default::default())], &emits, &roots, &binders);
         assert_eq!(
-            instances.iter().map(|d| d.binder_index).collect::<Vec<_>>(),
+            instances
+                .iter()
+                .map(|d| d.resolved.binder_index)
+                .collect::<Vec<_>>(),
             [Some(0), Some(1), Some(2)]
         );
     }
@@ -139,6 +148,7 @@ fn nested_particle_color_follows_its_actual_link_path() {
     let resolved = resolve_particle_instances(&defs, &emits, &[], &[]);
     assert_eq!(
         resolved[0]
+            .resolved
             .parent_colors
             .iter()
             .map(|p| p.mode)
@@ -147,7 +157,7 @@ fn nested_particle_color_follows_its_actual_link_path() {
     );
     emits[0].emit_links[0].color_inheritance = ColorInheritance::None;
     let resolved = resolve_particle_instances(&defs, &emits, &[], &[]);
-    assert_eq!(resolved[0].parent_colors.len(), 1);
+    assert_eq!(resolved[0].resolved.parent_colors.len(), 1);
 }
 
 #[test]
@@ -167,22 +177,28 @@ fn continuous_parent_flattens_finite_child_burst_and_preserves_looping_child() {
     child.ptcl_links[1].spawn_on_start = true;
 
     let finite_def = AvfxParticleDesc {
-        life_frames: 24.,
+        curves: AvfxParticleCurves {
+            life_frames: 24.,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let looping_def = AvfxParticleDesc {
-        life_frames: 200.,
-        loop_start_frames: 0.,
-        loop_end_frames: 200.,
+        curves: AvfxParticleCurves {
+            life_frames: 200.,
+            loop_start_frames: 0.,
+            loop_end_frames: 200.,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let defs = vec![Some(finite_def), Some(looping_def)];
     let resolved =
         resolve_particle_instances(&defs, &[parent, child], &[tl_root(0, None, 1 << 2)], &[]);
     assert_eq!(resolved.len(), 2);
-    assert!(!resolved[0].spawn_on_start);
-    assert_eq!(resolved[0].emit.emitter_variety, 3);
-    assert_eq!(resolved[0].timeline_mask, 1 << 2);
-    assert!(resolved[1].spawn_on_start);
-    assert_eq!(resolved[1].timeline_mask, 1 << 2);
+    assert!(!resolved[0].resolved.spawn_on_start);
+    assert_eq!(resolved[0].resolved.emit.emitter_variety, 3);
+    assert_eq!(resolved[0].resolved.timeline_mask, 1 << 2);
+    assert!(resolved[1].resolved.spawn_on_start);
+    assert_eq!(resolved[1].resolved.timeline_mask, 1 << 2);
 }

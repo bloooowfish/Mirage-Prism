@@ -605,3 +605,30 @@ pub fn resolve_enpc_appearance_fast(
     }
     Ok(resolved)
 }
+
+/// Resolves a Dawntrail `Glasses` row ID into head-slot equipment specs via `exd/glasses`.
+pub fn read_glasses_equip_slot(assets: &mut GameAssets, glasses_id: u16) -> Option<EnpcEquipSlot> {
+    if glasses_id == 0 {
+        return None;
+    }
+    let exh_bytes = assets.try_read_bytes("exd/glasses.exh")?;
+    let exh = parse_exh(&exh_bytes).ok()?;
+    let page_def = find_page_for_row(&exh, u32::from(glasses_id))?;
+    let lang = pick_sheet_lang(&exh, ExhLang::En);
+    let page_path = format!("exd/glasses_{}{}.exd", page_def.start_id, lang.exd_suffix());
+    let page_bytes = assets.try_read_bytes(&page_path)?;
+    let raw = find_exd_page_row(&exh, &page_bytes, u32::from(glasses_id), |row| row.u32(0))
+        .ok()
+        .flatten()?;
+    let model_id = (raw & 0xFFFF) as u16;
+    if model_id == 0 {
+        return None;
+    }
+    let variant = ((raw >> 16) & 0xFF) as u8;
+    Some(EnpcEquipSlot {
+        model_id,
+        variant: variant.max(1),
+        stain0: 0,
+        stain1: 0,
+    })
+}

@@ -24,7 +24,7 @@ fn stage2_ward_drawer_commits_only_the_clicked_plot_across_undo_and_redo() {
     let mut harness = FixturesHarness::new(&repo, &catalog);
     harness.ctx.style_mut(|s| s.animation_time = 0.0);
     let mut state = EditorUiState::new();
-    state.ui_lang = UiLanguage::En;
+    state.prefs.ui_lang = UiLanguage::En;
     let (_, commands) = harness.run(&session, vec![], &mut state);
     assert!(commands.is_empty(), "empty cache");
     state.ward_plots_cache.insert(
@@ -73,7 +73,9 @@ fn stage2_ward_drawer_commits_only_the_clicked_plot_across_undo_and_redo() {
     let (_, selection) = harness.run(&session, click_events_at(labels[1]), &mut state);
     assert_eq!(
         selection,
-        vec![EditorUiCommand::SetExteriorSurroundings(proposed)]
+        vec![EditorUiCommand::Appearance(
+            AppearanceCmd::SetExteriorSurroundings(proposed)
+        )]
     );
     session.set_exterior_surroundings(proposed, 1).unwrap();
     for expected in [proposed, saved, proposed] {

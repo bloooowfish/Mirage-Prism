@@ -140,7 +140,7 @@ impl BehaviorCache {
 }
 
 pub(crate) fn common_path(bytes: &[u8]) -> Option<&str> {
-    let scn = super::sgb::find_scn1_chunk(bytes)?;
+    let scn = crate::assets::sgb_raw::find_scn1_chunk(bytes)?;
     let payload = scn.checked_add(8)?;
     let relative = |base: usize, field: usize| {
         let delta = read_i32(bytes, base.checked_add(field)?).ok()?;

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::f32::consts::PI;
 
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D, normalize_yaw};
 use crate::housing_scene::ids::{ObjectId, ZoneScope};
@@ -432,4 +432,112 @@ pub fn compute_nearby_wall_snap(
         pos: snapped_pos,
         rotation_rad: snapped_yaw,
     })
+}
+
+/// Computes preview transforms for a multi-object transform drag or nudge using the active
+/// coordinate space (`World` or object-`Local`) and rotation pivot (`SelectionCenter`, etc.).
+pub fn compute_multi_transform_preview(
+    initial: &[(ObjectId, Transform3D)],
+    pivot: RotationPivot,
+    space: CoordSpace,
+    delta_pos: [f32; 3],
+    delta_yaw_deg: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    let delta_rad = delta_yaw_deg.to_radians();
+    let (sin_d, cos_d) = delta_rad.sin_cos();
+    let pivot_xz = if pivot == RotationPivot::SelectionCenter && !initial.is_empty() {
+        let mut sx = 0.0f32;
+        let mut sz = 0.0f32;
+        for (_, tf) in initial {
+            sx += tf.pos[0];
+            sz += tf.pos[2];
+        }
+        let n = initial.len() as f32;
+        Some([sx / n, sz / n])
+    } else {
+        None
+    };
+
+    let d = Vec3::from_array(delta_pos);
+    initial
+        .iter()
+        .map(|&(id, orig)| {
+            let mut next = orig;
+            let yaw_for_space = match space {
+                CoordSpace::World => 0.0,
+                CoordSpace::Local => orig.rotation_rad,
+            };
+            let rot = Quat::from_rotation_y(yaw_for_space);
+            let shifted = Vec3::from_array(orig.pos) + rot * d;
+            next.pos = shifted.to_array();
+            if delta_rad.abs() > 1e-6 {
+                next.rotation_rad = normalize_yaw(orig.rotation_rad + delta_rad);
+                if let Some([px, pz]) = pivot_xz {
+                    let dx = next.pos[0] - px;
+                    let dz = next.pos[2] - pz;
+                    next.pos[0] = px + dx * cos_d + dz * sin_d;
+                    next.pos[2] = pz - dx * sin_d + dz * cos_d;
+                }
+            }
+            (id, next)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_no_assets_compute_multi_transform_preview_applies_space_and_pivot() {
+        let obj1 = ObjectId(std::num::NonZeroU64::new(1).unwrap());
+        let obj2 = ObjectId(std::num::NonZeroU64::new(2).unwrap());
+        let initial = [
+            (
+                obj1,
+                Transform3D {
+                    pos: [2.0, 0.0, 0.0],
+                    rotation_rad: PI * 0.5,
+                },
+            ),
+            (
+                obj2,
+                Transform3D {
+                    pos: [-2.0, 1.0, 0.0],
+                    rotation_rad: 0.0,
+                },
+            ),
+        ];
+
+        // World translation + 90-deg CCW rotation around selection center (0, 0).
+        let preview_world = compute_multi_transform_preview(
+            &initial,
+            RotationPivot::SelectionCenter,
+            CoordSpace::World,
+            [1.0, 0.5, 0.0],
+            90.0,
+        );
+        assert_eq!(preview_world.len(), 2);
+        // After +[1, 0.5, 0]: (3, 0.5, 0) and (-1, 1.5, 0); centroid before rot was (0, 0).
+        // Around (0, 0) with sin_d=1, cos_d=0:
+        //   next_x = dx*cos + dz*sin = 0, next_z = -dx*sin + dz*cos = -3 and +1
+        assert!((preview_world[0].1.pos[0] - 0.0).abs() < 1e-4);
+        assert!((preview_world[0].1.pos[1] - 0.5).abs() < 1e-4);
+        assert!((preview_world[0].1.pos[2] - (-3.0)).abs() < 1e-4);
+        assert!((preview_world[1].1.pos[0] - 0.0).abs() < 1e-4);
+        assert!((preview_world[1].1.pos[2] - 1.0).abs() < 1e-4);
+
+        // Local translation for obj1 (yaw = +90 deg) rotates +Z=(0,0,1) to +X=(1,0,0).
+        let preview_local = compute_multi_transform_preview(
+            &initial,
+            RotationPivot::IndividualOrigins,
+            CoordSpace::Local,
+            [0.0, 0.0, 1.0],
+            0.0,
+        );
+        assert!((preview_local[0].1.pos[0] - 3.0).abs() < 1e-4);
+        assert!(preview_local[0].1.pos[2].abs() < 1e-4);
+        assert!((preview_local[1].1.pos[0] - (-2.0)).abs() < 1e-4);
+        assert!((preview_local[1].1.pos[2] - 1.0).abs() < 1e-4);
+    }
 }

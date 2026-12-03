@@ -3,7 +3,7 @@ use crate::editor::designs::{PlacementTarget, build_design_from_objects};
 use crate::editor::document::PresetId;
 use crate::housing_scene::ids::HousingDistrict;
 use crate::scene::collision::ShellCollisionData;
-use crate::ui::editor::EditorUiCommand;
+use crate::ui::editor::{EditorUiCommand, TransformCmd};
 use crate::window::editor_bridge::CommandDispatchEnv;
 
 fn dispatch(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, cmd: EditorUiCommand) {
@@ -32,24 +32,26 @@ fn check_drags(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, ids: [Obje
     let selection = editor.session.selection.snapshot();
     let unrelated = ObjectId::new(999).unwrap();
     editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetTool(EditTool::Move));
     for inspector in [false, true] {
         editor
+            .viewport
             .moved_ids_pending_wall_attach
             .extend([ids[0], ids[1], unrelated]);
         if inspector {
             dispatch(
                 editor,
                 ctx,
-                EditorUiCommand::BeginTransformGesture {
+                EditorUiCommand::Transform(TransformCmd::BeginTransformGesture {
                     label: "Inspector drag".into(),
-                },
+                }),
             );
             dispatch(
                 editor,
                 ctx,
-                EditorUiCommand::PreviewTransformGesture {
+                EditorUiCommand::Transform(TransformCmd::PreviewTransformGesture {
                     entries: ids
                         .iter()
                         .map(|&id| {
@@ -62,7 +64,7 @@ fn check_drags(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, ids: [Obje
                             )
                         })
                         .collect(),
-                },
+                }),
             );
         } else {
             editor.begin_gizmo_drag(GizmoHandle::AxisX, [80.0, 48.0], 7, ctx);
@@ -74,7 +76,11 @@ fn check_drags(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, ids: [Obje
         );
         editor.session.selection.clear();
         if inspector {
-            dispatch(editor, ctx, EditorUiCommand::CommitTransformGesture);
+            dispatch(
+                editor,
+                ctx,
+                EditorUiCommand::Transform(TransformCmd::CommitTransformGesture),
+            );
         } else {
             editor.commit_gizmo_drag(7, ctx);
         }
@@ -83,7 +89,7 @@ fn check_drags(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, ids: [Obje
         assert_eq!(editor.session.history.current_revision(), 0);
         assert!(!editor.session.history.gesture_active() && !editor.session.history.can_undo());
         assert_eq!(
-            editor.moved_ids_pending_wall_attach,
+            editor.viewport.moved_ids_pending_wall_attach,
             [unrelated].into_iter().collect()
         );
     }
@@ -144,6 +150,7 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
     let repo = PresetRepository::open(root.clone())?;
     let mut editor =
         EditorRuntime::new(&assets, repo, doc.clone(), 160, 96, &AppSettings::default());
+    editor.live.sync_from_scene(&scene);
     editor.session.select(&ids, SelectionMode::Replace, true);
     let selection = editor.session.selection.snapshot();
     let mut ctx = ViewportEnv {
@@ -156,7 +163,7 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
         ui: &mut ui,
         camera_locked: false,
     };
-    ctx.options.show_furniture = true;
+    ctx.options.scene.show_furniture = true;
     check_drags(&mut editor, &mut ctx, ids);
     let scope = editor.session.active_scope();
     let design = build_design_from_objects(
@@ -174,7 +181,7 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
         },
         PlacementTarget::Design(Box::new(design)),
     ] {
-        editor.placement_target = Some(target.clone());
+        editor.viewport.placement_target = Some(target.clone());
         let ghost = GhostState {
             yaw_rad: 0.4,
             elev_y: 0.0,
@@ -182,14 +189,14 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
         };
         editor.place_ghost([80.0, 48.0], ghost, false, &mut ctx);
         assert!(
-            editor.ghost_hover.is_some(),
+            editor.viewport.ghost_hover.is_some(),
             "the click must resolve to a valid plane hit before collision rejection"
         );
         assert_eq!(editor.session.document, doc);
         assert_eq!(editor.session.selection.snapshot(), selection);
         assert_eq!(editor.session.history.current_revision(), 0);
         assert!(editor.active_ghost().is_some());
-        let retained = editor.placement_target.as_ref().unwrap();
+        let retained = editor.viewport.placement_target.as_ref().unwrap();
         match target {
             PlacementTarget::Furniture { .. } => assert!(matches!(retained,
                 PlacementTarget::Furniture { scope: actual, catalog_id: id, .. }

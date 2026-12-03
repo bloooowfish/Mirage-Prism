@@ -269,12 +269,7 @@ pub(super) fn patch_global_lighting_from_envb_bytes(
         return;
     }
     raw_keys.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.lighting_keys = raw_keys;
-    let eval = env.evaluate(12.0);
-    env.sunlight_color_linear = eval.key_light_rgb;
-    env.sunlight_intensity = eval.key_light_intensity;
-    env.ambient_scale = eval.ambient_scale;
-    env.ambient_saturation = eval.ambient_saturation;
+    env.active.lighting_keys = raw_keys;
 }
 
 pub(super) fn color_intensity_sq(c: &physis::ColorIntensity) -> [f32; 3] {

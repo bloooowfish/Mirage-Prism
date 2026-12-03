@@ -1,21 +1,19 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
-use crate::renderer::vfx::VfxRenderer;
 use crate::renderer::vfx::native_apricot::{ApricotShpkKind, pack_apricot_mat4};
 use crate::renderer::vfx::submit_native::bindings::{
-    bind_apricot_shader_and_resources, build_apricot_request, update_apricot_common_instance_cbs,
-    update_cb, upload_apricot_per_frame_cbs,
+    ApricotBindArgs, ApricotFrameCbArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
+    build_apricot_request, update_apricot_common_instance_cbs, update_cb,
+    upload_apricot_per_frame_cbs,
 };
+use crate::renderer::vfx::{VfxDecalFrame, VfxRenderer};
 mod evaluate;
 use anyhow::Result;
 use evaluate::visit_decal_candidates;
 use glam::{Mat4, Vec3};
 use std::mem::size_of;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
-    ID3D11SamplerState, ID3D11ShaderResourceView,
-};
+use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 pub(super) fn decal_projection(vp: Mat4, world: Mat4) -> Option<(Mat4, Mat4)> {
@@ -28,45 +26,32 @@ pub(super) fn decal_projection(vp: Mat4, world: Mat4) -> Option<(Mat4, Mat4)> {
     inv.is_finite().then_some((m, inv))
 }
 impl VfxRenderer {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: isolate the existing G-buffer decal submission and resource bindings"
-    )]
-    pub fn render_gbuffer_decals(
-        &mut self,
-        device: &ID3D11Device,
-        ctx: &ID3D11DeviceContext,
-        vp_mat: Mat4,
-        proj: Mat4,
-        cam_near: f32,
-        cam_far: f32,
-        width: f32,
-        height: f32,
-        depth_copy_srv: &ID3D11ShaderResourceView,
-        hdr_copy_srv: &ID3D11ShaderResourceView,
-        reflection_cube_srv: &ID3D11ShaderResourceView,
-        adapted_lum_srv: &ID3D11ShaderResourceView,
-        ds_disabled: &ID3D11DepthStencilState,
-        rs_cull_front: &ID3D11RasterizerState,
-        point_clamp: &ID3D11SamplerState,
-        linear_clamp: &ID3D11SamplerState,
-    ) -> Result<usize> {
+    pub fn render_gbuffer_decals(&mut self, frame: &VfxDecalFrame<'_>) -> Result<usize> {
+        let VfxDecalFrame {
+            device,
+            ctx,
+            vp_mat,
+            cam_near,
+            cam_far,
+            width,
+            height,
+            depth_copy_srv,
+            hdr_copy_srv,
+            reflection_cube_srv,
+            adapted_lum_srv,
+            ds_disabled,
+            rs_cull_front,
+            point_clamp,
+            linear_clamp,
+            ..
+        } = *frame;
         if self.decal_frame.gbuffer.is_empty() {
             return Ok(0);
         }
 
         upload_apricot_per_frame_cbs(
-            ctx,
             &self.native_apricot,
-            vp_mat,
-            proj,
-            width,
-            height,
-            1.0,
-            0.0,
-            cam_near,
-            cam_far,
-            None,
+            &ApricotFrameCbArgs::from_decal_frame(frame),
         )?;
         // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
         unsafe {
@@ -116,47 +101,51 @@ impl VfxRenderer {
                 &pack_apricot_mat4(inverse),
             )?;
             self.decal_frame.stats.gbuffer.cb_maps += update_apricot_common_instance_cbs(
-                ctx,
                 &self.native_apricot,
-                &dd.desc,
-                cmd.world_mat,
-                cmd.frame,
-                cmd.color_sqrt,
-                cmd.dist_power,
-                width,
-                height,
-                cam_near,
-                cam_far,
-                true,
+                &ApricotInstanceCbArgs {
+                    ctx,
+                    desc: &dd.desc,
+                    world: cmd.world_mat,
+                    frame: cmd.frame,
+                    color_sqrt: cmd.color_sqrt,
+                    dist_power: cmd.dist_power,
+                    width,
+                    height,
+                    cam_near,
+                    cam_far,
+                    decal_centered: true,
+                },
             )?;
             let (vs, ps) = self
                 .native_apricot
                 .package(ApricotShpkKind::GBufferDecal)?
                 .compiled(vs_idx, ps_idx)?;
             bind_apricot_shader_and_resources(
-                ctx,
                 &self.native_apricot,
-                vs,
-                ps,
-                &dd.desc,
-                &dd.tc1_srv,
-                &dd.extra,
-                &self.white_srv,
-                &self.flat_dist_srv,
-                &self.flat_normal_srv,
-                depth_copy_srv,
-                hdr_copy_srv,
-                reflection_cube_srv,
-                adapted_lum_srv,
-                None,
-                &self.samplers,
-                point_clamp,
-                linear_clamp,
+                &ApricotBindArgs {
+                    ctx,
+                    vs,
+                    ps,
+                    desc: &dd.desc,
+                    tc1_srv: &dd.tc1_srv,
+                    extra: &dd.extra,
+                    white_srv: &self.white_srv,
+                    flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                    flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                    depth_copy_srv,
+                    hdr_copy_srv,
+                    reflection_cube_srv,
+                    adapted_lum_srv,
+                    dof_lut_override: None,
+                    samplers: &self.gpu_res.samplers,
+                    point_clamp,
+                    linear_clamp,
+                },
             );
             // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
             unsafe {
                 ctx.OMSetBlendState(
-                    self.blend_states.get(&dd.desc, true),
+                    self.gpu_res.blend_states.get(&dd.desc, true),
                     Some(&[0.0; 4]),
                     0xFFFF_FFFF,
                 );

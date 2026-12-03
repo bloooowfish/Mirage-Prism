@@ -323,8 +323,9 @@ fn r9_plane_light_skew_and_fade_params() {
 fn r10_omni_shadow_20_slots_fov140_bias() {
     use crate::assets::env::ZoneEnvironment;
     use crate::renderer::{
-        MAX_OMNI_SHADOWS, RETAIL_SHADOW_BIAS_PARAM, TETRA_HALF_FOV_TAN, compute_shadow_near_far,
-        pack_local_light_param_with_slot, rank_shadow_candidates, step_shadow_fade,
+        LocalLightPackCamera, MAX_OMNI_SHADOWS, RETAIL_SHADOW_BIAS_PARAM, TETRA_HALF_FOV_TAN,
+        compute_shadow_near_far, pack_local_light_param_with_slot, rank_shadow_candidates,
+        step_shadow_fade,
     };
     use crate::scene::{SceneLight, SceneLightShape};
     use glam::{Mat4, Vec3};
@@ -410,9 +411,11 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
     let cb = pack_local_light_param_with_slot(
         &lights[0],
         &eval_env,
-        Mat4::IDENTITY,
-        Mat4::IDENTITY,
-        Mat4::IDENTITY,
+        &LocalLightPackCamera {
+            view: Mat4::IDENTITY,
+            inv_cam_view: Mat4::IDENTITY,
+            vol_wvp: Mat4::IDENTITY,
+        },
         1.0,
         0.0,
         Some(2),
@@ -424,7 +427,9 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
 #[test]
 fn r10_linelight_capsule_cb() {
     use crate::assets::env::ZoneEnvironment;
-    use crate::renderer::{build_unit_box_mesh, pack_local_light_param_with_slot};
+    use crate::renderer::{
+        LocalLightPackCamera, build_unit_box_mesh, pack_local_light_param_with_slot,
+    };
     use crate::scene::{SceneLight, SceneLightShape};
     use glam::{Mat4, Vec3};
 
@@ -478,9 +483,11 @@ fn r10_linelight_capsule_cb() {
     let cb = pack_local_light_param_with_slot(
         &line_light,
         &eval_env,
-        Mat4::IDENTITY,
-        Mat4::IDENTITY,
-        Mat4::IDENTITY,
+        &LocalLightPackCamera {
+            view: Mat4::IDENTITY,
+            inv_cam_view: Mat4::IDENTITY,
+            vol_wvp: Mat4::IDENTITY,
+        },
         1.0,
         0.25,
         Some(1),
@@ -500,6 +507,7 @@ fn r10_linelight_capsule_cb() {
 fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     use crate::assets::env::{
         LightShaftKey, PrecipitationKey, WindKey, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment,
+        ZoneWeatherPreset,
     };
     use glam::Vec3;
 
@@ -540,25 +548,28 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
                 ..ZoneEnvSpace::default()
             },
         ],
-        wind_keys: vec![WindKey {
-            time_sec: 43200.0,
-            azimuth_deg: 90.0,
-            min_strength: 0.4,
-            max_strength: 0.8,
-            wavelength: 12.0,
-        }],
-        rain_keys: vec![PrecipitationKey {
-            time_sec: 43200.0,
-            density: 0.4,
-            ..PrecipitationKey::default()
-        }],
-        lightshaft_keys: vec![LightShaftKey {
-            time_sec: 43200.0,
-            color_rgb: [0.9, 0.8, 0.6],
-            radiance_rgb: [1.0, 0.9, 0.7],
-            scale: 1.5,
-            param: 1.0,
-        }],
+        active: ZoneWeatherPreset {
+            wind_keys: vec![WindKey {
+                time_sec: 43200.0,
+                azimuth_deg: 90.0,
+                min_strength: 0.4,
+                max_strength: 0.8,
+                wavelength: 12.0,
+            }],
+            rain_keys: vec![PrecipitationKey {
+                time_sec: 43200.0,
+                density: 0.4,
+                ..PrecipitationKey::default()
+            }],
+            lightshaft_keys: vec![LightShaftKey {
+                time_sec: 43200.0,
+                color_rgb: [0.9, 0.8, 0.6],
+                radiance_rgb: [1.0, 0.9, 0.7],
+                scale: 1.5,
+                param: 1.0,
+            }],
+            ..ZoneWeatherPreset::default()
+        },
         ..ZoneEnvironment::default()
     };
 

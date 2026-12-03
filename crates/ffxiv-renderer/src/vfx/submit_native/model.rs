@@ -8,8 +8,9 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    bind_apricot_shader_and_resources, build_apricot_request, pick_nearest_vfx_lights,
-    sync_document_spfr, update_apricot_common_instance_cbs, update_cb,
+    ApricotBindArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
+    build_apricot_request, pick_nearest_vfx_lights, sync_document_spfr,
+    update_apricot_common_instance_cbs, update_cb,
 };
 use crate::renderer::vfx::{VfxModelDraw, VfxRenderer};
 use anyhow::{Result, anyhow};
@@ -35,10 +36,10 @@ pub(super) fn resolve_model_light_ambient(
 
 /// Computes active point-light slot count (`0..=2`) from `point_light_enabled` and root `PL1S`/`PL2S`.
 pub(super) fn max_model_point_lights(desc: &AvfxParticleDesc) -> u8 {
-    if !desc.point_light_enabled {
+    if !desc.render.point_light_enabled {
         return 0;
     }
-    u8::from(desc.point_light1_source != 0) + u8::from(desc.point_light2_source != 0)
+    u8::from(desc.render.point_light1_source != 0) + u8::from(desc.render.point_light2_source != 0)
 }
 
 impl VfxRenderer {
@@ -62,7 +63,7 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        if !self.model_evals_scratch.is_empty() {
+        if !self.scratch.model_evals_scratch.is_empty() {
             let ambient_sqrt = to_sqrt_rgb3(ambient_lin);
             let dir_col_sqrt_base = to_sqrt_rgb3(dir_col_lin);
             let mut last_spfr: Option<f32> = None;
@@ -70,36 +71,38 @@ impl VfxRenderer {
             unsafe {
                 ctx.IASetInputLayout(&self.native_apricot.model_layout);
             }
-            for i in 0..self.model_evals_scratch.len() {
+            for i in 0..self.scratch.model_evals_scratch.len() {
                 let NativeModelDraw {
                     md_idx,
                     frame,
                     world_mat,
                     color_sqrt,
                     dist_power,
-                } = self.model_evals_scratch[i];
+                } = self.scratch.model_evals_scratch[i];
                 let vb = self.resolve_model_vb(device, ctx, md_idx, frame)?;
-                let md = &self.model_draws[md_idx];
+                let md = &self.scene_state.model_draws[md_idx];
                 self.bind_model_geometry(pass, md, &vb);
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
-                    md.desc.soft_particle_fade_range,
+                    md.desc.render.soft_particle_fade_range,
                     &mut last_spfr,
                 )?;
                 update_apricot_common_instance_cbs(
-                    ctx,
                     &self.native_apricot,
-                    &md.desc,
-                    world_mat,
-                    frame,
-                    color_sqrt,
-                    dist_power,
-                    width,
-                    height,
-                    cam_near,
-                    cam_far,
-                    false,
+                    &ApricotInstanceCbArgs {
+                        ctx,
+                        desc: &md.desc,
+                        world: world_mat,
+                        frame,
+                        color_sqrt,
+                        dist_power,
+                        width,
+                        height,
+                        cam_near,
+                        cam_far,
+                        decal_centered: false,
+                    },
                 )?;
                 let world_origin = (world_mat * Vec4::W).truncate();
                 self.upload_model_specific(pass, md, frame, world_origin)?;
@@ -119,7 +122,7 @@ impl VfxRenderer {
                 let req = build_apricot_request(
                     &md.desc,
                     &md.extra,
-                    md.desc.dir_light_enabled,
+                    md.desc.render.dir_light_enabled,
                     pt_cnt,
                     false,
                 );
@@ -133,24 +136,26 @@ impl VfxRenderer {
                     .package(kind)?
                     .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
-                    ctx,
                     &self.native_apricot,
-                    vs,
-                    ps,
-                    &md.desc,
-                    &md.tc1_srv,
-                    &md.extra,
-                    &self.white_srv,
-                    &self.flat_dist_srv,
-                    &self.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    dof_lut_override.map(|(srv, _, _)| srv),
-                    &self.samplers,
-                    point_clamp,
-                    linear_clamp,
+                    &ApricotBindArgs {
+                        ctx,
+                        vs,
+                        ps,
+                        desc: &md.desc,
+                        tc1_srv: &md.tc1_srv,
+                        extra: &md.extra,
+                        white_srv: &self.white_srv,
+                        flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                        flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                        depth_copy_srv,
+                        hdr_copy_srv,
+                        reflection_cube_srv,
+                        adapted_lum_srv,
+                        dof_lut_override: dof_lut_override.map(|(srv, _, _)| srv),
+                        samplers: &self.gpu_res.samplers,
+                        point_clamp,
+                        linear_clamp,
+                    },
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -177,12 +182,12 @@ impl VfxRenderer {
             (None, None, 0)
         };
         if md.is_light_model {
-            let amb = if md.desc.dir_light_source_type == 0 {
+            let amb = if md.desc.render.dir_light_source_type == 0 {
                 [1.0, 1.0, 1.0]
             } else {
                 pass.ambient_lin
             };
-            let dcol = if md.desc.dir_light_enabled {
+            let dcol = if md.desc.render.dir_light_enabled {
                 pass.dir_col_lin
             } else {
                 [0.0; 3]
@@ -194,8 +199,8 @@ impl VfxRenderer {
             )?;
         } else {
             let model_amb_sqrt =
-                resolve_model_light_ambient(md.desc.dir_light_source_type, ambient_sqrt);
-            let dcol_sq = if md.desc.dir_light_enabled {
+                resolve_model_light_ambient(md.desc.render.dir_light_source_type, ambient_sqrt);
+            let dcol_sq = if md.desc.render.dir_light_enabled {
                 dir_col_sqrt_base
             } else {
                 [0.0; 3]
@@ -238,22 +243,23 @@ impl VfxRenderer {
         };
         // Retail `apricot_model.shpk PS[2924]`: `lerp(cb4[2], cb4[3], pow(|N.V|, exp))`
         // => `cb4[2]` (`edge_rgba`, |N.V|=0) = ColB (begin), `cb4[3]` (`center_rgba`, |N.V|=1) = ColE (end).
-        let fresnel_on = md.desc.fresnel.fresnel_type != 0;
+        let fresnel = &md.desc.render.fresnel;
+        let fresnel_on = fresnel.fresnel_type != 0;
         let fresnel_exp = if fresnel_on {
-            md.desc.fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0)
+            fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0)
         } else {
             1.0
         };
         let edge_rgba = if fresnel_on {
-            let rgb = md.desc.fresnel.col_begin_rgb.eval(frame, [1.0; 3]);
-            let a = md.desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+            let rgb = fresnel.col_begin_rgb.eval(frame, [1.0; 3]);
+            let a = fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
             [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
         } else {
             [1.0; 4]
         };
         let center_rgba = if fresnel_on {
-            let rgb = md.desc.fresnel.col_end_rgb.eval(frame, [1.0; 3]);
-            let a = md.desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+            let rgb = fresnel.col_end_rgb.eval(frame, [1.0; 3]);
+            let a = fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
             [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
         } else {
             [1.0; 4]
@@ -284,20 +290,25 @@ impl VfxRenderer {
         md_idx: usize,
         frame: f32,
     ) -> Result<ID3D11Buffer> {
-        let md = &self.model_draws[md_idx];
+        let md = &self.scene_state.model_draws[md_idx];
         if md.morph_targets.len() < 2 {
             return Ok(md.mesh.native_vb.clone());
         }
         let (ia, ib, weight) =
-            eval_morph_segment(&md.desc.morph_curve, md.morph_targets.len(), frame);
+            eval_morph_segment(&md.desc.curves.morph_curve, md.morph_targets.len(), frame);
         blend_vdrw_vertices(
             &md.morph_targets[ia],
             &md.morph_targets[ib],
             weight,
-            &mut self.morph_scratch,
+            &mut self.scratch.morph_scratch,
         );
-        let needed = self.morph_scratch.len();
-        if self.morph_vb.as_ref().is_none_or(|(_, cap)| *cap < needed) {
+        let needed = self.scratch.morph_scratch.len();
+        if self
+            .scratch
+            .morph_vb
+            .as_ref()
+            .is_none_or(|(_, cap)| *cap < needed)
+        {
             let cap = needed.next_power_of_two().max(4096);
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: cap as u32,
@@ -313,15 +324,16 @@ impl VfxRenderer {
                 device.CreateBuffer(&desc, None, Some(&mut buf))?;
             }
             let buf = buf.ok_or_else(|| anyhow!("CreateBuffer (AVFX morph VB) returned null"))?;
-            self.morph_vb = Some((buf, cap));
+            self.scratch.morph_vb = Some((buf, cap));
         }
         let vb = self
+            .scratch
             .morph_vb
             .as_ref()
             .ok_or_else(|| anyhow!("AVFX morph VB missing"))?
             .0
             .clone();
-        update_dynamic_buffer(ctx, &vb, &self.morph_scratch)?;
+        update_dynamic_buffer(ctx, &vb, &self.scratch.morph_scratch)?;
         Ok(vb)
     }
 
@@ -333,12 +345,12 @@ impl VfxRenderer {
             rs_cull_none,
             ..
         } = *pass;
-        let rs = match md.desc.cull_mode {
+        let rs = match md.desc.render.cull_mode {
             1 => rs_cull_back,
             2 => rs_cull_front,
             _ => rs_cull_none,
         };
-        let bs = self.blend_states.get(&md.desc, false);
+        let bs = self.gpu_res.blend_states.get(&md.desc, false);
         // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
         unsafe {
             ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &md.desc), 0);
@@ -370,16 +382,16 @@ mod tests {
         let mut desc = AvfxParticleDesc::default();
         assert_eq!(max_model_point_lights(&desc), 0);
 
-        desc.point_light_enabled = true;
+        desc.render.point_light_enabled = true;
         assert_eq!(max_model_point_lights(&desc), 0);
 
-        desc.point_light1_source = 1;
+        desc.render.point_light1_source = 1;
         assert_eq!(max_model_point_lights(&desc), 1);
 
-        desc.point_light2_source = 2;
+        desc.render.point_light2_source = 2;
         assert_eq!(max_model_point_lights(&desc), 2);
 
-        desc.point_light_enabled = false;
+        desc.render.point_light_enabled = false;
         assert_eq!(max_model_point_lights(&desc), 0);
     }
 }

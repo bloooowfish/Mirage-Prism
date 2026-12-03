@@ -143,6 +143,17 @@ pub struct HiZOcclusion {
     generation: u64,
 }
 
+pub struct HiZDispatchFrame<'a> {
+    pub ctx: &'a ID3D11DeviceContext,
+    pub depth_copy_srv: &'a ID3D11ShaderResourceView,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub vp: Mat4,
+    pub cam_pos: Vec3,
+    pub cam_fwd: Vec3,
+    pub show_furniture: bool,
+}
+
 impl HiZOcclusion {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         let cs_bc = compile_hlsl(HIZ_BUILD_CS_HLSL, "CSMain", "cs_5_0")?;
@@ -286,21 +297,17 @@ impl HiZOcclusion {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: group Hi-Z build inputs and readback metadata with the frame state"
-    )]
-    pub fn dispatch_and_copy(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        depth_copy_srv: &ID3D11ShaderResourceView,
-        src_w: u32,
-        src_h: u32,
-        vp: Mat4,
-        cam_pos: Vec3,
-        cam_fwd: Vec3,
-        show_furniture: bool,
-    ) -> Result<()> {
+    pub fn dispatch_and_copy(&mut self, frame: &HiZDispatchFrame<'_>) -> Result<()> {
+        let HiZDispatchFrame {
+            ctx,
+            depth_copy_srv,
+            src_w,
+            src_h,
+            vp,
+            cam_pos,
+            cam_fwd,
+            show_furniture,
+        } = *frame;
         if self.last_cb_size != (src_w, src_h) {
             let cb = HiZCb {
                 src_w,

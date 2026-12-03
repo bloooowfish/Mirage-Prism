@@ -30,15 +30,15 @@ pub(super) fn projection(
     }
     let desc = &draw.desc;
     let default_pos = if particle.is_some() {
-        desc.offset
+        desc.render.offset
     } else {
         [0.; 3]
     };
     let authored_pos = Vec3::from_array(std::array::from_fn(|i| {
-        desc.pos_curves[i].eval(frame, default_pos[i])
+        desc.curves.pos[i].eval(frame, default_pos[i])
     }));
     let authored_rot =
-        Vec3::from_array(std::array::from_fn(|i| desc.rot_curves[i].eval(frame, 0.)));
+        Vec3::from_array(std::array::from_fn(|i| desc.curves.rot[i].eval(frame, 0.)));
     let (pos, rot, scale_mul) = particle.map_or((authored_pos, authored_rot, 1.), |p| {
         (
             authored_pos + p.pos_local,
@@ -50,7 +50,7 @@ pub(super) fn projection(
         (Some(p), Some(simple)) => {
             simple.eval_scale((p.age_sec / p.life_sec.max(0.05)).clamp(0., 1.))
         }
-        _ => desc.scale,
+        _ => desc.render.scale,
     };
     let defaults = [
         base_scale[0],
@@ -58,7 +58,7 @@ pub(super) fn projection(
         base_scale[0].max(base_scale[1]),
     ];
     let mut scale = Vec3::from_array(std::array::from_fn(|i| {
-        desc.scl_curves[i].eval(frame, defaults[i])
+        desc.curves.scl[i].eval(frame, defaults[i])
     }))
     .abs();
     if !scale.is_finite() || scale.min_element() == 0. {

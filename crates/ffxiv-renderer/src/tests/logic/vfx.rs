@@ -96,7 +96,7 @@ fn r16_apricot_cb_pack_sizes_and_offsets() {
 fn r17_avfx_emitter_pool_deterministic_step() {
     use glam::Vec3;
 
-    use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+    use crate::assets::avfx::{AvfxParticleCurves, AvfxParticleDesc, AvfxParticleKind};
     use crate::renderer::vfx::sim::{EmitterPoolState, MAX_TRAIL_POINTS, VfxClock};
 
     let mut clock = VfxClock::default();
@@ -106,13 +106,16 @@ fn r17_avfx_emitter_pool_deterministic_step() {
     assert_eq!(clock.ticks_to_advance(0.25), (0, true));
 
     let mut desc = AvfxParticleDesc {
-        life_frames: 30.0,
+        curves: AvfxParticleCurves {
+            life_frames: 30.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    desc.emit.create_interval.keys = vec![(0.0, 4.0)];
-    desc.emit.create_count.keys = vec![(0.0, 2.0)];
-    desc.emit.gravity.keys = vec![(0.0, 2.0)];
-    desc.emit.inject_speed.keys = vec![(0.0, 3.0)];
+    desc.resolved.emit.create_interval.keys = vec![(0.0, 4.0)];
+    desc.resolved.emit.create_count.keys = vec![(0.0, 2.0)];
+    desc.resolved.emit.gravity.keys = vec![(0.0, 2.0)];
+    desc.resolved.emit.inject_speed.keys = vec![(0.0, 3.0)];
 
     let mut pool_a = EmitterPoolState::new(&desc, 2, 42);
     let mut pool_b = EmitterPoolState::new(&desc, 2, 42);
@@ -147,12 +150,15 @@ fn r17_avfx_emitter_pool_deterministic_step() {
 
     let mut poly_desc = AvfxParticleDesc {
         kind: AvfxParticleKind::Polyline,
-        life_frames: 60.0,
+        curves: AvfxParticleCurves {
+            life_frames: 60.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    poly_desc.pos_curves[0].keys = vec![(0.0, 0.0), (60.0, 3.0)];
-    poly_desc.emit.create_interval.keys = vec![(0.0, 12.0)];
-    poly_desc.emit.create_count.keys = vec![(0.0, 1.0)];
+    poly_desc.curves.pos[0].keys = vec![(0.0, 0.0), (60.0, 3.0)];
+    poly_desc.resolved.emit.create_interval.keys = vec![(0.0, 12.0)];
+    poly_desc.resolved.emit.create_count.keys = vec![(0.0, 1.0)];
     poly_desc.geom.point_count = 16;
     let mut poly_pool = EmitterPoolState::new(&poly_desc, 1, 99);
     assert!(poly_pool.keep_trail);
@@ -185,15 +191,21 @@ fn r17_avfx_emitter_pool_deterministic_step() {
 
 #[test]
 fn retail_override_keeps_authored_curve_in_nominal_frame_units() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleCurves, AvfxParticleDesc, AvfxResolvedInstance};
     use crate::renderer::vfx::sim::EmitterPoolState;
     let mut desc = AvfxParticleDesc {
-        life_frames: 80.0,
-        emit_override_life: Some(250.0),
-        emit_override_variation: 30,
+        curves: AvfxParticleCurves {
+            life_frames: 80.0,
+            ..Default::default()
+        },
+        resolved: AvfxResolvedInstance {
+            emit_override_life: Some(250.0),
+            emit_override_variation: 30,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    desc.emit.create_interval.keys = vec![(2., 90.)];
+    desc.resolved.emit.create_interval.keys = vec![(2., 90.)];
     let mut pool = EmitterPoolState::new(&desc, 1, 42);
     for _ in 0..280 {
         pool.step_one_tick(&desc);
@@ -208,24 +220,30 @@ fn retail_override_keeps_authored_curve_in_nominal_frame_units() {
 
 #[test]
 fn initial_link_keeps_one_looping_particle_across_emitter_interval_ticks() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleCurves, AvfxParticleDesc, AvfxResolvedInstance};
     use crate::renderer::vfx::sim::EmitterPoolState;
     let mut desc = AvfxParticleDesc {
-        spawn_on_start: true,
-        emit_count: 1,
-        life_frames: 200.,
-        loop_start_frames: 0.,
-        loop_end_frames: 200.,
+        curves: AvfxParticleCurves {
+            life_frames: 200.,
+            loop_start_frames: 0.,
+            loop_end_frames: 200.,
+            ..Default::default()
+        },
+        resolved: AvfxResolvedInstance {
+            spawn_on_start: true,
+            emit_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    desc.emit.create_interval.keys = vec![(0., 30.)];
+    desc.resolved.emit.create_interval.keys = vec![(0., 30.)];
     let mut pool = EmitterPoolState::new(&desc, 1, 23);
     assert_eq!(pool.particles.len(), 1);
     for _ in 0..900 {
         pool.step_one_tick(&desc);
     }
     assert_eq!(pool.particles.len(), 1);
-    desc.loop_end_frames = 0.;
+    desc.curves.loop_end_frames = 0.;
     for _ in 0..410 {
         pool.step_one_tick(&desc);
     }
@@ -234,33 +252,42 @@ fn initial_link_keeps_one_looping_particle_across_emitter_interval_ticks() {
 
 #[test]
 fn authored_brightness_preserves_zero_and_hdr_without_blend_dependent_caps() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxRenderState};
     use crate::renderer::vfx::compute_particle_tint_rgba;
     for additive in [true, false] {
         let mut desc = AvfxParticleDesc {
-            color: [0.2, 0.5, 1.0],
-            brightness: 10.,
-            additive,
+            render: AvfxRenderState {
+                color: [0.2, 0.5, 1.0],
+                brightness: 10.,
+                additive,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let evaluate = |d: &AvfxParticleDesc| {
             compute_particle_tint_rgba(d, [1.; 4], 0., 1., Default::default())
         };
         assert_eq!(evaluate(&desc), [2., 5., 10., 1.]);
-        desc.brightness = 0.;
+        desc.render.brightness = 0.;
         assert_eq!(evaluate(&desc), [0., 0., 0., 1.]);
     }
 }
 
 #[test]
 fn initial_link_respects_infinite_nominal_life_probability_and_start_frame() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleCurves, AvfxParticleDesc, AvfxResolvedInstance};
     use crate::renderer::vfx::sim::EmitterPoolState;
     let mut desc = AvfxParticleDesc {
-        spawn_on_start: true,
-        initial_age_frames: 5.,
-        emit_count: 3,
-        life_frames: -1.,
+        curves: AvfxParticleCurves {
+            life_frames: -1.,
+            ..Default::default()
+        },
+        resolved: AvfxResolvedInstance {
+            spawn_on_start: true,
+            initial_age_frames: 5.,
+            emit_count: 3,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut pool = EmitterPoolState::new(&desc, 1, 42);
@@ -270,28 +297,34 @@ fn initial_link_respects_infinite_nominal_life_probability_and_start_frame() {
         pool.step_one_tick(&desc);
     }
     assert_eq!(pool.particles.len(), 3);
-    desc.emit.create_prob = 0.;
+    desc.resolved.emit.create_prob = 0.;
     let mut pool = EmitterPoolState::new(&desc, 1, 42);
     for _ in 0..10 {
         pool.step_one_tick(&desc);
     }
     assert!(pool.particles.is_empty());
 
-    desc.emit.create_prob = 100.;
-    desc.emit_count = 0;
+    desc.resolved.emit.create_prob = 100.;
+    desc.resolved.emit_count = 0;
     assert!(EmitterPoolState::new(&desc, 1, 42).particles.is_empty());
 }
 
 #[test]
 fn prewarmed_infinite_startup_particle_stays_anchored_without_buoyancy() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleCurves, AvfxParticleDesc, AvfxResolvedInstance};
     use crate::renderer::vfx::sim::EmitterPoolState;
     use glam::Vec3;
 
     let desc = AvfxParticleDesc {
-        spawn_on_start: true,
-        emit_count: 1,
-        life_frames: -1.,
+        curves: AvfxParticleCurves {
+            life_frames: -1.,
+            ..Default::default()
+        },
+        resolved: AvfxResolvedInstance {
+            spawn_on_start: true,
+            emit_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let pool = EmitterPoolState::new_prewarmed(&desc, 1, 77);
@@ -303,7 +336,7 @@ fn prewarmed_infinite_startup_particle_stays_anchored_without_buoyancy() {
 
 #[test]
 fn rbdt_quad_basis_covers_retail_billboard_modes() {
-    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxRenderState};
     use crate::renderer::vfx::motion::{QuadCameraBasis, quad_basis};
     use glam::{Mat4, Vec3};
 
@@ -317,7 +350,10 @@ fn rbdt_quad_basis_covers_retail_billboard_modes() {
 
     // RBDT=5: screen-aligned (cam_right, cam_true_up) regardless of world_mat rotation
     let d5 = AvfxParticleDesc {
-        rot_base_dir: 5,
+        render: AvfxRenderState {
+            rot_base_dir: 5,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let (r5, u5) = quad_basis(&d5, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
@@ -327,7 +363,10 @@ fn rbdt_quad_basis_covers_retail_billboard_modes() {
     // RBDT=6 / 10: camera-facing towards camera_pos
     for rbdt in [6, 10] {
         let desc = AvfxParticleDesc {
-            rot_base_dir: rbdt,
+            render: AvfxRenderState {
+                rot_base_dir: rbdt,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let center = Vec3::new(0.0, 1.0, 0.0);
@@ -340,7 +379,10 @@ fn rbdt_quad_basis_covers_retail_billboard_modes() {
     // RBDT=4 / 8: world Y-axis cylindrical billboard
     for rbdt in [4, 8] {
         let desc = AvfxParticleDesc {
-            rot_base_dir: rbdt,
+            render: AvfxRenderState {
+                rot_base_dir: rbdt,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let (r, u) = quad_basis(&desc, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
@@ -350,7 +392,10 @@ fn rbdt_quad_basis_covers_retail_billboard_modes() {
 
     // RBDT=9: local Y-axis cylindrical billboard aligns up to tilted emitter Y
     let d9 = AvfxParticleDesc {
-        rot_base_dir: 9,
+        render: AvfxRenderState {
+            rot_base_dir: 9,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let (r9, u9) = quad_basis(&d9, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
@@ -366,20 +411,32 @@ fn rbdt_quad_basis_covers_retail_billboard_modes() {
 
 #[test]
 fn non_smpl_quad_keeps_authored_rotation_and_scale_without_synthetic_spin() {
-    use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+    use crate::assets::avfx::{
+        AvfxParticleCurves, AvfxParticleDesc, AvfxParticleKind, AvfxRenderState,
+        AvfxResolvedInstance,
+    };
     use crate::renderer::vfx::motion::{QuadCameraBasis, quad_basis};
     use crate::renderer::vfx::sim::EmitterPoolState;
     use glam::{Mat4, Vec3};
 
     let mut desc = AvfxParticleDesc {
         kind: AvfxParticleKind::Quad,
-        rot_base_dir: 2,
-        spawn_on_start: true,
-        emit_count: 1,
-        life_frames: -1.0,
+        render: AvfxRenderState {
+            rot_base_dir: 2,
+            ..Default::default()
+        },
+        curves: AvfxParticleCurves {
+            life_frames: -1.0,
+            ..Default::default()
+        },
+        resolved: AvfxResolvedInstance {
+            spawn_on_start: true,
+            emit_count: 1,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    desc.rot_curves[0].keys = vec![(0.0, std::f32::consts::FRAC_PI_2)];
+    desc.curves.rot[0].keys = vec![(0.0, std::f32::consts::FRAC_PI_2)];
 
     let mut pool = EmitterPoolState::new_prewarmed(&desc, 1, 91);
     for _ in 0..600 {
@@ -393,9 +450,9 @@ fn non_smpl_quad_keeps_authored_rotation_and_scale_without_synthetic_spin() {
 
     let frame = p.authored_frame(&desc);
     let rot = Vec3::new(
-        desc.rot_curves[0].eval(frame, 0.0) + p.rot.x,
-        desc.rot_curves[1].eval(frame, 0.0) + p.rot.y,
-        desc.rot_curves[2].eval(frame, 0.0) + p.rot.z,
+        desc.curves.rot[0].eval(frame, 0.0) + p.rot.x,
+        desc.curves.rot[1].eval(frame, 0.0) + p.rot.y,
+        desc.curves.rot[2].eval(frame, 0.0) + p.rot.z,
     );
     let cam = QuadCameraBasis {
         camera_pos: Vec3::new(0.0, 2.0, 5.0),
@@ -666,7 +723,7 @@ fn smpl_quad_placement_honors_ptcl_scl_and_bsnp() {
     use std::collections::VecDeque;
 
     let mut desc = AvfxParticleDesc::default();
-    desc.scl_curves[0] = AvfxCurve1 {
+    desc.curves.scl[0] = AvfxCurve1 {
         keys: vec![(0.0, 0.5)],
         ..Default::default()
     };

@@ -107,7 +107,7 @@ impl<'a> MatrixDrawer<'a> {
         ctx.set_fonts(fonts.clone());
         ctx.style_mut(|s| s.animation_time = 0.);
         let mut ui = EditorUiState::new();
-        ui.ui_lang = lang;
+        ui.prefs.ui_lang = lang;
         ui.set_font_size_px(px);
         Self {
             ctx,
@@ -133,7 +133,7 @@ impl<'a> MatrixDrawer<'a> {
             },
             |ctx| {
                 crate::ui::ensure_editor_visuals(ctx);
-                apply_font_size_to_context(ctx, self.ui.font_size_px);
+                apply_font_size_to_context(ctx, self.ui.prefs.font_size_px);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let mut data = EditorUiContext {
                         session,
@@ -170,7 +170,7 @@ impl<'a> MatrixDrawer<'a> {
                             .max_rect(card)
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
-                    apply_panel_compact_style(panel.style_mut(), self.ui.font_size_px);
+                    apply_panel_compact_style(panel.style_mut(), self.ui.prefs.font_size_px);
                     panel.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     panel.set_max_height(card.height());
                     panel.set_max_width(card.width());
@@ -299,7 +299,9 @@ fn stage4_outliner_zone_pill_has_two_visible_states_and_dispatches_one_scope_cha
                         harness
                             .draw(&session, click_events_at(target.center()))
                             .commands,
-                        vec![EditorUiCommand::SetActiveScope(next)],
+                        vec![EditorUiCommand::Workspace(WorkspaceCmd::SetActiveScope(
+                            next
+                        ))],
                         "{case}"
                     );
                     session.switch_active_scope(next).unwrap();
@@ -338,7 +340,7 @@ fn check_exterior_case(
     has_catalog: bool,
     case: &str,
 ) {
-    let lang = h.ui.ui_lang;
+    let lang = h.ui.prefs.ui_lang;
     let heading = expect_ui_text(
         lang,
         "부지 · 입구 · 주변 환경",
@@ -390,11 +392,11 @@ fn check_exterior_case(
     let selected = h.draw(session, click_events_at(option.center()));
     assert_eq!(
         selected.commands,
-        vec![EditorUiCommand::SetExteriorSurroundings(
-            ExteriorSurroundings::Ward {
+        vec![EditorUiCommand::Appearance(
+            AppearanceCmd::SetExteriorSurroundings(ExteriorSurroundings::Ward {
                 district: HousingDistrict::Mist,
                 plot_number: 2
-            }
+            })
         )],
         "{case}: plot choice"
     );
@@ -409,7 +411,9 @@ fn check_exterior_case(
     if has_catalog {
         let option = menu.require("카페 외벽 (대형)", case);
         let frame = h.draw(session, click_events_at(option.center()));
-        let [EditorUiCommand::SetExteriorFixtures { fixtures }] = frame.commands.as_slice() else {
+        let [EditorUiCommand::Appearance(AppearanceCmd::SetExteriorFixtures { fixtures })] =
+            frame.commands.as_slice()
+        else {
             panic!("{case}: fixture selection emitted {:?}", frame.commands);
         };
         let mut expected = session.document.exterior.as_ref().unwrap().fixtures.clone();

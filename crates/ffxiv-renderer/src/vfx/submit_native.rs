@@ -2,8 +2,10 @@ use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
-use crate::renderer::vfx::submit_native::bindings::upload_apricot_per_frame_cbs;
-use crate::renderer::vfx::{VfxRenderer, is_vfx_visible};
+use crate::renderer::vfx::submit_native::bindings::{
+    ApricotFrameCbArgs, upload_apricot_per_frame_cbs,
+};
+use crate::renderer::vfx::{VfxCullCtx, VfxCullItem, VfxRenderer, is_vfx_visible};
 use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
@@ -69,10 +71,10 @@ impl VfxRenderer {
         desc: &crate::assets::avfx::AvfxParticleDesc,
     ) -> &'a ID3D11DepthStencilState {
         // 0x1403E119A..11B8: DsDt and DsDw become bits 8 and 9. 0x140386FD0 packs test/write independently.
-        if !desc.depth_test {
+        if !desc.render.depth_test {
             pass.ds_disabled
-        } else if desc.depth_write {
-            &self.depth_write_state
+        } else if desc.render.depth_write {
+            &self.gpu_res.depth_write_state
         } else {
             pass.ds_read_only
         }
@@ -82,12 +84,12 @@ impl VfxRenderer {
         let VfxFrame {
             ctx, ds_read_only, ..
         } = *pass;
-        self.model_cmd_scratch.clear();
-        self.model_evals_scratch.clear();
-        self.powder_verts_scratch.clear();
-        self.shape_verts_scratch.clear();
-        self.powder_ranges_scratch.clear();
-        self.shape_ranges_scratch.clear();
+        self.scratch.model_cmd_scratch.clear();
+        self.scratch.model_evals_scratch.clear();
+        self.scratch.powder_verts_scratch.clear();
+        self.scratch.shape_verts_scratch.clear();
+        self.scratch.powder_ranges_scratch.clear();
+        self.scratch.shape_ranges_scratch.clear();
         self.plan_models(pass);
         self.plan_quads(pass);
         self.decal_cmd_scratch.clear();
@@ -96,9 +98,9 @@ impl VfxRenderer {
                 pass.bucket_filter
                     .is_none_or(|bucket| self.decal_draws[cmd.dd_idx].render_bucket == bucket)
             }));
-        if self.model_evals_scratch.is_empty()
-            && self.powder_ranges_scratch.is_empty()
-            && self.shape_ranges_scratch.is_empty()
+        if self.scratch.model_evals_scratch.is_empty()
+            && self.scratch.powder_ranges_scratch.is_empty()
+            && self.scratch.shape_ranges_scratch.is_empty()
             && self.decal_cmd_scratch.is_empty()
         {
             return Ok(0);
@@ -125,51 +127,41 @@ impl VfxRenderer {
     pub(super) fn plan_models(&mut self, pass: &VfxFrame) {
         let VfxFrame {
             camera_pos,
-            frustum,
-            hiz,
             level_scale,
             elapsed_sec,
-            show_furniture,
-            bucket_filter,
             cam_true_up,
             cam_right,
             ..
         } = *pass;
+        let cull_ctx = VfxCullCtx::from_frame(pass);
         let model_frame = ModelFrame {
             elapsed_sec,
             camera_pos,
             cam_right,
             cam_up: cam_true_up,
         };
-        for (md_idx, md) in self.model_draws.iter().enumerate() {
-            if self.model_evals_scratch.len() >= MAX_VFX_DRAWS {
+        for (md_idx, md) in self.scene_state.model_draws.iter().enumerate() {
+            if self.scratch.model_evals_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
             if !md.visible {
                 continue;
             }
-            let eff_hiz = if md.parent_anim_idx.is_some() {
-                None
-            } else {
-                hiz
-            };
             if !is_vfx_visible(
-                md.world_origin,
-                md.bound_radius,
-                md.from_furniture,
-                md.is_chandelier,
-                md.render_bucket,
-                bucket_filter,
-                show_furniture,
-                level_scale,
-                camera_pos,
-                frustum,
-                eff_hiz,
+                VfxCullItem {
+                    origin: md.world_origin,
+                    bound_radius: md.bound_radius,
+                    from_furniture: md.from_furniture,
+                    is_chandelier: md.is_chandelier,
+                    render_bucket: md.render_bucket,
+                    has_parent_anim: md.parent_anim_idx.is_some(),
+                },
+                &cull_ctx,
             ) {
                 continue;
             }
             append_model_draws(
-                &mut self.model_evals_scratch,
+                &mut self.scratch.model_evals_scratch,
                 MAX_VFX_DRAWS,
                 &model_frame,
                 &ModelEmitter {
@@ -186,45 +178,23 @@ impl VfxRenderer {
         }
     }
     pub(super) fn upload_native_frame(&self, pass: &VfxFrame) -> Result<()> {
-        let VfxFrame {
-            ctx,
-            vp_mat,
-            proj,
-            cam_near,
-            cam_far,
-            width,
-            height,
-            hdr_scale,
-            tm_blend,
-            dof_lut_override,
-            ..
-        } = *pass;
         upload_apricot_per_frame_cbs(
-            ctx,
             &self.native_apricot,
-            vp_mat,
-            proj,
-            width,
-            height,
-            hdr_scale,
-            tm_blend,
-            cam_near,
-            cam_far,
-            dof_lut_override.map(|(_, s, r)| (s, r)),
+            &ApricotFrameCbArgs::from_vfx_frame(pass),
         )?;
-        if !self.powder_verts_scratch.is_empty() {
+        if !self.scratch.powder_verts_scratch.is_empty() {
             upload_slice(
-                ctx,
+                pass.ctx,
                 &self.native_apricot.powder_vb,
-                &self.powder_verts_scratch,
+                &self.scratch.powder_verts_scratch,
                 MAX_QUAD_VERTS,
             )?;
         }
-        if !self.shape_verts_scratch.is_empty() {
+        if !self.scratch.shape_verts_scratch.is_empty() {
             upload_slice(
-                ctx,
+                pass.ctx,
                 &self.native_apricot.shape_vb,
-                &self.shape_verts_scratch,
+                &self.scratch.shape_verts_scratch,
                 MAX_QUAD_VERTS,
             )?;
         }

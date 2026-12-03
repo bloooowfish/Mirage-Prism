@@ -294,8 +294,8 @@ fn draw_write_control_section(
         .changed()
     {
         if write_on && state.sync_client.write_control().target_weather_id == 0 {
-            let init_w = if options.weather_id != 0 {
-                options.weather_id
+            let init_w = if options.atmosphere.weather_id != 0 {
+                options.atmosphere.weather_id
             } else {
                 state
                     .last_sync_sample
@@ -420,7 +420,7 @@ fn draw_write_weather_picker(
     if changed {
         state.sync_client.write_control_mut().target_weather_id = target_w;
         if state.weather_catalog.supports(target_w) {
-            options.weather_id = target_w;
+            options.atmosphere.weather_id = target_w;
         }
     }
 

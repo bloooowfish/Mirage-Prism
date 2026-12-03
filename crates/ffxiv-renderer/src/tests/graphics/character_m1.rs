@@ -3,7 +3,7 @@ use glam::{Mat4, Vec3};
 use crate::assets::GameAssets;
 use crate::assets::light_clip::LightClipBounds;
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{PostFxOptions, RenderOptions, Renderer};
 use crate::scene::character::spec::{
     CharacterAnimSpec, CharacterAppearanceSpec, CharacterSpawnSpec, EquipmentSlotSpec,
     HumanAppearanceSpec, HumanEquipmentSet,
@@ -184,14 +184,17 @@ fn character_m1_c0101_e0084_bind_pose_lighting_and_two_channel_dye() {
 
     let camera = Camera::look_at(Vec3::new(0.0, 1.05, 2.35), Vec3::new(0.0, 0.92, 0.0));
     let options = RenderOptions {
-        enable_taa: false,
-        enable_auto_exposure: false,
-        enable_dof: false,
-        enable_bloom: false,
-        enable_godrays: false,
-        enable_motion_blur: false,
-        enable_vignette: false,
-        exposure: 1.0,
+        postfx: PostFxOptions {
+            enable_taa: false,
+            enable_auto_exposure: false,
+            enable_dof: false,
+            enable_bloom: false,
+            enable_godrays: false,
+            enable_motion_blur: false,
+            enable_vignette: false,
+            exposure: 1.0,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
 

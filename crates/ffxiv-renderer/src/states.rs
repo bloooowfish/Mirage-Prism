@@ -35,6 +35,14 @@ pub(super) struct RenderPipelineStates {
     pub(super) ds_composite_bg: ID3D11DepthStencilState,
     pub(super) ds_depth_read_only: ID3D11DepthStencilState,
     pub(super) ds_water_surface: ID3D11DepthStencilState,
+    pub(super) cb_pbr_zero: ID3D11Buffer,
+    pub(super) cb_dir_draw_zero: ID3D11Buffer,
+    pub(super) cb_light_draw_semi: ID3D11Buffer,
+    pub(super) cb_cloud_zero: ID3D11Buffer,
+    pub(super) cb_shadow_bias: ID3D11Buffer,
+    pub(super) cb_bg_ambient: ID3D11Buffer,
+    active_anisotropy: TextureAnisotropy,
+    aniso_sampler_tables: [Option<[ID3D11SamplerState; 16]>; 3],
 }
 
 pub(crate) struct RasterizerStates {
@@ -51,85 +59,47 @@ pub(crate) struct RasterizerStates {
 }
 impl RasterizerStates {
     pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
+        let rs_spec =
+            |fill, cull, scissor, depth_bias, depth_bias_clamp, slope_bias| RasterizerDescSpec {
+                fill,
+                cull,
+                front_ccw: true,
+                scissor,
+                depth_bias,
+                depth_bias_clamp,
+                slope_bias,
+            };
         let rs_cull_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            false,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_BACK, false, 0, 0.0, 0.0),
         )?;
         let rs_cull_front = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_FRONT,
-            true,
-            false,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_FRONT, false, 0, 0.0, 0.0),
         )?;
         let rs_cull_back_scissor = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            true,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_BACK, true, 0, 0.0, 0.0),
         )?;
         let rs_cull_front_scissor = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_FRONT,
-            true,
-            true,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_FRONT, true, 0, 0.0, 0.0),
         )?;
         let rs_cull_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_NONE, false, 0, 0.0, 0.0),
         )?;
         let rs_wireframe = create_rasterizer_state(
             device,
-            D3D11_FILL_WIREFRAME,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            0,
-            0.0,
-            0.0,
+            rs_spec(D3D11_FILL_WIREFRAME, D3D11_CULL_NONE, false, 0, 0.0, 0.0),
         )?;
         let rs_shadow_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            false,
-            1200,
-            0.02,
-            2.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_BACK, false, 1200, 0.02, 2.0),
         )?;
         let rs_shadow_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            1200,
-            0.02,
-            2.0,
+            rs_spec(D3D11_FILL_SOLID, D3D11_CULL_NONE, false, 1200, 0.02, 2.0),
         )?;
         // Retail `ShadowManager` (`0x14028C960:21,29`, `0x1402BC870:1976-2016`, `0x140238500`):
         // local shadow maps use `D16_UNORM` with `CULL_NONE` when bias is active,
@@ -137,23 +107,25 @@ impl RasterizerStates {
         // `DepthBiasClamp = 100.0`, and `SlopeScaledDepthBias = 4.0`.
         let rs_omni_shadow_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
-            100.0,
-            4.0,
+            rs_spec(
+                D3D11_FILL_SOLID,
+                D3D11_CULL_NONE,
+                false,
+                super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
+                100.0,
+                4.0,
+            ),
         )?;
         let rs_omni_shadow_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
-            100.0,
-            4.0,
+            rs_spec(
+                D3D11_FILL_SOLID,
+                D3D11_CULL_NONE,
+                false,
+                super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
+                100.0,
+                4.0,
+            ),
         )?;
         Ok(Self {
             cull_back: rs_cull_back,
@@ -290,6 +262,14 @@ impl RenderPipelineStates {
         let ds_composite_bg = create_composite_bg_ds(device)?;
         let ds_depth_read_only = create_depth_read_only_ds(device)?;
         let ds_water_surface = create_water_surface_ds(device)?;
+        let (
+            cb_pbr_zero,
+            cb_dir_draw_zero,
+            cb_light_draw_semi,
+            cb_cloud_zero,
+            cb_shadow_bias,
+            cb_bg_ambient,
+        ) = create_immutable_cbs(device)?;
         Ok(Self {
             raster: RasterizerStates::new(device)?,
             spm_srv,
@@ -325,9 +305,113 @@ impl RenderPipelineStates {
             ds_composite_bg,
             ds_depth_read_only,
             ds_water_surface,
+            cb_pbr_zero,
+            cb_dir_draw_zero,
+            cb_light_draw_semi,
+            cb_cloud_zero,
+            cb_shadow_bias,
+            cb_bg_ambient,
+            active_anisotropy: TextureAnisotropy::X16,
+            aniso_sampler_tables: [None, None, None],
         })
     }
+
+    pub(super) fn apply_texture_anisotropy(
+        &mut self,
+        device: &ID3D11Device,
+        batches: &mut [PreparedBatch],
+        dynamic_scene: Option<&mut dynamic_scene::DynamicSceneRuntime>,
+        target: TextureAnisotropy,
+    ) -> Result<()> {
+        if target == self.active_anisotropy {
+            return Ok(());
+        }
+        let tier_idx = target.index();
+        if self.aniso_sampler_tables[tier_idx].is_none() {
+            let max_aniso = target.max_anisotropy();
+            let mut table: Vec<ID3D11SamplerState> = Vec::with_capacity(16);
+            for key in 0u8..16 {
+                table.push(crate::renderer::gpu_cache::create_aniso_sampler(
+                    device,
+                    key >> 2,
+                    key & 0x3,
+                    max_aniso,
+                )?);
+            }
+            let arr: [ID3D11SamplerState; 16] = table
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("aniso table size mismatch"))?;
+            self.aniso_sampler_tables[tier_idx] = Some(arr);
+        }
+        let table = self.aniso_sampler_tables[tier_idx]
+            .as_ref()
+            .expect("aniso table populated");
+        let apply_modes = |samplers: &mut [Option<ID3D11SamplerState>; 16],
+                           modes: &[Option<(u8, u8)>; 16]| {
+            for (dst, mode) in samplers.iter_mut().zip(modes.iter()) {
+                if let Some((u, v)) = *mode {
+                    let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
+                    *dst = Some(table[idx].clone());
+                }
+            }
+        };
+        for batch in batches {
+            apply_modes(&mut batch.ps_samplers, &batch.ps_sampler_uv_modes);
+            if let Some((u, v)) = batch.cutout_sampler_uv_mode {
+                let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
+                batch.cutout_sampler = Some(table[idx].clone());
+            }
+            for sub in [
+                batch.water_g_semi.as_mut(),
+                batch.water_light_semi.as_mut(),
+                batch.water_rlr.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                apply_modes(&mut sub.ps_samplers, &sub.ps_sampler_uv_modes);
+            }
+        }
+        if let Some(rt) = dynamic_scene {
+            rt.gpu.set_anisotropy(device, target.max_anisotropy())?;
+        }
+        self.active_anisotropy = target;
+        Ok(())
+    }
 }
+fn create_immutable_cbs(
+    device: &ID3D11Device,
+) -> Result<(
+    ID3D11Buffer,
+    ID3D11Buffer,
+    ID3D11Buffer,
+    ID3D11Buffer,
+    ID3D11Buffer,
+    ID3D11Buffer,
+)> {
+    let cb_bind = D3D11_BIND_CONSTANT_BUFFER.0 as u32;
+    Ok((
+        create_immutable_buffer(device, &vec![0u8; 12352], cb_bind, 0, 0)?,
+        create_immutable_buffer(device, &[0u8; 16], cb_bind, 0, 0)?,
+        create_immutable_buffer(device, cast_slice(&[1.0f32, 0.0, 0.0, 0.0]), cb_bind, 0, 0)?,
+        create_immutable_buffer(device, &[0u8; 64], cb_bind, 0, 0)?,
+        create_immutable_buffer(
+            device,
+            cast_slice(&types::RETAIL_SHADOW_BIAS_PARAM),
+            cb_bind,
+            0,
+            0,
+        )?,
+        create_immutable_buffer(
+            device,
+            cast_slice(&[0.005f32, 0.005, 0.005, 10.0]),
+            cb_bind,
+            0,
+            0,
+        )?,
+    ))
+}
+
 fn load_spm_table(
     device: &ID3D11Device,
     assets: &mut GameAssets,

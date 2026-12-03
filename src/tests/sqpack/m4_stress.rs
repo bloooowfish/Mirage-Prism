@@ -22,7 +22,9 @@ use crate::housing_live::pick_cache::PICK_CACHE_MAX_BYTES;
 use crate::housing_scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::housing_scene::resolve_shell_territory;
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{
+    AtmosphereOptions, PostFxOptions, RenderOptions, Renderer, SceneFilterOptions,
+};
 use crate::scene::Scene;
 use crate::tests::fixtures::{db_path, game_dir};
 use crate::window::arbitration::EditTool;
@@ -853,10 +855,19 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
     let (target_id, target_tf, hover_id) =
         select_drag_targets(&gpu.renderer, &initial_input, &scene);
     let options = RenderOptions {
-        is_indoor: true,
-        light_level: initial_input.light_level,
-        enable_gtao: initial_input.enable_ssao,
-        enable_sgb_anim: true,
+        atmosphere: AtmosphereOptions {
+            is_indoor: true,
+            light_level: initial_input.light_level,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_gtao: initial_input.enable_ssao,
+            ..Default::default()
+        },
+        scene: SceneFilterOptions {
+            enable_sgb_anim: true,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let camera = Camera::look_at(Vec3::new(0.0, 3.2, 8.5), Vec3::new(0.0, 1.0, 0.0));

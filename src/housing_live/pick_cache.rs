@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
-use half::f16;
-
 use crate::assets::GameAssets;
-use crate::assets::mdl::{MeshCategory, RawMdl, RawMesh, RawVertexElement};
+use crate::assets::mdl::{MeshCategory, RawMdl};
 use crate::editor::picking::PickMesh;
 
 /// Maximum resident CPU memory budget for lazily decoded triangle picking meshes (16 MiB).
@@ -123,7 +121,10 @@ impl PickMeshCache {
                 ids.push(None);
                 continue;
             }
-            let Some(pick_mesh) = extract_pick_mesh(&raw.lod0_vb, &raw.lod0_ib, mesh) else {
+            let Some(pick_mesh) = raw
+                .extract_mesh_triangles(mesh)
+                .map(|(positions, indices)| PickMesh::new(positions, indices))
+            else {
                 ids.push(None);
                 continue;
             };
@@ -158,69 +159,4 @@ impl PickMeshCache {
             self.total_bytes = self.total_bytes.saturating_sub(bytes);
         }
     }
-}
-
-fn decode_vertex_position(vb: &[u8], voff: usize, vertex_type: u8) -> Option<[f32; 3]> {
-    match vertex_type {
-        14 => {
-            let bytes = vb.get(voff..voff + 6)?;
-            let x = f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
-            let y = f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
-            let z = f16::from_le_bytes([bytes[4], bytes[5]]).to_f32();
-            (x.is_finite() && y.is_finite() && z.is_finite()).then_some([x, y, z])
-        }
-        2 | 3 => {
-            let bytes = vb.get(voff..voff + 12)?;
-            let x = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let y = f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-            let z = f32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-            (x.is_finite() && y.is_finite() && z.is_finite()).then_some([x, y, z])
-        }
-        _ => None,
-    }
-}
-
-fn extract_positions(lod0_vb: &[u8], mesh: &RawMesh, pos_el: RawVertexElement) -> Vec<[f32; 3]> {
-    let st = pos_el.stream as usize;
-    if st >= 3 {
-        return Vec::new();
-    }
-    let base = mesh.vertex_buffer_offsets[st] as usize + pos_el.offset as usize;
-    let stride = mesh.vertex_buffer_strides[st] as usize;
-    let count = usize::from(mesh.vertex_count);
-    let mut positions = Vec::with_capacity(count);
-    for vi in 0..count {
-        let voff = base + vi * stride;
-        let pos = decode_vertex_position(lod0_vb, voff, pos_el.vertex_type).unwrap_or([0.0; 3]);
-        positions.push(pos);
-    }
-    positions
-}
-
-fn extract_pick_mesh(lod0_vb: &[u8], lod0_ib: &[u8], mesh: &RawMesh) -> Option<PickMesh> {
-    if mesh.vertex_count == 0 || mesh.index_count < 3 {
-        return None;
-    }
-    let pos_el = *mesh.elements.iter().find(|e| e.vertex_usage == 0)?;
-    let positions = extract_positions(lod0_vb, mesh, pos_el);
-    if positions.is_empty() {
-        return None;
-    }
-
-    let start_byte = (mesh.start_index as usize).checked_mul(2)?;
-    let byte_len = (mesh.index_count as usize).checked_mul(2)?;
-    let ib_slice = lod0_ib.get(start_byte..start_byte + byte_len)?;
-    let mut indices = Vec::with_capacity(mesh.index_count as usize);
-    for pair in ib_slice.chunks_exact(2) {
-        let idx = u16::from_le_bytes([pair[0], pair[1]]);
-        if usize::from(idx) < positions.len() {
-            indices.push(idx);
-        } else {
-            indices.push(0);
-        }
-    }
-    if indices.len() < 3 {
-        return None;
-    }
-    Some(PickMesh::new(positions, indices))
 }

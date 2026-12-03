@@ -24,7 +24,7 @@ impl Renderer {
                 point_clamp: &self.states.point_clamp,
                 rs_cull_none: &self.states.raster.cull_none,
                 prev_proj_inv: self.history.prev_proj.unwrap_or(frame.proj).inverse(),
-                enable_taa: frame.options.enable_taa,
+                enable_taa: frame.options.postfx.enable_taa,
             },
         )
     }
@@ -55,7 +55,7 @@ impl Renderer {
         } = target;
         let vp = set_viewport.then_some(frame.vp);
 
-        if !options.enable_vfx || !self.vfx.has_bucket(bucket) {
+        if !options.scene.enable_vfx || !self.vfx.has_bucket(bucket) {
             return Ok(());
         }
         let hiz_opt = if use_hiz {
@@ -64,13 +64,13 @@ impl Renderer {
             None
         };
         unbind_ps_srvs(&self.gpu.ctx);
-        if !options.legacy_vfx_hlsl
+        if !options.scene.legacy_vfx_hlsl
             && self.vfx.bucket_has_visible_hdr_copy(
                 bucket,
                 camera.pos,
                 frustum,
                 hiz_opt,
-                options.show_furniture,
+                options.scene.show_furniture,
                 level_scale,
             )
         {
@@ -111,48 +111,51 @@ impl Renderer {
         let dir_toward_surface = -eval_env.sun_dir;
         let hdr_scale = self.post.current_hdr_scale();
         let dof_lut_override = options
+            .postfx
             .enable_dof
             .then(|| self.post.dof_coc_lut_srv())
             .flatten()
             .map(|srv| (srv, camera.near, 1.0 / DOF_COC_LUT_RANGE));
-        self.scratch.last_draw_calls += self.vfx.render(
-            &self.gpu.device,
-            &self.gpu.ctx,
-            camera.pos,
-            view.inverse(),
-            proj * view,
+        use crate::renderer::vfx::VfxRenderFrame;
+        self.scratch.last_draw_calls += self.vfx.render(&VfxRenderFrame {
+            device: &self.gpu.device,
+            ctx: &self.gpu.ctx,
+            camera_pos: camera.pos,
+            inv_view: view.inverse(),
+            vp_mat: proj * view,
             proj,
             frustum,
-            hiz_opt,
-            camera.near,
-            camera.far,
-            w,
-            h,
-            &self.gpu.targets.depth_copy_srv,
-            &self.gpu.targets.hdr_copy_srv,
-            &self.scene_gpu.reflection_cube_srv,
-            self.post
-                .current_adapted_lum_srv(options.enable_auto_exposure),
-            &self.scene_gpu.scene_lights,
+            hiz: hiz_opt,
+            cam_near: camera.near,
+            cam_far: camera.far,
+            width: w,
+            height: h,
+            depth_copy_srv: &self.gpu.targets.depth_copy_srv,
+            hdr_copy_srv: &self.gpu.targets.hdr_copy_srv,
+            reflection_cube_srv: &self.scene_gpu.reflection_cube_srv,
+            adapted_lum_srv: self
+                .post
+                .current_adapted_lum_srv(options.postfx.enable_auto_exposure),
+            scene_lights: &self.scene_gpu.scene_lights,
             ambient_lin,
             dir_toward_surface,
             dir_col_lin,
             hdr_scale,
             tm_blend,
             level_scale,
-            &self.states.ds_depth_read_only,
-            &self.states.ds_disabled,
-            &self.states.raster.cull_back,
-            &self.states.raster.cull_front,
-            &self.states.raster.cull_none,
-            &self.states.point_clamp,
-            &self.states.linear_clamp,
+            ds_read_only: &self.states.ds_depth_read_only,
+            ds_disabled: &self.states.ds_disabled,
+            rs_cull_back: &self.states.raster.cull_back,
+            rs_cull_front: &self.states.raster.cull_front,
+            rs_cull_none: &self.states.raster.cull_none,
+            point_clamp: &self.states.point_clamp,
+            linear_clamp: &self.states.linear_clamp,
             elapsed_sec,
-            options.show_furniture,
-            options.legacy_vfx_hlsl,
-            Some(bucket),
+            show_furniture: options.scene.show_furniture,
+            legacy_vfx_hlsl: options.scene.legacy_vfx_hlsl,
+            bucket_filter: Some(bucket),
             dof_lut_override,
-        )?;
+        })?;
         if unbind_after {
             unbind_ps_srvs(&self.gpu.ctx);
             // SAFETY: The requested post-bucket unbind detaches its writable target so later passes can
@@ -200,7 +203,7 @@ impl Renderer {
                 bucket,
                 target_rtv,
                 bind_depth,
-                bind_dof_mask: frame.options.enable_dof,
+                bind_dof_mask: frame.options.postfx.enable_dof,
                 tm_blend: 0.0,
                 unbind_after: true,
                 set_viewport: true,

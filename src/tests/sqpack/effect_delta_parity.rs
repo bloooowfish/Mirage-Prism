@@ -63,7 +63,7 @@ fn compare_appearance_edit(
 
 #[test]
 fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
-    use crate::renderer::RenderOptions;
+    use crate::renderer::{RenderOptions, SceneFilterOptions};
     use crate::scene::AnimChainStep;
     use crate::scene::sgb_timeline::{SgTransformController, SgTransformTimer};
     assert!(
@@ -133,7 +133,10 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
     vfx.root_world = vfx.world;
     let mut renderer = Renderer::new_interactive(None, 80, 48, &mut assets, &scene)?;
     let options = RenderOptions {
-        enable_sgb_anim: true,
+        scene: SceneFilterOptions {
+            enable_sgb_anim: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     for (time, below) in [(0.0, true), (1.0, false)] {

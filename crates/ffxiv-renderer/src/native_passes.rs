@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
 };
 use windows::core::s;
 
@@ -67,7 +67,7 @@ impl ShadowSoftnessPs {
     }
 }
 
-pub(super) struct NativePasses {
+pub(super) struct NativePassMeshes {
     pub quad_vb: ID3D11Buffer,
     pub quad_ib: ID3D11Buffer,
     pub sphere_vb: ID3D11Buffer,
@@ -80,47 +80,79 @@ pub(super) struct NativePasses {
     pub box_ib: ID3D11Buffer,
     pub box_index_count: u32,
     pub comp_vb: ID3D11Buffer,
-    pub viewpos_vs: ID3D11VertexShader,
-    pub viewpos_ps: ID3D11PixelShader,
-    pub viewpos_layout: ID3D11InputLayout,
-    pub dir_vs: ID3D11VertexShader,
-    pub dir_ps: ID3D11PixelShader,
-    pub dir_shadow_masked_ps: ID3D11PixelShader,
-    pub dir_fake_spec_ps: [ID3D11PixelShader; 3],
-    pub dir_layout: ID3D11InputLayout,
-    pub point_vs: ID3D11VertexShader,
-    pub point_vol_vs: ID3D11VertexShader,
-    pub point_vol_layout: ID3D11InputLayout,
-    pub point_ps: [ID3D11PixelShader; 3],
-    pub point_shadow_ps: ShadowSoftnessPs,
-    pub point_shadow_noao_ps: ShadowSoftnessPs,
-    pub point_layout: ID3D11InputLayout,
-    pub spot_vs: ID3D11VertexShader,
-    pub spot_vol_vs: ID3D11VertexShader,
-    pub spot_vol_layout: ID3D11InputLayout,
-    pub spot_ps: [ID3D11PixelShader; 3],
-    pub spot_shadow_ps: ShadowSoftnessPs,
-    pub spot_shadow_noao_ps: ShadowSoftnessPs,
-    pub spot_hard_ps: [ID3D11PixelShader; 3],
-    pub spot_hard_shadow_ps: ShadowSoftnessPs,
-    pub spot_hard_shadow_noao_ps: ShadowSoftnessPs,
-    pub spot_layout: ID3D11InputLayout,
-    pub plane_vs: ID3D11VertexShader,
-    pub plane_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_ps: ShadowSoftnessPs,
-    pub plane_shadow_noao_ps: ShadowSoftnessPs,
-    pub plane_gobo_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_gobo_ps: ShadowSoftnessPs,
-    pub plane_shadow_gobo_noao_ps: ShadowSoftnessPs,
-    pub plane_layout: ID3D11InputLayout,
-    pub line_vol_vs: ID3D11VertexShader,
-    pub line_vol_layout: ID3D11InputLayout,
-    pub line_ps: [ID3D11PixelShader; 3],
-    pub line_shadow_ps: ShadowSoftnessPs,
-    pub line_shadow_noao_ps: ShadowSoftnessPs,
-    pub comp_vs: ID3D11VertexShader,
-    pub comp_ps: ID3D11PixelShader,
-    pub comp_layout: ID3D11InputLayout,
+}
+
+pub(super) struct ViewPosPassShaders {
+    pub vs: ID3D11VertexShader,
+    pub ps: ID3D11PixelShader,
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct DirLightPassShaders {
+    pub vs: ID3D11VertexShader,
+    pub ps: ID3D11PixelShader,
+    pub shadow_masked_ps: ID3D11PixelShader,
+    pub fake_spec_ps: [ID3D11PixelShader; 3],
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct PointLightPassShaders {
+    pub vs: ID3D11VertexShader,
+    pub vol_vs: ID3D11VertexShader,
+    pub vol_layout: ID3D11InputLayout,
+    pub ps: [ID3D11PixelShader; 3],
+    pub shadow_ps: ShadowSoftnessPs,
+    pub shadow_noao_ps: ShadowSoftnessPs,
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct SpotLightPassShaders {
+    pub vs: ID3D11VertexShader,
+    pub vol_vs: ID3D11VertexShader,
+    pub vol_layout: ID3D11InputLayout,
+    pub ps: [ID3D11PixelShader; 3],
+    pub shadow_ps: ShadowSoftnessPs,
+    pub shadow_noao_ps: ShadowSoftnessPs,
+    pub hard_ps: [ID3D11PixelShader; 3],
+    pub hard_shadow_ps: ShadowSoftnessPs,
+    pub hard_shadow_noao_ps: ShadowSoftnessPs,
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct PlaneLightPassShaders {
+    pub vs: ID3D11VertexShader,
+    pub ps: [ID3D11PixelShader; 3],
+    pub shadow_ps: ShadowSoftnessPs,
+    pub shadow_noao_ps: ShadowSoftnessPs,
+    pub gobo_ps: [ID3D11PixelShader; 3],
+    pub shadow_gobo_ps: ShadowSoftnessPs,
+    pub shadow_gobo_noao_ps: ShadowSoftnessPs,
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct LineLightPassShaders {
+    pub vol_vs: ID3D11VertexShader,
+    pub vol_layout: ID3D11InputLayout,
+    pub ps: [ID3D11PixelShader; 3],
+    pub shadow_ps: ShadowSoftnessPs,
+    pub shadow_noao_ps: ShadowSoftnessPs,
+}
+
+pub(super) struct CompositePassShaders {
+    pub vs: ID3D11VertexShader,
+    pub ps: ID3D11PixelShader,
+    pub layout: ID3D11InputLayout,
+}
+
+pub(super) struct NativePasses {
+    pub meshes: NativePassMeshes,
+    pub viewpos: ViewPosPassShaders,
+    pub dir: DirLightPassShaders,
+    pub point: PointLightPassShaders,
+    pub spot: SpotLightPassShaders,
+    pub plane: PlaneLightPassShaders,
+    pub line: LineLightPassShaders,
+    pub comp: CompositePassShaders,
 }
 
 /// Generates a unit sphere (`radius = 1.0`) with outward CCW triangle winding.
@@ -163,8 +195,8 @@ pub(crate) fn build_unit_sphere_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
 pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
     use super::culling::light_volume::CONE_SEGMENTS as SEGMENTS;
     let mut verts = Vec::with_capacity(SEGMENTS + 2);
-    verts.push([0.0, 0.0, 0.0]); // 0: apex
-    verts.push([0.0, 0.0, 1.0]); // 1: base center
+    verts.push([0.0, 0.0, 0.0]);
+    verts.push([0.0, 0.0, 1.0]);
     for i in 0..SEGMENTS {
         let a = std::f32::consts::TAU * (i as f32 / SEGMENTS as f32);
         let (sa, ca) = a.sin_cos();
@@ -174,7 +206,6 @@ pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
     for i in 0..SEGMENTS {
         let i0 = 2 + i as u16;
         let i1 = 2 + ((i + 1) % SEGMENTS) as u16;
-        // Outward side face & outward (+Z) base cap
         indices.extend_from_slice(&[0, i1, i0]);
         indices.extend_from_slice(&[1, i0, i1]);
     }
@@ -194,98 +225,106 @@ pub(crate) fn build_unit_box_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
         [-0.5, 0.5, 0.5],
     ];
     let indices = vec![
-        0, 3, 2, 0, 2, 1, // -Z
-        4, 5, 6, 4, 6, 7, // +Z
-        0, 4, 7, 0, 7, 3, // -X
-        1, 2, 6, 1, 6, 5, // +X
-        0, 1, 5, 0, 5, 4, // -Y
-        3, 7, 6, 3, 6, 2, // +Y
+        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 0, 1, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 2,
     ];
     (verts, indices)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "remediation: separate loading and initialization by native pipeline"
-)]
-pub(super) fn create_native_passes(
+fn create_pos_layout(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
+    vs_bc: &[u8],
+    format: DXGI_FORMAT,
+) -> Result<ID3D11InputLayout> {
+    let elem = D3D11_INPUT_ELEMENT_DESC {
+        SemanticName: s!("POSITION"),
+        SemanticIndex: 0,
+        Format: format,
+        InputSlot: 0,
+        AlignedByteOffset: 0,
+        InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+        InstanceDataStepRate: 0,
+    };
+    let mut layout = None;
+    // SAFETY: `elem` uses a static semantic string and `vs_bc` lives for `CreateInputLayout`.
+    unsafe {
+        device.CreateInputLayout(&[elem], vs_bc, Some(&mut layout))?;
+    }
+    Ok(layout.unwrap())
+}
+
+fn load_ps3(
+    device: &ID3D11Device,
     shaders: &mut ShaderCache,
-) -> Result<NativePasses> {
-    let quad_verts: [f32; 12] = [
-        -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0,
+    shpk: &str,
+    idx: [u32; 3],
+) -> Result<[ID3D11PixelShader; 3]> {
+    Ok([
+        shaders.get_or_create_ps(device, shpk, idx[0])?,
+        shaders.get_or_create_ps(device, shpk, idx[1])?,
+        shaders.get_or_create_ps(device, shpk, idx[2])?,
+    ])
+}
+
+fn load_soft(
+    device: &ID3D11Device,
+    shaders: &mut ShaderCache,
+    shpk: &str,
+    weak: [u32; 3],
+    strong: [u32; 3],
+    strongest: [u32; 3],
+) -> Result<ShadowSoftnessPs> {
+    Ok(ShadowSoftnessPs {
+        variants: [
+            load_ps3(device, shaders, shpk, weak)?,
+            load_ps3(device, shaders, shpk, strong)?,
+            load_ps3(device, shaders, shpk, strongest)?,
+        ],
+    })
+}
+
+fn create_mesh_vb_ib(
+    device: &ID3D11Device,
+    verts: &[[f32; 3]],
+    indices: &[u16],
+) -> Result<(ID3D11Buffer, ID3D11Buffer, u32)> {
+    let vb = create_immutable_buffer(
+        device,
+        cast_slice(verts),
+        D3D11_BIND_VERTEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let ib = create_immutable_buffer(
+        device,
+        cast_slice(indices),
+        D3D11_BIND_INDEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    Ok((vb, ib, indices.len() as u32))
+}
+
+fn create_pass_meshes(device: &ID3D11Device) -> Result<NativePassMeshes> {
+    let quad_verts: [[f32; 3]; 4] = [
+        [-1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
     ];
     let quad_indices: [u16; 6] = [1, 0, 2, 2, 3, 1];
     let comp_verts: [f32; 12] = [
         -1.0, -1.0, 0.5, 1.0, 3.0, -1.0, 0.5, 1.0, -1.0, 3.0, 0.5, 1.0,
     ];
-
-    let quad_vb = create_immutable_buffer(
-        device,
-        cast_slice(&quad_verts),
-        D3D11_BIND_VERTEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let quad_ib = create_immutable_buffer(
-        device,
-        cast_slice(&quad_indices),
-        D3D11_BIND_INDEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
+    let (quad_vb, quad_ib, _) = create_mesh_vb_ib(device, &quad_verts, &quad_indices)?;
     let (sphere_verts, sphere_indices) = build_unit_sphere_mesh();
-    let sphere_vb = create_immutable_buffer(
-        device,
-        cast_slice(&sphere_verts),
-        D3D11_BIND_VERTEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let sphere_ib = create_immutable_buffer(
-        device,
-        cast_slice(&sphere_indices),
-        D3D11_BIND_INDEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let sphere_index_count = sphere_indices.len() as u32;
-
+    let (sphere_vb, sphere_ib, sphere_index_count) =
+        create_mesh_vb_ib(device, &sphere_verts, &sphere_indices)?;
     let (cone_verts, cone_indices) = build_unit_cone_mesh();
-    let cone_vb = create_immutable_buffer(
-        device,
-        cast_slice(&cone_verts),
-        D3D11_BIND_VERTEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let cone_ib = create_immutable_buffer(
-        device,
-        cast_slice(&cone_indices),
-        D3D11_BIND_INDEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let cone_index_count = cone_indices.len() as u32;
-
+    let (cone_vb, cone_ib, cone_index_count) =
+        create_mesh_vb_ib(device, &cone_verts, &cone_indices)?;
     let (box_verts, box_indices) = build_unit_box_mesh();
-    let box_vb = create_immutable_buffer(
-        device,
-        cast_slice(&box_verts),
-        D3D11_BIND_VERTEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let box_ib = create_immutable_buffer(
-        device,
-        cast_slice(&box_indices),
-        D3D11_BIND_INDEX_BUFFER.0 as u32,
-        0,
-        0,
-    )?;
-    let box_index_count = box_indices.len() as u32;
-
+    let (box_vb, box_ib, box_index_count) = create_mesh_vb_ib(device, &box_verts, &box_indices)?;
     let comp_vb = create_immutable_buffer(
         device,
         cast_slice(&comp_verts),
@@ -293,274 +332,7 @@ pub(super) fn create_native_passes(
         0,
         0,
     )?;
-
-    let create_pos3_layout = |vs_bc: &[u8]| -> Result<ID3D11InputLayout> {
-        let elem = D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: s!("POSITION"),
-            SemanticIndex: 0,
-            Format: DXGI_FORMAT_R32G32B32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 0,
-            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        };
-        let mut l = None;
-        // SAFETY: The element descriptors borrow static semantic names; both layout bytes and shader signature live through creation.
-        unsafe {
-            device.CreateInputLayout(&[elem], vs_bc, Some(&mut l))?;
-        }
-        Ok(l.unwrap())
-    };
-    let create_pos4_layout = |vs_bc: &[u8]| -> Result<ID3D11InputLayout> {
-        let elem = D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: s!("POSITION"),
-            SemanticIndex: 0,
-            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 0,
-            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        };
-        let mut l = None;
-        // SAFETY: The volume element and vertex signature are borrowed for CreateInputLayout, which copies the layout.
-        unsafe {
-            device.CreateInputLayout(&[elem], vs_bc, Some(&mut l))?;
-        }
-        Ok(l.unwrap())
-    };
-
-    shaders.load_shpk(assets, "createviewposition.shpk")?;
-    let vp_vs_bc = shaders
-        .get_shpk("createviewposition.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let viewpos_vs =
-        shaders.get_or_create_vs(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
-    let viewpos_ps =
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
-    let viewpos_layout = create_pos3_layout(&vp_vs_bc)?;
-
-    shaders.load_shpk(assets, "directionallighting.shpk")?;
-    let dir_vs_bc = shaders
-        .get_shpk("directionallighting.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let dir_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/directionallighting.shpk", 0)?;
-    let dir_ps = shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 1)?;
-    let dir_shadow_masked_ps =
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 2)?;
-    let dir_fake_spec_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 3)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 6)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 9)?,
-    ];
-    let dir_layout = create_pos3_layout(&dir_vs_bc)?;
-
-    let load_ps3 =
-        |shaders: &mut ShaderCache, shpk: &str, idx: [u32; 3]| -> Result<[ID3D11PixelShader; 3]> {
-            Ok([
-                shaders.get_or_create_ps(device, shpk, idx[0])?,
-                shaders.get_or_create_ps(device, shpk, idx[1])?,
-                shaders.get_or_create_ps(device, shpk, idx[2])?,
-            ])
-        };
-    let load_soft = |shaders: &mut ShaderCache,
-                     shpk: &str,
-                     weak: [u32; 3],
-                     strong: [u32; 3],
-                     strongest: [u32; 3]|
-     -> Result<ShadowSoftnessPs> {
-        Ok(ShadowSoftnessPs {
-            variants: [
-                load_ps3(shaders, shpk, weak)?,
-                load_ps3(shaders, shpk, strong)?,
-                load_ps3(shaders, shpk, strongest)?,
-            ],
-        })
-    };
-
-    shaders.load_shpk(assets, "pointlighting.shpk")?;
-    let point_vs_bc = shaders
-        .get_shpk("pointlighting.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let point_vol_vs_bc = shaders
-        .get_shpk("pointlighting.shpk")
-        .unwrap()
-        .vertex_shaders[2]
-        .bytecode
-        .clone();
-    let point_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 0)?;
-    let point_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 2)?;
-    let point_ps = load_ps3(
-        shaders,
-        "shader/sm5/shpk/pointlighting.shpk",
-        [242, 249, 256],
-    )?;
-    let point_shadow_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/pointlighting.shpk",
-        POINT_SHADOW_WEAK_PS_INDICES,
-        POINT_SHADOW_PS_INDICES,
-        POINT_SHADOW_STRONGEST_PS_INDICES,
-    )?;
-    let point_shadow_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/pointlighting.shpk",
-        POINT_SHADOW_WEAK_NOAO_PS_INDICES,
-        POINT_SHADOW_NOAO_PS_INDICES,
-        POINT_SHADOW_STRONGEST_NOAO_PS_INDICES,
-    )?;
-    let point_layout = create_pos3_layout(&point_vs_bc)?;
-    let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
-
-    shaders.load_shpk(assets, "spotlighting.shpk")?;
-    let spot_vs_bc = shaders
-        .get_shpk("spotlighting.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let spot_vol_vs_bc = shaders
-        .get_shpk("spotlighting.shpk")
-        .unwrap()
-        .vertex_shaders[2]
-        .bytecode
-        .clone();
-    let spot_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 0)?;
-    let spot_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 2)?;
-    let spot_ps = load_ps3(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        [467, 474, 481],
-    )?;
-    let spot_shadow_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        SPOT_SHADOW_WEAK_PS_INDICES,
-        SPOT_SHADOW_PS_INDICES,
-        SPOT_SHADOW_STRONGEST_PS_INDICES,
-    )?;
-    let spot_shadow_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        SPOT_SHADOW_WEAK_NOAO_PS_INDICES,
-        SPOT_SHADOW_NOAO_PS_INDICES,
-        SPOT_SHADOW_STRONGEST_NOAO_PS_INDICES,
-    )?;
-    let spot_hard_ps = load_ps3(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        [446, 453, 460],
-    )?;
-    let spot_hard_shadow_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        SPOT_HARD_SHADOW_WEAK_PS_INDICES,
-        SPOT_HARD_SHADOW_PS_INDICES,
-        SPOT_HARD_SHADOW_STRONGEST_PS_INDICES,
-    )?;
-    let spot_hard_shadow_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/spotlighting.shpk",
-        SPOT_HARD_SHADOW_WEAK_NOAO_PS_INDICES,
-        SPOT_HARD_SHADOW_NOAO_PS_INDICES,
-        SPOT_HARD_SHADOW_STRONGEST_NOAO_PS_INDICES,
-    )?;
-    let spot_layout = create_pos3_layout(&spot_vs_bc)?;
-    let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
-
-    shaders.load_shpk(assets, "planelighting.shpk")?;
-    let plane_vs_bc = shaders
-        .get_shpk("planelighting.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let plane_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/planelighting.shpk", 0)?;
-    let plane_ps = load_ps3(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        [123, 130, 137],
-    )?;
-    let plane_shadow_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        PLANE_SHADOW_WEAK_PS_INDICES,
-        PLANE_SHADOW_PS_INDICES,
-        PLANE_SHADOW_STRONGEST_PS_INDICES,
-    )?;
-    let plane_shadow_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        PLANE_SHADOW_WEAK_NOAO_PS_INDICES,
-        PLANE_SHADOW_NOAO_PS_INDICES,
-        PLANE_SHADOW_STRONGEST_NOAO_PS_INDICES,
-    )?;
-    let plane_gobo_ps = load_ps3(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        [174, 181, 188],
-    )?;
-    let plane_shadow_gobo_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        PLANE_SHADOW_GOBO_WEAK_PS_INDICES,
-        PLANE_SHADOW_GOBO_PS_INDICES,
-        PLANE_SHADOW_GOBO_STRONGEST_PS_INDICES,
-    )?;
-    let plane_shadow_gobo_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/planelighting.shpk",
-        PLANE_SHADOW_GOBO_WEAK_NOAO_PS_INDICES,
-        PLANE_SHADOW_GOBO_NOAO_PS_INDICES,
-        PLANE_SHADOW_GOBO_STRONGEST_NOAO_PS_INDICES,
-    )?;
-    let plane_layout = create_pos3_layout(&plane_vs_bc)?;
-
-    shaders.load_shpk(assets, "linelighting.shpk")?;
-    let line_vol_vs_bc = shaders
-        .get_shpk("linelighting.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let line_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/linelighting.shpk", 0)?;
-    let line_vol_layout = create_pos3_layout(&line_vol_vs_bc)?;
-    let line_ps = load_ps3(shaders, "shader/sm5/shpk/linelighting.shpk", [97, 104, 111])?;
-    let line_shadow_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/linelighting.shpk",
-        LINE_SHADOW_WEAK_PS_INDICES,
-        LINE_SHADOW_PS_INDICES,
-        LINE_SHADOW_PS_INDICES,
-    )?;
-    let line_shadow_noao_ps = load_soft(
-        shaders,
-        "shader/sm5/shpk/linelighting.shpk",
-        LINE_SHADOW_WEAK_NOAO_PS_INDICES,
-        LINE_SHADOW_NOAO_PS_INDICES,
-        LINE_SHADOW_NOAO_PS_INDICES,
-    )?;
-
-    shaders.load_shpk(assets, "bg_composite.shpk")?;
-    let comp_vs_bc = shaders
-        .get_shpk("bg_composite.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let comp_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/bg_composite.shpk", 0)?;
-    let comp_ps = shaders.get_or_create_ps(device, "shader/sm5/shpk/bg_composite.shpk", 0)?;
-    let comp_layout = create_pos4_layout(&comp_vs_bc)?;
-
-    Ok(NativePasses {
+    Ok(NativePassMeshes {
         quad_vb,
         quad_ib,
         sphere_vb,
@@ -573,46 +345,243 @@ pub(super) fn create_native_passes(
         box_ib,
         box_index_count,
         comp_vb,
-        viewpos_vs,
-        viewpos_ps,
-        viewpos_layout,
-        dir_vs,
-        dir_ps,
-        dir_shadow_masked_ps,
-        dir_fake_spec_ps,
-        dir_layout,
-        point_vs,
-        point_vol_vs,
-        point_vol_layout,
-        point_ps,
-        point_shadow_ps,
-        point_shadow_noao_ps,
-        point_layout,
-        spot_vs,
-        spot_vol_vs,
-        spot_vol_layout,
-        spot_ps,
-        spot_shadow_ps,
-        spot_shadow_noao_ps,
-        spot_hard_ps,
-        spot_hard_shadow_ps,
-        spot_hard_shadow_noao_ps,
-        spot_layout,
-        plane_vs,
-        plane_ps,
-        plane_shadow_ps,
-        plane_shadow_noao_ps,
-        plane_gobo_ps,
-        plane_shadow_gobo_ps,
-        plane_shadow_gobo_noao_ps,
-        plane_layout,
-        line_vol_vs,
-        line_vol_layout,
-        line_ps,
-        line_shadow_ps,
-        line_shadow_noao_ps,
-        comp_vs,
-        comp_ps,
-        comp_layout,
+    })
+}
+
+fn vs_bytecode(shaders: &ShaderCache, shpk_name: &str, vs_index: usize) -> Vec<u8> {
+    shaders.get_shpk(shpk_name).unwrap().vertex_shaders[vs_index]
+        .bytecode
+        .clone()
+}
+
+fn load_viewpos_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<ViewPosPassShaders> {
+    let shpk = "shader/sm5/shpk/createviewposition.shpk";
+    shaders.load_shpk(assets, "createviewposition.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "createviewposition.shpk", 0);
+    Ok(ViewPosPassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        ps: shaders.get_or_create_ps(device, shpk, 0)?,
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+    })
+}
+
+fn load_dir_light_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<DirLightPassShaders> {
+    let shpk = "shader/sm5/shpk/directionallighting.shpk";
+    shaders.load_shpk(assets, "directionallighting.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "directionallighting.shpk", 0);
+    Ok(DirLightPassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        ps: shaders.get_or_create_ps(device, shpk, 1)?,
+        shadow_masked_ps: shaders.get_or_create_ps(device, shpk, 2)?,
+        fake_spec_ps: [
+            shaders.get_or_create_ps(device, shpk, 3)?,
+            shaders.get_or_create_ps(device, shpk, 6)?,
+            shaders.get_or_create_ps(device, shpk, 9)?,
+        ],
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+    })
+}
+
+fn load_point_light_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<PointLightPassShaders> {
+    let shpk = "shader/sm5/shpk/pointlighting.shpk";
+    shaders.load_shpk(assets, "pointlighting.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "pointlighting.shpk", 0);
+    let vol_vs_bc = vs_bytecode(shaders, "pointlighting.shpk", 2);
+    Ok(PointLightPassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        vol_vs: shaders.get_or_create_vs(device, shpk, 2)?,
+        ps: load_ps3(device, shaders, shpk, [242, 249, 256])?,
+        shadow_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            POINT_SHADOW_WEAK_PS_INDICES,
+            POINT_SHADOW_PS_INDICES,
+            POINT_SHADOW_STRONGEST_PS_INDICES,
+        )?,
+        shadow_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            POINT_SHADOW_WEAK_NOAO_PS_INDICES,
+            POINT_SHADOW_NOAO_PS_INDICES,
+            POINT_SHADOW_STRONGEST_NOAO_PS_INDICES,
+        )?,
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+        vol_layout: create_pos_layout(device, &vol_vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+    })
+}
+
+fn load_spot_light_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<SpotLightPassShaders> {
+    let shpk = "shader/sm5/shpk/spotlighting.shpk";
+    shaders.load_shpk(assets, "spotlighting.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "spotlighting.shpk", 0);
+    let vol_vs_bc = vs_bytecode(shaders, "spotlighting.shpk", 2);
+    Ok(SpotLightPassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        vol_vs: shaders.get_or_create_vs(device, shpk, 2)?,
+        ps: load_ps3(device, shaders, shpk, [467, 474, 481])?,
+        shadow_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            SPOT_SHADOW_WEAK_PS_INDICES,
+            SPOT_SHADOW_PS_INDICES,
+            SPOT_SHADOW_STRONGEST_PS_INDICES,
+        )?,
+        shadow_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            SPOT_SHADOW_WEAK_NOAO_PS_INDICES,
+            SPOT_SHADOW_NOAO_PS_INDICES,
+            SPOT_SHADOW_STRONGEST_NOAO_PS_INDICES,
+        )?,
+        hard_ps: load_ps3(device, shaders, shpk, [446, 453, 460])?,
+        hard_shadow_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            SPOT_HARD_SHADOW_WEAK_PS_INDICES,
+            SPOT_HARD_SHADOW_PS_INDICES,
+            SPOT_HARD_SHADOW_STRONGEST_PS_INDICES,
+        )?,
+        hard_shadow_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            SPOT_HARD_SHADOW_WEAK_NOAO_PS_INDICES,
+            SPOT_HARD_SHADOW_NOAO_PS_INDICES,
+            SPOT_HARD_SHADOW_STRONGEST_NOAO_PS_INDICES,
+        )?,
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+        vol_layout: create_pos_layout(device, &vol_vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+    })
+}
+
+fn load_plane_light_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<PlaneLightPassShaders> {
+    let shpk = "shader/sm5/shpk/planelighting.shpk";
+    shaders.load_shpk(assets, "planelighting.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "planelighting.shpk", 0);
+    Ok(PlaneLightPassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        ps: load_ps3(device, shaders, shpk, [123, 130, 137])?,
+        shadow_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            PLANE_SHADOW_WEAK_PS_INDICES,
+            PLANE_SHADOW_PS_INDICES,
+            PLANE_SHADOW_STRONGEST_PS_INDICES,
+        )?,
+        shadow_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            PLANE_SHADOW_WEAK_NOAO_PS_INDICES,
+            PLANE_SHADOW_NOAO_PS_INDICES,
+            PLANE_SHADOW_STRONGEST_NOAO_PS_INDICES,
+        )?,
+        gobo_ps: load_ps3(device, shaders, shpk, [174, 181, 188])?,
+        shadow_gobo_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            PLANE_SHADOW_GOBO_WEAK_PS_INDICES,
+            PLANE_SHADOW_GOBO_PS_INDICES,
+            PLANE_SHADOW_GOBO_STRONGEST_PS_INDICES,
+        )?,
+        shadow_gobo_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            PLANE_SHADOW_GOBO_WEAK_NOAO_PS_INDICES,
+            PLANE_SHADOW_GOBO_NOAO_PS_INDICES,
+            PLANE_SHADOW_GOBO_STRONGEST_NOAO_PS_INDICES,
+        )?,
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+    })
+}
+
+fn load_line_light_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<LineLightPassShaders> {
+    let shpk = "shader/sm5/shpk/linelighting.shpk";
+    shaders.load_shpk(assets, "linelighting.shpk")?;
+    let vol_vs_bc = vs_bytecode(shaders, "linelighting.shpk", 0);
+    Ok(LineLightPassShaders {
+        vol_vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        vol_layout: create_pos_layout(device, &vol_vs_bc, DXGI_FORMAT_R32G32B32_FLOAT)?,
+        ps: load_ps3(device, shaders, shpk, [97, 104, 111])?,
+        shadow_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            LINE_SHADOW_WEAK_PS_INDICES,
+            LINE_SHADOW_PS_INDICES,
+            LINE_SHADOW_PS_INDICES,
+        )?,
+        shadow_noao_ps: load_soft(
+            device,
+            shaders,
+            shpk,
+            LINE_SHADOW_WEAK_NOAO_PS_INDICES,
+            LINE_SHADOW_NOAO_PS_INDICES,
+            LINE_SHADOW_NOAO_PS_INDICES,
+        )?,
+    })
+}
+
+fn load_composite_shaders(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<CompositePassShaders> {
+    let shpk = "shader/sm5/shpk/bg_composite.shpk";
+    shaders.load_shpk(assets, "bg_composite.shpk")?;
+    let vs_bc = vs_bytecode(shaders, "bg_composite.shpk", 0);
+    Ok(CompositePassShaders {
+        vs: shaders.get_or_create_vs(device, shpk, 0)?,
+        ps: shaders.get_or_create_ps(device, shpk, 0)?,
+        layout: create_pos_layout(device, &vs_bc, DXGI_FORMAT_R32G32B32A32_FLOAT)?,
+    })
+}
+
+pub(super) fn create_native_passes(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<NativePasses> {
+    Ok(NativePasses {
+        meshes: create_pass_meshes(device)?,
+        viewpos: load_viewpos_shaders(device, assets, shaders)?,
+        dir: load_dir_light_shaders(device, assets, shaders)?,
+        point: load_point_light_shaders(device, assets, shaders)?,
+        spot: load_spot_light_shaders(device, assets, shaders)?,
+        plane: load_plane_light_shaders(device, assets, shaders)?,
+        line: load_line_light_shaders(device, assets, shaders)?,
+        comp: load_composite_shaders(device, assets, shaders)?,
     })
 }

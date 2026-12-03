@@ -21,24 +21,24 @@ fn click(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, px: [f32; 2]) {
 fn verify_gizmo_capture(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>) {
     let (vp, _, size) = editor.viewport_matrices(ctx.camera);
     let basis = editor
-        .compute_gizmo_basis(ctx.camera, ctx.options.show_furniture)
+        .compute_gizmo_basis(ctx.camera, ctx.options.scene.show_furniture)
         .unwrap();
     let px = crate::editor::gizmo::project_world_to_viewport(vp, size, basis.origin).unwrap();
     editor.handle_mouse_move(px, ctx);
-    assert!(editor.hovered_gizmo_handle.is_some());
+    assert!(editor.viewport.hovered_gizmo_handle.is_some());
     let before = editor.session.document.interior.furniture.clone();
     editor.handle_mouse_button(px, MouseBtn::Left, true, KeyMods::default(), ctx);
-    assert!(editor.active_gizmo_drag.is_some());
+    assert!(editor.viewport.active_gizmo_drag.is_some());
     let moved = [px[0] + 20.0, px[1]];
     editor.handle_mouse_move(moved, ctx);
     assert_ne!(editor.session.document.interior.furniture, before);
-    ctx.options.show_furniture = false;
+    ctx.options.scene.show_furniture = false;
     editor.handle_mouse_button(moved, MouseBtn::Left, false, KeyMods::default(), ctx);
-    assert!(editor.active_gizmo_drag.is_none());
+    assert!(editor.viewport.active_gizmo_drag.is_none());
     assert_eq!(editor.session.document.interior.furniture, before);
     editor.handle_mouse_move(px, ctx);
-    assert!(editor.hovered_gizmo_handle.is_none());
-    ctx.options.show_furniture = true;
+    assert!(editor.viewport.hovered_gizmo_handle.is_none());
+    ctx.options.scene.show_furniture = true;
 }
 
 fn verify_viewport(
@@ -48,10 +48,14 @@ fn verify_viewport(
 ) -> Result<()> {
     let center = [128.0, 72.0];
     editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetTool(EditTool::Select));
     editor.handle_mouse_move(center, ctx);
-    assert!(matches!(editor.hovered_owner, Some(SceneOwner::Placed(_))));
+    assert!(matches!(
+        editor.viewport.hovered_owner,
+        Some(SceneOwner::Placed(_))
+    ));
     click(editor, ctx, center);
     let first = editor.session.selection.primary().expect("first click");
     click(editor, ctx, center);
@@ -63,12 +67,12 @@ fn verify_viewport(
     assert!(ids.contains(&first) && ids.contains(&second) && first != second);
 
     editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetTool(EditTool::Move));
     for visible in [true, false, true] {
-        ctx.options.show_furniture = visible;
-        let mut frame =
-            editor.build_overlay_frame(ctx.camera, ctx.renderer, ctx.options.show_furniture);
+        ctx.options.scene.show_furniture = visible;
+        let mut frame = editor.build_overlay_frame(ctx.camera, ctx.options.scene.show_furniture);
         assert_eq!(
             frame.selected_owners.contains(&SceneOwner::Placed(second)),
             visible
@@ -76,15 +80,15 @@ fn verify_viewport(
         assert_eq!(frame.hovered_owner.is_some(), visible);
         assert_eq!(
             editor
-                .build_gizmo_overlay_state(ctx.camera, ctx.options.show_furniture)
+                .build_gizmo_overlay_state(ctx.camera, ctx.options.scene.show_furniture)
                 .is_some(),
             visible
         );
         assert_eq!(editor.session.selection.primary(), Some(second));
         // Isolate the selected outline from the hover brackets on the overlapping model.
         frame.hovered_owner = None;
-        let before = editor.repo.root().join("before.png");
-        let after = editor.repo.root().join("after.png");
+        let before = editor.library.repo.root().join("before.png");
+        let after = editor.library.repo.root().join("after.png");
         ctx.renderer.render(ctx.camera, *ctx.options)?;
         crate::screenshot::save_renderer_png(ctx.renderer, &before)?;
         editor.render_overlay(ctx.renderer, ctx.assets, ctx.camera, &frame)?;
@@ -98,25 +102,28 @@ fn verify_viewport(
     verify_gizmo_capture(editor, ctx);
 
     editor
+        .viewport
         .arbitrator
         .handle(ArbitrationEvent::SetTool(EditTool::Select));
     editor.session.selection.clear();
     editor.handle_mouse_button(center, MouseBtn::Left, true, KeyMods::default(), ctx);
-    ctx.options.show_furniture = false;
+    ctx.options.scene.show_furniture = false;
     editor.handle_mouse_button(center, MouseBtn::Left, false, KeyMods::default(), ctx);
     assert!(
         editor.session.selection.primary().is_none(),
         "hidden before mouse release"
     );
     editor.handle_mouse_move(center, ctx);
-    assert!(editor.hovered_owner.is_none() && editor.hovered_gizmo_handle.is_none());
+    assert!(
+        editor.viewport.hovered_owner.is_none() && editor.viewport.hovered_gizmo_handle.is_none()
+    );
     click(editor, ctx, center);
-    assert!(editor.last_click_hits.is_empty());
+    assert!(editor.viewport.last_click_hits.is_empty());
     assert!(editor.session.selection.primary().is_none());
-    assert_eq!(editor.ui_state.bottom_tab, BottomDockTab::Fixtures);
+    assert_eq!(editor.ui_state.dock.bottom_tab, BottomDockTab::Fixtures);
 
     for visible in [false, true] {
-        ctx.options.show_furniture = visible;
+        ctx.options.scene.show_furniture = visible;
         editor.handle_mouse_button([0.0, 0.0], MouseBtn::Left, true, KeyMods::default(), ctx);
         editor.handle_mouse_move([255.0, 143.0], ctx);
         editor.handle_mouse_button(
@@ -173,7 +180,10 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
     let target = (min + max) * 0.5;
     let mut camera = Camera::look_at(target + Vec3::new(0.0, 3.0, 3.0), target);
     let mut options = RenderOptions {
-        is_indoor: true,
+        atmosphere: crate::renderer::AtmosphereOptions {
+            is_indoor: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     renderer.render(&camera, options)?;
@@ -192,9 +202,7 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
     std::fs::create_dir(&root)?;
     let repo = PresetRepository::open(root.clone())?;
     let mut editor = EditorRuntime::new(&assets, repo, doc, 256, 144, &AppSettings::default());
-    editor
-        .live
-        .set_fixture_mounts(crate::housing_scene::fixture_mounts(&scene));
+    editor.live.sync_from_scene(&scene);
     verify_viewport(
         &mut editor,
         &mut ViewportEnv {
@@ -246,7 +254,8 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
     ));
     let repo = PresetRepository::open(root.clone())?;
     let mut editor = EditorRuntime::new(&assets, repo, doc, 176, 96, &settings);
-    let other = editor.repo.create_blank(
+    editor.live.sync_from_scene(&scene);
+    let other = editor.library.repo.create_blank(
         "Other".into(),
         HouseSize::Small,
         editor.session.document.shell.district,
@@ -319,52 +328,66 @@ fn verify_pointer_transition(
     other: &crate::editor::document::PresetId,
 ) -> Result<(bool, bool, bool)> {
     use crate::housing_scene::ids::ZoneScope;
-    use crate::ui::editor::EditorUiCommand;
-    let arm = || EditorUiCommand::ArmPlacementGhost {
-        scope: ZoneScope::Interior,
-        catalog_id: 1,
-        item_id: 6601,
+    use crate::ui::editor::{AppearanceCmd, CatalogCmd, EditorUiCommand, PresetCmd, WorkspaceCmd};
+    let arm = || {
+        EditorUiCommand::Catalog(CatalogCmd::ArmPlacementGhost {
+            scope: ZoneScope::Interior,
+            catalog_id: 1,
+            item_id: 6601,
+        })
     };
     dispatch(editor, arm());
     assert!(editor.active_ghost().is_some());
     let hit = ObjectId::new(1).unwrap();
-    editor.last_click_hits.push(hit);
+    editor.viewport.last_click_hits.push(hit);
     editor.ui_state.outliner.last_clicked_id = Some(hit);
     editor
         .session
         .history
         .begin_gesture("in progress", &editor.session.selection)?;
     let document = editor.session.document.clone();
-    dispatch(editor, EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+    dispatch(
+        editor,
+        EditorUiCommand::Workspace(WorkspaceCmd::SetActiveScope(ZoneScope::Exterior)),
+    );
     let failed_preserved = editor.active_ghost().is_some()
         && editor.session.document == document
         && editor.ui_state.outliner.last_clicked_id == Some(hit)
-        && editor.last_click_hits == [hit];
+        && editor.viewport.last_click_hits == [hit];
     editor
         .session
         .history
         .cancel_gesture(&mut editor.session.document, &mut editor.session.selection)?;
     dispatch(editor, arm());
-    editor.arbitrator.handle(ArbitrationEvent::MouseDown {
-        btn: MouseBtn::Left,
-        px: [10.0; 2],
-        mods: KeyMods::default(),
-        ui_wants_pointer: true,
-        gizmo_hit: None,
-        object_hit: None,
-        orbit_pivot: [0.0; 3],
-        orbit_distance: 5.0,
-    });
-    dispatch(editor, EditorUiCommand::OpenPreset(other.clone()));
+    editor
+        .viewport
+        .arbitrator
+        .handle(ArbitrationEvent::MouseDown {
+            btn: MouseBtn::Left,
+            px: [10.0; 2],
+            mods: KeyMods::default(),
+            ui_wants_pointer: true,
+            gizmo_hit: None,
+            object_hit: None,
+            orbit_pivot: [0.0; 3],
+            orbit_distance: 5.0,
+        });
+    dispatch(
+        editor,
+        EditorUiCommand::Preset(PresetCmd::OpenPreset(other.clone())),
+    );
     assert_eq!(editor.session.document.meta.id, *other);
-    let effects = editor.arbitrator.handle(ArbitrationEvent::MouseUp {
-        btn: MouseBtn::Left,
-        px: [10.0; 2],
-        mods: KeyMods::default(),
-    });
+    let effects = editor
+        .viewport
+        .arbitrator
+        .handle(ArbitrationEvent::MouseUp {
+            btn: MouseBtn::Left,
+            px: [10.0; 2],
+            mods: KeyMods::default(),
+        });
     let switched_clean = editor.active_ghost().is_none()
         && editor.ui_state.outliner.last_clicked_id.is_none()
-        && editor.last_click_hits.is_empty()
+        && editor.viewport.last_click_hits.is_empty()
         && !effects
             .iter()
             .any(|effect| matches!(effect, ArbitrationEffect::GhostResume(_)));
@@ -372,10 +395,10 @@ fn verify_pointer_transition(
     let district = editor.session.document.shell.district;
     dispatch(
         editor,
-        EditorUiCommand::SetShellSizeDistrict {
+        EditorUiCommand::Appearance(AppearanceCmd::SetShellSizeDistrict {
             size: HouseSize::Apartment,
             district,
-        },
+        }),
     );
     let resized_clean = editor.session.document.shell.size == HouseSize::Apartment
         && editor.active_ghost().is_none();
@@ -389,7 +412,7 @@ fn verify_design_history_and_resume(
     use crate::editor::designs::build_design_from_objects;
     use crate::editor::document::PresetId;
     use crate::housing_scene::ids::ZoneScope;
-    use crate::ui::editor::EditorUiCommand;
+    use crate::ui::editor::{DesignCmd, EditorUiCommand, WorkspaceCmd};
     let obj = PlacedObject {
         catalog_id: 1,
         item_id: 6601,
@@ -402,53 +425,71 @@ fn verify_design_history_and_resume(
         &[obj],
         1,
     )?;
-    editor.design_repo.save(&design)?;
+    editor.library.design_repo.save(&design)?;
     let valid = design.id.clone();
     design.id = PresetId::new("mismatched")?;
     design.items[0].item_id = 6686;
-    editor.design_repo.save(&design)?;
-    dispatch(editor, EditorUiCommand::ArmDesignGhost(design.id.clone()));
+    editor.library.design_repo.save(&design)?;
+    dispatch(
+        editor,
+        EditorUiCommand::Design(DesignCmd::ArmDesignGhost(design.id.clone())),
+    );
     assert!(editor.active_ghost().is_none());
     design.id = PresetId::new("yard-furniture")?;
     design.scope = ZoneScope::Exterior;
-    editor.design_repo.save(&design)?;
-    dispatch(editor, EditorUiCommand::ArmDesignGhost(design.id));
+    editor.library.design_repo.save(&design)?;
+    dispatch(
+        editor,
+        EditorUiCommand::Design(DesignCmd::ArmDesignGhost(design.id)),
+    );
     assert!(editor.active_ghost().is_none());
-    dispatch(editor, EditorUiCommand::ArmDesignGhost(valid.clone()));
+    dispatch(
+        editor,
+        EditorUiCommand::Design(DesignCmd::ArmDesignGhost(valid.clone())),
+    );
     assert!(editor.active_ghost().is_some());
     for (undo, expected) in [(true, HouseSize::Small), (false, HouseSize::Apartment)] {
-        dispatch(editor, EditorUiCommand::ArmDesignGhost(valid.clone()));
-        editor.arbitrator.handle(ArbitrationEvent::MouseDown {
-            btn: MouseBtn::Middle,
-            px: [10.0; 2],
-            mods: KeyMods::default(),
-            ui_wants_pointer: false,
-            gizmo_hit: None,
-            object_hit: None,
-            orbit_pivot: [0.0; 3],
-            orbit_distance: 5.0,
-        });
+        dispatch(
+            editor,
+            EditorUiCommand::Design(DesignCmd::ArmDesignGhost(valid.clone())),
+        );
+        editor
+            .viewport
+            .arbitrator
+            .handle(ArbitrationEvent::MouseDown {
+                btn: MouseBtn::Middle,
+                px: [10.0; 2],
+                mods: KeyMods::default(),
+                ui_wants_pointer: false,
+                gizmo_hit: None,
+                object_hit: None,
+                orbit_pivot: [0.0; 3],
+                orbit_distance: 5.0,
+            });
         dispatch(
             editor,
             if undo {
-                EditorUiCommand::Undo
+                EditorUiCommand::Workspace(WorkspaceCmd::Undo)
             } else {
-                EditorUiCommand::Redo
+                EditorUiCommand::Workspace(WorkspaceCmd::Redo)
             },
         );
         assert_eq!(editor.session.document.shell.size, expected);
-        let effects = editor.arbitrator.handle(ArbitrationEvent::MouseUp {
-            btn: MouseBtn::Middle,
-            px: [10.0; 2],
-            mods: KeyMods::default(),
-        });
+        let effects = editor
+            .viewport
+            .arbitrator
+            .handle(ArbitrationEvent::MouseUp {
+                btn: MouseBtn::Middle,
+                px: [10.0; 2],
+                mods: KeyMods::default(),
+            });
         assert!(
             editor.active_ghost().is_none()
                 && !effects
                     .iter()
                     .any(|effect| matches!(effect, ArbitrationEffect::GhostResume(_)))
         );
-        assert!(editor.designs.iter().any(|d| d.id == valid));
+        assert!(editor.library.designs.iter().any(|d| d.id == valid));
     }
     Ok(())
 }
@@ -459,7 +500,7 @@ fn verify_context_shortcuts(
     renderer: &mut Renderer,
     assets: &mut GameAssets,
 ) {
-    use crate::ui::editor::EditorUiCommand;
+    use crate::ui::editor::{DesignCmd, EditorUiCommand};
     use crate::window::{actions, frame, wndproc::InputEvent};
     for (key, shift, expected) in [
         (b'Z', false, HouseSize::Small),
@@ -473,9 +514,9 @@ fn verify_context_shortcuts(
             window,
             renderer,
             assets,
-            vec![EditorUiCommand::ArmDesignGhost(id)],
+            vec![EditorUiCommand::Design(DesignCmd::ArmDesignGhost(id))],
         );
-        state.editor.designs.clear();
+        state.editor.library.designs.clear();
         state.camera.pos.x += 42.0;
         for down in [true, false] {
             actions::apply(
@@ -492,7 +533,7 @@ fn verify_context_shortcuts(
             );
         }
         assert_eq!(state.editor.session.document.shell.size, expected);
-        assert!(state.editor.active_ghost().is_none() && !state.editor.designs.is_empty());
+        assert!(state.editor.active_ghost().is_none() && !state.editor.library.designs.is_empty());
         assert_eq!(state.camera.pos, Camera::default().pos);
     }
 }

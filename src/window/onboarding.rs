@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
-use egui::{Align, FontId, Frame, Layout, Margin, RichText};
+use mirage_ui::onboarding::{
+    OnboardingAction, OnboardingOutcome, OnboardingState, draw_onboarding_ui,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -23,15 +25,7 @@ use super::clipboard;
 use super::file_dialog::pick_folder_dialog;
 use super::native::NativeWindow;
 use super::wndproc::{ImeInput, InputEvent};
-use crate::game_path::{
-    GameDirError, GameDirInfo, discover_installed_game_dirs, format_languages_summary,
-    inspect_game_dir, inspect_language_client_dir, paths_same,
-};
-use crate::i18n::UiLanguage;
-use crate::settings::{AppSettings, GraphicsPreset, compute_effective_ppp, save_settings};
-use crate::ui::editor::theme::{
-    self, ButtonTone, GLASS_DANGER_TEXT, GLASS_HUD_BG, GLASS_MUTED, GLASS_OK, GLASS_TEXT, sp,
-};
+use crate::settings::{AppSettings, compute_effective_ppp, save_settings};
 use crate::ui::{CustomUiFrame, UiOverlay, UiPlatformSync};
 
 struct OnboardingSwapChain {
@@ -183,74 +177,6 @@ fn create_backbuffer_rtv(
     rtv.ok_or_else(|| anyhow!("Failed to create backbuffer RTV"))
 }
 
-struct OnboardingState {
-    ui_lang: UiLanguage,
-    path_text: String,
-    detected: Vec<GameDirInfo>,
-    validation: Result<GameDirInfo, GameDirError>,
-    extra_dirs: Vec<GameDirInfo>,
-    preset: GraphicsPreset,
-    browse_requested: bool,
-    add_extra_requested: bool,
-    remove_extra_idx: Option<usize>,
-    start_requested: bool,
-    exit_requested: bool,
-}
-
-impl OnboardingState {
-    fn from_settings(settings: &AppSettings) -> Self {
-        let detected = discover_installed_game_dirs();
-        let initial_path = settings
-            .game_dir
-            .clone()
-            .or_else(|| detected.first().map(|d| d.game_dir.clone()))
-            .unwrap_or_default();
-        let path_text = initial_path.to_string_lossy().into_owned();
-        let validation = inspect_game_dir(Path::new(&path_text));
-        let extra_dirs = settings
-            .extra_game_dirs
-            .iter()
-            .filter_map(|p| inspect_language_client_dir(p).ok())
-            .filter(|info| !info.languages.is_empty())
-            .collect();
-        Self {
-            ui_lang: settings.resolved_ui_language(),
-            path_text,
-            detected,
-            validation,
-            extra_dirs,
-            preset: GraphicsPreset::detect_settings(&settings.graphics)
-                .unwrap_or(GraphicsPreset::Maximum),
-            browse_requested: false,
-            add_extra_requested: false,
-            remove_extra_idx: None,
-            start_requested: false,
-            exit_requested: false,
-        }
-    }
-
-    fn revalidate(&mut self) {
-        let primary = Path::new(self.path_text.trim());
-        self.validation = inspect_game_dir(primary);
-        self.extra_dirs
-            .retain(|info| !paths_same(&info.game_dir, primary));
-    }
-
-    fn add_extra_dir(&mut self, info: GameDirInfo) {
-        let primary = Path::new(self.path_text.trim());
-        if info.languages.is_empty()
-            || paths_same(&info.game_dir, primary)
-            || self
-                .extra_dirs
-                .iter()
-                .any(|e| paths_same(&e.game_dir, &info.game_dir))
-        {
-            return;
-        }
-        self.extra_dirs.push(info);
-    }
-}
-
 pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result<Option<PathBuf>> {
     let mut window = NativeWindow::create_with_mode(760, 680, false, (760, 680))?;
     window.title("Mirage Prism — Setup".to_owned());
@@ -258,6 +184,7 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
     let mut gpu = OnboardingSwapChain::new(window.hwnd, init_w, init_h)?;
     let mut ui = UiOverlay::new(&gpu.device)?;
     let mut state = OnboardingState::from_settings(settings);
+    let mut pending_outcome = OnboardingOutcome::default();
 
     window.show();
     let mut last_tick = Instant::now();
@@ -266,56 +193,20 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
         let (w, h) = window.client_size();
         ui.set_ui_scale_override(Some(window.dpi_scale().clamp(1.0, 2.0)));
         ui.set_pixels_per_point(w, h, window.dpi_scale());
-        dispatch_onboarding_inputs(&window, &mut ui, &mut state);
+        dispatch_onboarding_inputs(&window, &mut ui, &state, &mut pending_outcome);
         window.messages.finish_pointer_dispatch(window.hwnd);
 
-        if state.exit_requested || window.messages.closing.get() {
+        if window.messages.closing.get() {
             return Ok(None);
         }
-        if state.browse_requested {
-            state.browse_requested = false;
-            let initial = PathBuf::from(state.path_text.trim());
-            let title = state.ui_lang.t("onboarding.browse_game_dir_title");
-            if let Some(picked) = pick_folder_dialog(
-                Some(window.hwnd),
-                title,
-                initial.is_dir().then_some(&initial),
-            ) {
-                state.path_text = crate::game_path::normalize_game_dir(&picked)
-                    .to_string_lossy()
-                    .into_owned();
-                state.revalidate();
-            }
-        }
-        if state.add_extra_requested {
-            state.add_extra_requested = false;
-            let title = state.ui_lang.t("onboarding.browse_extra_dir_title");
-            if let Some(picked) = pick_folder_dialog(Some(window.hwnd), title, None)
-                && let Ok(info) = inspect_language_client_dir(&picked)
-            {
-                state.add_extra_dir(info);
-            }
-        }
-        if let Some(idx) = state.remove_extra_idx.take()
-            && idx < state.extra_dirs.len()
-        {
-            state.extra_dirs.remove(idx);
-        }
-        if state.start_requested {
-            state.start_requested = false;
-            if let Ok(valid) = &state.validation {
-                settings.interface.ui_language = Some(state.ui_lang);
-                settings.game_dir = Some(valid.game_dir.clone());
-                settings.extra_game_dirs = state
-                    .extra_dirs
-                    .iter()
-                    .map(|info| info.game_dir.clone())
-                    .collect();
-                settings.onboarding_completed = true;
-                state.preset.apply_to_settings(&mut settings.graphics);
-                let _ = save_settings(presets_root, settings);
-                return Ok(Some(valid.game_dir.clone()));
-            }
+        if let Some(exit_result) = handle_onboarding_action(
+            &window,
+            &mut state,
+            settings,
+            presets_root,
+            pending_outcome.take(),
+        ) {
+            return Ok(exit_result);
         }
 
         if let Some((rw, rh)) = window.messages.resize.take() {
@@ -337,7 +228,7 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
             window.dpi_scale(),
             Some(window.dpi_scale().clamp(1.0, 2.0)),
         );
-        let ((), platform) = ui.render_custom(
+        let (outcome, platform) = ui.render_custom(
             CustomUiFrame {
                 device: &gpu.device,
                 ctx: &gpu.ctx,
@@ -351,15 +242,53 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
             14.0,
             |ctx| draw_onboarding_ui(ctx, &mut state),
         )?;
+        pending_outcome = outcome;
         sync_onboarding_platform(&mut window, &platform, ppp);
         gpu.present();
+    }
+}
+
+fn handle_onboarding_action(
+    window: &NativeWindow,
+    state: &mut OnboardingState,
+    settings: &mut AppSettings,
+    presets_root: &Path,
+    action: Option<OnboardingAction>,
+) -> Option<Option<PathBuf>> {
+    match action? {
+        OnboardingAction::Exit => Some(None),
+        OnboardingAction::BrowseGameDir => {
+            let initial = state.initial_browse_dir();
+            if let Some(picked) = pick_folder_dialog(
+                Some(window.hwnd),
+                state.browse_game_dir_title(),
+                initial.as_deref(),
+            ) {
+                state.apply_picked_game_dir(&picked);
+            }
+            None
+        }
+        OnboardingAction::AddExtraDir => {
+            if let Some(picked) =
+                pick_folder_dialog(Some(window.hwnd), state.browse_extra_dir_title(), None)
+            {
+                state.try_add_extra_dir(&picked);
+            }
+            None
+        }
+        OnboardingAction::Start => {
+            let dir = state.apply_to_settings(settings)?;
+            let _ = save_settings(presets_root, settings);
+            Some(Some(dir))
+        }
     }
 }
 
 fn dispatch_onboarding_inputs(
     window: &NativeWindow,
     ui: &mut UiOverlay,
-    state: &mut OnboardingState,
+    state: &OnboardingState,
+    outcome: &mut OnboardingOutcome,
 ) {
     for event in window.messages.take() {
         match event {
@@ -383,8 +312,8 @@ fn dispatch_onboarding_inputs(
                     }
                 }
                 ui.on_key(vk, down, repeat);
-                if down && !repeat && VIRTUAL_KEY(vk) == VK_RETURN && state.validation.is_ok() {
-                    state.start_requested = true;
+                if down && !repeat && VIRTUAL_KEY(vk) == VK_RETURN && state.can_start() {
+                    outcome.request(OnboardingAction::Start);
                 }
             }
             InputEvent::Char(ch) => ui.on_char(ch),
@@ -401,7 +330,7 @@ fn dispatch_onboarding_inputs(
             InputEvent::FocusLost | InputEvent::CaptureLost => {
                 let _ = ui.cancel_input(matches!(event, InputEvent::FocusLost));
             }
-            InputEvent::CloseRequested => state.exit_requested = true,
+            InputEvent::CloseRequested => outcome.request(OnboardingAction::Exit),
             InputEvent::Move(x, y) => ui.on_mouse_move(x, y),
             InputEvent::Button {
                 x,
@@ -434,310 +363,4 @@ fn sync_onboarding_platform(window: &mut NativeWindow, platform: &UiPlatformSync
         let _ = clipboard::copy_text(window.hwnd, text);
     }
     window.apply_cursor_icon(platform.cursor_icon);
-}
-
-fn draw_onboarding_ui(ctx: &egui::Context, state: &mut OnboardingState) {
-    let lang = state.ui_lang;
-    let panel_frame = Frame::NONE
-        .fill(GLASS_HUD_BG)
-        .inner_margin(Margin::same(22));
-    egui::CentralPanel::default()
-        .frame(panel_frame)
-        .show(ctx, |ui| {
-            ui.spacing_mut().interact_size.y = 24.0;
-            theme::VScroll::new("mp_onboarding_scroll")
-                .max_height((ui.available_height() - 48.0).max(160.0))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(lang.t("onboarding.title"))
-                            .font(FontId::proportional(20.0))
-                            .strong()
-                            .color(GLASS_TEXT),
-                    );
-                    ui.add_space(sp::XS);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(lang.t("onboarding.subtitle"))
-                                .small()
-                                .color(GLASS_MUTED),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(sp::L);
-
-                    draw_language_section(ui, state);
-                    ui.add_space(sp::M);
-                    draw_path_section(ui, state);
-                    ui.add_space(sp::M);
-                    draw_preset_section(ui, state);
-                });
-
-            ui.add_space(sp::M);
-            theme::hairline(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = sp::M;
-                let can_start = state.validation.is_ok();
-                if theme::toned_button(
-                    ui,
-                    lang.t("onboarding.start"),
-                    ButtonTone::Primary,
-                    false,
-                    can_start,
-                )
-                .clicked()
-                {
-                    state.start_requested = true;
-                }
-                if theme::toned_button(
-                    ui,
-                    lang.t("onboarding.exit"),
-                    ButtonTone::Ghost,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.exit_requested = true;
-                }
-            });
-        });
-}
-
-fn draw_language_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
-    let lang = state.ui_lang;
-    theme::section_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("onboarding.section_language"), |_| {});
-        ui.add_space(sp::S);
-        let langs = UiLanguage::available_languages();
-        if langs.len() <= 5 {
-            let choices: Vec<(UiLanguage, &str, &str)> = langs
-                .into_iter()
-                .map(|candidate| (candidate, candidate.display_label(), ""))
-                .collect();
-            theme::segmented(ui, &mut state.ui_lang, &choices);
-        } else {
-            let combo_w = ui.available_width().clamp(200.0, 320.0);
-            egui::ComboBox::from_id_salt("mp_onboard_ui_lang")
-                .width(combo_w)
-                .selected_text(state.ui_lang.display_label())
-                .show_ui(ui, |ui| {
-                    for candidate in langs {
-                        ui.selectable_value(
-                            &mut state.ui_lang,
-                            candidate,
-                            candidate.display_label(),
-                        );
-                    }
-                });
-        }
-    });
-}
-
-fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
-    let lang = state.ui_lang;
-    theme::section_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("onboarding.section_game_path"), |_| {});
-        ui.add_space(sp::S);
-
-        if !state.detected.is_empty() {
-            ui.label(
-                RichText::new(lang.t("onboarding.detected_clients"))
-                    .small()
-                    .color(GLASS_MUTED),
-            );
-            ui.add_space(sp::XS);
-            for info in state.detected.clone() {
-                let path_str = info.game_dir.to_string_lossy().into_owned();
-                let selected =
-                    Path::new(state.path_text.trim()) == info.game_dir.as_path();
-                let ver = info.version.as_deref().unwrap_or("7.x");
-                let langs = format_languages_summary(&info.languages);
-                let label = format!("{path_str}  ({ver} · {langs})");
-                if ui.selectable_label(selected, label).clicked() {
-                    state.path_text = path_str;
-                    state.revalidate();
-                }
-            }
-            ui.add_space(sp::S);
-        }
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = sp::S;
-            let btn_lbl = lang.t("onboarding.browse");
-            let btn_w = 112.0;
-            let edit_w = (ui.available_width() - btn_w - sp::S).max(120.0);
-            let resp = ui
-                .scope(|ui| {
-                    theme::apply_recessed_input_visuals(ui);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.path_text)
-                            .desired_width(edit_w)
-                            .hint_text(r"C:\Program Files (x86)\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game"),
-                    )
-                })
-                .inner;
-            if resp.changed() {
-                state.revalidate();
-            }
-            if theme::toned_button(ui, btn_lbl, ButtonTone::Secondary, false, true).clicked() {
-                state.browse_requested = true;
-            }
-        });
-        ui.add_space(sp::S);
-
-        match &state.validation {
-            Ok(info) => {
-                let ver = info.version.as_deref().unwrap_or("7.x");
-                let langs = format_languages_summary(&info.languages);
-                let msg = lang.tf(
-                    "onboarding.path_verified",
-                    &[("version", ver), ("langs", &langs)],
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(msg).small().color(GLASS_OK)).wrap(),
-                );
-            }
-            Err(GameDirError::MissingDirectory) => {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(lang.t("onboarding.error_missing_dir"))
-                            .small()
-                            .color(GLASS_DANGER_TEXT),
-                    )
-                    .wrap(),
-                );
-            }
-            Err(GameDirError::MissingSqPack) => {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(lang.t("onboarding.error_missing_sqpack"))
-                            .small()
-                            .color(GLASS_DANGER_TEXT),
-                    )
-                    .wrap(),
-                );
-            }
-            Err(GameDirError::PreDawntrail { version }) => {
-                let ver_str = version.as_deref().unwrap_or("unknown");
-                let msg = lang.tf("onboarding.error_pre_dawntrail", &[("version", ver_str)]);
-                ui.add(
-                    egui::Label::new(RichText::new(msg).small().color(GLASS_DANGER_TEXT)).wrap(),
-                );
-            }
-        }
-
-        ui.add_space(sp::S);
-        draw_extra_paths_section(ui, state, lang);
-
-        ui.add_space(sp::S);
-        let baseline_note = lang.t("onboarding.placeholder_note");
-        ui.add(
-            egui::Label::new(RichText::new(baseline_note).small().color(GLASS_MUTED)).wrap(),
-        );
-    });
-}
-
-fn draw_extra_paths_section(ui: &mut egui::Ui, state: &mut OnboardingState, lang: UiLanguage) {
-    theme::hairline(ui);
-    ui.add_space(sp::S);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(lang.t("onboarding.extra_clients_title"))
-                .small()
-                .color(GLASS_TEXT),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::toned_button(
-                ui,
-                lang.t("onboarding.extra_clients_add"),
-                ButtonTone::Secondary,
-                false,
-                true,
-            )
-            .clicked()
-            {
-                state.add_extra_requested = true;
-            }
-        });
-    });
-
-    let primary_trimmed = state.path_text.trim().to_owned();
-    let mut quick_add = None;
-    for info in &state.detected {
-        let already = paths_same(&info.game_dir, Path::new(&primary_trimmed))
-            || state
-                .extra_dirs
-                .iter()
-                .any(|e| paths_same(&e.game_dir, &info.game_dir));
-        if already || info.languages.is_empty() {
-            continue;
-        }
-        ui.add_space(sp::XS);
-        let langs = format_languages_summary(&info.languages);
-        let btn_text = format!("+ {}  ({langs})", info.game_dir.display());
-        if ui.selectable_label(false, btn_text).clicked() {
-            quick_add = Some(info.clone());
-        }
-    }
-    if let Some(info) = quick_add {
-        state.add_extra_dir(info);
-    }
-
-    for (idx, info) in state.extra_dirs.iter().enumerate() {
-        ui.add_space(sp::XS);
-        let langs = format_languages_summary(&info.languages);
-        let label = format!("[{langs}] {}", info.game_dir.display());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = sp::S;
-            ui.add(egui::Label::new(RichText::new(label).small().color(GLASS_TEXT)).truncate());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::toned_button(
-                    ui,
-                    lang.t("onboarding.extra_clients_remove"),
-                    ButtonTone::Ghost,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.remove_extra_idx = Some(idx);
-                }
-            });
-        });
-    }
-}
-
-fn draw_preset_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
-    let lang = state.ui_lang;
-    theme::section_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.t("onboarding.section_graphics_presets"),
-            |_| {},
-        );
-        ui.add_space(sp::S);
-        let combo_w = ui.available_width().clamp(200.0, 320.0);
-        egui::ComboBox::from_id_salt("mp_onboard_graphics_preset")
-            .width(combo_w)
-            .selected_text(state.preset.label(lang))
-            .show_ui(ui, |ui| {
-                for preset in GraphicsPreset::ALL {
-                    ui.selectable_value(&mut state.preset, preset, preset.label(lang));
-                }
-            });
-        ui.add_space(sp::XS);
-        ui.add(
-            egui::Label::new(
-                RichText::new(state.preset.description(lang))
-                    .small()
-                    .color(GLASS_MUTED),
-            )
-            .wrap(),
-        );
-    });
 }

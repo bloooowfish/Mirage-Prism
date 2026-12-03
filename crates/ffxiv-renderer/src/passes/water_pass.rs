@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use super::Renderer;
-use crate::renderer::batches::draw_water_ssr_geometry;
+use crate::renderer::batches::{WaterSsrDrawArgs, draw_water_ssr_geometry};
 use crate::renderer::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::params::{pack_ambient_extra_water, pack_water_parameter_dynamic};
@@ -35,10 +35,10 @@ impl Renderer {
         let rs_none = &self.states.raster.cull_none;
         let water_frame = WaterSsrFrame {
             ctx: &self.gpu.ctx,
-            quality: options.ssr_quality,
+            quality: options.postfx.ssr_quality,
             full_w: w,
             full_h: h,
-            comp_layout: &self.native.comp_layout,
+            comp_layout: &self.native.comp.layout,
             cb_camera: &self.scratch.cb_camera,
             view_pos_srv: &self.gpu.targets.view_pos_srv,
             hdr_copy_srv: &self.gpu.targets.hdr_copy_srv,
@@ -48,20 +48,20 @@ impl Renderer {
             bs_opaque: &self.states.bs_opaque,
         };
         self.ssr.render_water_ssr(&water_frame, |ctx, cb_inst| {
-            draw_water_ssr_geometry(
+            draw_water_ssr_geometry(&mut WaterSsrDrawArgs {
                 ctx,
-                cb_inst,
+                cb_water_inst: cb_inst,
                 batches,
-                hiz_occ,
+                hiz: hiz_occ,
                 active_indices,
-                rs_back,
-                rs_none,
+                rs_cull_back: rs_back,
+                rs_cull_none: rs_none,
                 frustum,
-                camera.pos,
+                cam_pos: camera.pos,
                 use_hiz,
                 view,
-                options.show_furniture,
-            )
+                show_furniture: options.scene.show_furniture,
+            })
         })
     }
 
@@ -72,7 +72,7 @@ impl Renderer {
     ) -> Result<()> {
         unbind_ps_srvs(&self.gpu.ctx);
         let mut eval_env = frame.eval_env.clone();
-        if !frame.options.enable_wet_surfaces {
+        if !frame.options.atmosphere.enable_wet_surfaces {
             eval_env.wetness_0 = 0.0;
             eval_env.wetness_1 = 0.0;
         }

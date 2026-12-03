@@ -98,17 +98,19 @@ impl BlendStates {
 
     pub(super) fn get(&self, desc: &AvfxParticleDesc, gbuffer: bool) -> &ID3D11BlendState {
         use ApricotRenderBucket::*;
-        let target = match (gbuffer, desc.render_bucket) {
+        let target = match (gbuffer, desc.render.render_bucket) {
             (true, _) => Target::GBuffer,
             (_, Pass6PostComposite | Pass7SkyLayer | Pass8PreWater) => Target::HdrEarly,
             (_, Pass11MainVfx) => Target::HdrWithDof,
             _ => Target::HdrLate,
         };
-        let mode = usize::try_from(desc.blend_mode)
+        let mode = usize::try_from(desc.render.blend_mode)
             .ok()
             .filter(|&m| m < 16)
             .unwrap_or(13);
-        &self.0[target as usize * 32 + usize::from(desc.tc1.use_screen_copy) * 16 + mode]
+        &self.0[target as usize * 32
+            + usize::from(desc.textures.tc[0].binding.use_screen_copy) * 16
+            + mode]
     }
 }
 

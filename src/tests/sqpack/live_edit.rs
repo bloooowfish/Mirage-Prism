@@ -12,7 +12,7 @@ use crate::housing_live::HousingLiveRuntime;
 use crate::housing_live::pick_cache::PICK_CACHE_MAX_BYTES;
 use crate::housing_scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{AtmosphereOptions, RenderOptions, Renderer, SceneFilterOptions};
 use crate::tests::fixtures::game_dir;
 
 fn pick_two_valid_furniture_catalog_ids(assets: &GameAssets) -> (u16, u16) {
@@ -139,7 +139,7 @@ fn verify_tier1_and_picking(
         .take_pending_atmosphere()
         .expect("UpdateAtmosphere should record pending settings");
     assert_eq!(atmo.light_level, 2);
-    options.light_level = atmo.light_level;
+    options.atmosphere.light_level = atmo.light_level;
     renderer.render(camera, *options)?;
 
     let (bmin, bmax) = renderer
@@ -162,8 +162,13 @@ fn verify_tier1_and_picking(
         live.pick_cache_bytes()
     );
 
-    let surface_hit =
-        live.surface_raycast(renderer, assets, &pick_ray, &[], options.show_furniture);
+    let surface_hit = live.surface_raycast(
+        renderer,
+        assets,
+        &pick_ray,
+        &[],
+        options.scene.show_furniture,
+    );
     assert!(
         surface_hit.is_some(),
         "surface_raycast must hit scene geometry"
@@ -176,7 +181,7 @@ fn verify_tier1_and_picking(
         [0.0, 0.0],
         [256.0, 144.0],
         [256.0, 144.0],
-        options.show_furniture,
+        options.scene.show_furniture,
     );
     assert!(
         marquee_ids.contains(&id1),
@@ -232,9 +237,9 @@ fn verify_global_furniture_visibility(
         .surface_raycast_front_face(renderer, assets, ray, &[owner], true)
         .expect("room front face behind the placed item");
     for show_furniture in [true, false, true] {
-        options.show_furniture = show_furniture;
+        options.scene.show_furniture = show_furniture;
         renderer.render(camera, options)?;
-        let clicked = live.pick_viewport_ray(renderer, assets, ray, options.show_furniture);
+        let clicked = live.pick_viewport_ray(renderer, assets, ray, options.scene.show_furniture);
         let shell = clicked
             .first_shell_hit
             .expect("room surface behind the item");
@@ -244,13 +249,18 @@ fn verify_global_furniture_visibility(
             [0.0, 0.0],
             viewport,
             viewport,
-            options.show_furniture,
+            options.scene.show_furniture,
         );
         let snap = live
-            .surface_raycast(renderer, assets, ray, &[], options.show_furniture)
+            .surface_raycast(renderer, assets, ray, &[], options.scene.show_furniture)
             .expect("snap surface");
-        let wall_probe =
-            live.surface_raycast_front_face(renderer, assets, ray, &[], options.show_furniture);
+        let wall_probe = live.surface_raycast_front_face(
+            renderer,
+            assets,
+            ray,
+            &[],
+            options.scene.show_furniture,
+        );
         assert_eq!(
             (
                 clicked.placed_hits.iter().any(|hit| hit.owner == owner),
@@ -441,7 +451,7 @@ fn verify_tier3_fixtures_and_rebuild(
         renderer,
         assets,
         &down_through_floor,
-        options.show_furniture,
+        options.scene.show_furniture,
     );
     assert!(
         occluded
@@ -648,7 +658,10 @@ fn verify_marquee_depth_occlusion(
 
     // Wireframe mode (`debug_mode == 7`) bypasses opaque depth culling and falls back to frustum.
     let wireframe_opts = RenderOptions {
-        debug_mode: 7,
+        scene: SceneFilterOptions {
+            debug_mode: 7,
+            ..options.scene
+        },
         ..options
     };
     renderer.render(camera, wireframe_opts)?;
@@ -745,8 +758,14 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
     );
 
     let mut options = RenderOptions {
-        is_indoor: true,
-        enable_sgb_anim: false,
+        atmosphere: AtmosphereOptions {
+            is_indoor: true,
+            ..Default::default()
+        },
+        scene: SceneFilterOptions {
+            enable_sgb_anim: false,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let camera = Camera::look_at(Vec3::new(0.0, 2.2, 4.5), Vec3::new(0.0, 0.6, 0.0));

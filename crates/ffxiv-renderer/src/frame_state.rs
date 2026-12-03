@@ -55,26 +55,26 @@ impl FrameClockAndHistory {
 
 use crate::assets::env::EvaluatedEnv;
 
-pub(super) struct FrameInputs<'a> {
-    pub(super) camera: &'a Camera,
-    pub(super) frustum: &'a Frustum,
-    pub(super) use_hiz: bool,
-    pub(super) view: Mat4,
-    pub(super) prev_view: Mat4,
-    pub(super) proj: Mat4,
-    pub(super) vp_mat: Mat4,
-    pub(super) eval_env: &'a EvaluatedEnv,
-    pub(super) level_scale: f32,
-    pub(super) sky_vis: f32,
-    pub(super) elapsed_sec: f32,
-    pub(super) prev_elapsed_sec: f32,
-    pub(super) hdr_scale: f32,
-    pub(super) w: f32,
-    pub(super) h: f32,
-    pub(super) vp: &'a D3D11_VIEWPORT,
-    pub(super) dt_sec: f32,
-    pub(super) cam_vel_mat: Mat4,
-    pub(super) options: RenderOptions,
+pub(crate) struct FrameInputs<'a> {
+    pub(crate) camera: &'a Camera,
+    pub(crate) frustum: &'a Frustum,
+    pub(crate) use_hiz: bool,
+    pub(crate) view: Mat4,
+    pub(crate) prev_view: Mat4,
+    pub(crate) proj: Mat4,
+    pub(crate) vp_mat: Mat4,
+    pub(crate) eval_env: &'a EvaluatedEnv,
+    pub(crate) level_scale: f32,
+    pub(crate) sky_vis: f32,
+    pub(crate) elapsed_sec: f32,
+    pub(crate) prev_elapsed_sec: f32,
+    pub(crate) hdr_scale: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+    pub(crate) vp: &'a D3D11_VIEWPORT,
+    pub(crate) dt_sec: f32,
+    pub(crate) cam_vel_mat: Mat4,
+    pub(crate) options: RenderOptions,
 }
 
 impl FrameClockAndHistory {
@@ -118,22 +118,27 @@ impl FrameClockAndHistory {
         cam_jumped: bool,
         options: RenderOptions,
     ) -> (f32, bool) {
-        let reset_velocity = cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim;
-        self.prev_enable_sgb_anim = options.enable_sgb_anim;
+        let reset_velocity =
+            cam_jumped || options.scene.enable_sgb_anim != self.prev_enable_sgb_anim;
+        self.prev_enable_sgb_anim = options.scene.enable_sgb_anim;
         let clock = if let Some(synthetic) = self.synthetic_elapsed_sec {
-            synthetic * options.sgb_anim_speed
+            synthetic * options.scene.sgb_anim_speed
         } else {
             let step = self
                 .last_wall_elapsed_sec
                 .replace(elapsed_sec)
                 .map_or(0.0, |previous| (elapsed_sec - previous).clamp(0.0, 0.1));
-            if options.enable_sgb_anim {
-                self.anim_time_sec += step * options.sgb_anim_speed;
+            if options.scene.enable_sgb_anim {
+                self.anim_time_sec += step * options.scene.sgb_anim_speed;
             }
             self.anim_time_sec
         };
         (
-            if options.enable_sgb_anim { clock } else { 0.0 },
+            if options.scene.enable_sgb_anim {
+                clock
+            } else {
+                0.0
+            },
             reset_velocity,
         )
     }
@@ -161,8 +166,8 @@ impl FrameClockAndHistory {
         self.prev_cam_forward = frame.camera.forward();
         self.prev_elapsed_sec = frame.elapsed_sec;
         self.frame_index = self.frame_index.wrapping_add(1);
-        self.last_depth_valid = frame.options.debug_mode != 7;
-        self.last_depth_show_furniture = frame.options.show_furniture;
+        self.last_depth_valid = frame.options.scene.debug_mode != 7;
+        self.last_depth_show_furniture = frame.options.scene.show_furniture;
     }
 }
 

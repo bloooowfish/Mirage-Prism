@@ -189,7 +189,7 @@ impl ZoneEnvironment {
         let cf = self.color_filter(time_sec);
 
         let fog = self.fog(time_sec);
-        let fog_enabled = !self.fog_keys.is_empty()
+        let fog_enabled = !self.active.fog_keys.is_empty()
             && (fog.fog_intensity_0 > 1e-4 || fog.fog_density > 1e-6 || fog.fog_density_2 > 1e-6);
 
         let (wind_dir_world, wind_strength, wind_wavelength) = self.wind(time_sec);
@@ -204,7 +204,7 @@ impl ZoneEnvironment {
             if self.is_indoor_housing {
                 (0.0, [0.78, 0.84, 0.92], 0.0, [0.95, 0.97, 1.0], 0.0, 0.0)
             } else {
-                evaluate_precipitation(self.active_weather_id, rain_key, self.snow(time_sec))
+                evaluate_precipitation(self.active.weather_id, rain_key, self.snow(time_sec))
             };
 
         EvaluatedEnv {
@@ -243,18 +243,12 @@ impl ZoneEnvironment {
             sky_sh_g,
             sky_sh_b,
             color_filter: cf,
-            color_filter_strength: cf.strength,
-            color_filter_saturation: cf.saturation,
-            color_filter_brightness: cf.brightness,
-            color_filter_contrast: cf.contrast,
-            color_filter_black_point: cf.black_point,
-            color_filter_white_point: cf.white_point,
             fog,
             fog_enabled,
             wind_dir_world,
             wind_strength,
             wind_wavelength,
-            glare_inputs: self.glare.sample(time_sec),
+            glare_inputs: self.active.glare.sample(time_sec),
             wetness_0,
             wetness_1,
             lightshaft_color,

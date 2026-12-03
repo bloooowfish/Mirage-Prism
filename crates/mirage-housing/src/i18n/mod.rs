@@ -1,6 +1,8 @@
 mod labels;
 mod store;
 
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::assets::exd_fast::ExhLang;
@@ -90,22 +92,16 @@ impl<'de> Deserialize<'de> for UiLanguage {
     }
 }
 
-/// Queries the current Windows user's default UI language identifier (LANGID).
-#[cfg(windows)]
-pub fn detect_win32_ui_lang_id() -> u16 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-    }
+static HOST_UI_LANG_ID: AtomicU16 = AtomicU16::new(0x0409);
 
-    // SAFETY: `GetUserDefaultUILanguage` takes no arguments and returns a value-typed Win32 LANGID.
-    unsafe { GetUserDefaultUILanguage() }
+/// Registers the host OS UI language identifier (Win32 LANGID) for fallback detection.
+pub fn set_host_ui_lang_id(lang_id: u16) {
+    HOST_UI_LANG_ID.store(lang_id, Ordering::Relaxed);
 }
 
-/// Fallback Win32 LANGID (`en-US`) on non-Windows targets.
-#[cfg(not(windows))]
+/// Returns the host OS UI language identifier (Win32 LANGID) supplied by the platform layer.
 pub fn detect_win32_ui_lang_id() -> u16 {
-    0x0409
+    HOST_UI_LANG_ID.load(Ordering::Relaxed)
 }
 
 /// Detects the default interface language from the host OS UI locale.

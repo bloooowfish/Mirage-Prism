@@ -54,12 +54,12 @@ fn take_ready(
 
 impl EditorRuntime {
     pub(in crate::window) fn has_pending_preset(&self) -> bool {
-        self.pending_preset.is_some()
+        self.library.pending_preset.is_some()
     }
 
     pub(in crate::window) fn cancel_pending_preset(&mut self) -> bool {
-        if self.pending_preset.take().is_some() {
-            self.show_toast(self.ui_state.ui_lang.t("import.cancelled"));
+        if self.library.pending_preset.take().is_some() {
+            self.show_toast(self.ui_state.prefs.ui_lang.t("import.cancelled"));
             return true;
         }
         false
@@ -71,15 +71,15 @@ impl EditorRuntime {
         import_at: Option<u64>,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        self.pending_preset = None;
+        self.library.pending_preset = None;
         match PresetInput::read(path) {
             Err(err) => {
                 crate::logging::report_input_error("preset_read", &err);
-                self.show_warning_toast(self.ui_state.ui_lang.t("import.read_failed"));
+                self.show_warning_toast(self.ui_state.prefs.ui_lang.t("import.read_failed"));
             }
             Ok(source) if !source.requires_catalog() => self.finish_preset(source, import_at, env),
             Ok(source) => {
-                self.pending_preset = Some(PendingPreset {
+                self.library.pending_preset = Some(PendingPreset {
                     source,
                     origin: self.session.document.meta.id.clone(),
                     revision: self.session.history.current_revision(),
@@ -87,7 +87,7 @@ impl EditorRuntime {
                 });
                 self.poll_pending_preset(env);
                 if self.has_pending_preset() {
-                    self.show_toast(self.ui_state.ui_lang.t("import.waiting_for_catalog"));
+                    self.show_toast(self.ui_state.prefs.ui_lang.t("import.waiting_for_catalog"));
                 }
             }
         }
@@ -95,11 +95,11 @@ impl EditorRuntime {
 
     pub(super) fn poll_pending_preset(&mut self, env: &mut CommandDispatchEnv<'_>) {
         match take_ready(
-            &mut self.pending_preset,
+            &mut self.library.pending_preset,
             &self.session.document.meta.id,
             self.session.history.current_revision(),
-            self.catalog_loader.poll(),
-            self.catalog.as_ref(),
+            self.assets.catalog_loader.poll(),
+            self.assets.catalog.as_ref(),
         ) {
             Ok(Some(request)) => self.finish_preset(request.source, request.import_at, env),
             Ok(None) => {}
@@ -107,7 +107,7 @@ impl EditorRuntime {
                 if matches!(err, TakeReadyError::CatalogFailed) {
                     tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_resolve", error_kind = "catalog_unavailable", "Unable to load preset");
                 }
-                self.show_warning_toast(pending_error_toast(self.ui_state.ui_lang, &err));
+                self.show_warning_toast(pending_error_toast(self.ui_state.prefs.ui_lang, &err));
             }
         }
     }
@@ -118,14 +118,14 @@ impl EditorRuntime {
         import_at: Option<u64>,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        match source.resolve(self.catalog.as_deref()) {
+        match source.resolve(self.assets.catalog.as_deref()) {
             Ok(doc) => {
                 tracing::info!(target: "mirage_prism::editor::io", operation = "preset_resolve", "Preset decoded");
                 self.activate_preset(doc, true, import_at, env);
             }
             Err(err) => {
                 crate::logging::report_input_error("preset_resolve", &err);
-                self.show_warning_toast(self.ui_state.ui_lang.t("import.load_failed"));
+                self.show_warning_toast(self.ui_state.prefs.ui_lang.t("import.load_failed"));
             }
         }
     }

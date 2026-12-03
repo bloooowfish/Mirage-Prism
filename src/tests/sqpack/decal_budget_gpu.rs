@@ -4,7 +4,7 @@ use crate::assets::avfx::ApricotRenderBucket;
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::scene_adapter::SceneInput;
 use crate::renderer::vfx::decal_trace;
-use crate::renderer::{RenderOptions, Renderer, camera::Camera};
+use crate::renderer::{AtmosphereOptions, PostFxOptions, RenderOptions, Renderer, camera::Camera};
 use crate::tests::fixtures::game_dir;
 
 #[test]
@@ -33,8 +33,14 @@ fn stage4_actual_hdr_buckets_share_two_draws_and_gbuffer_has_its_own_two() -> an
     let mut renderer = Renderer::new(None, 256, 144, &mut assets, &scene)?;
     let camera = Camera::look_at(Vec3::new(0., 3.2, 10.5), Vec3::new(0., 2.5, -6.));
     let options = RenderOptions {
-        is_indoor: true,
-        enable_auto_exposure: false,
+        atmosphere: AtmosphereOptions {
+            is_indoor: true,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_auto_exposure: false,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let early = ApricotRenderBucket::Pass6PostComposite;

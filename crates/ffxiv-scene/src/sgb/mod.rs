@@ -12,8 +12,8 @@ pub use move_path::MovePathTrack;
 pub use parser::{extract_sgb_default_stain, extract_shared_group_overrides};
 pub use parser::{find_scn1_chunk, sgb_has_door_controller, sgb_receives_room_brightness};
 use parser::{parse_action_controllers, resolve_state_sub_id};
-use timeline::apply_timeline;
 pub use timeline::{BoolTrack, TmfcKeyframe, TmfcTrack};
+use timeline::{TimelineApplySpec, apply_timeline};
 pub use timeline::{TimelineNameKind, TimelineSlotSummary, inspect_timeline_slot};
 
 #[derive(Clone, Debug, Default)]
@@ -172,13 +172,15 @@ fn evaluate_sgb_timelines_inner(
             let loop_anim = sgb_bytes[tp + 0x21] != 0;
             apply_timeline(
                 sgb_bytes,
-                tp,
-                inst_off,
-                inst_cnt,
-                tmb_off,
-                loop_anim,
-                state_match && !auto_play,
-                collect_tracks,
+                TimelineApplySpec {
+                    tp,
+                    inst_off,
+                    inst_cnt,
+                    tmb_off,
+                    loop_anim,
+                    forced_state: state_match && !auto_play,
+                    collect_tracks,
+                },
                 &mut out,
             );
         }
@@ -195,13 +197,15 @@ fn evaluate_sgb_timelines_inner(
                 let loop_anim = sgb_bytes[tp + 0x21] != 0;
                 apply_timeline(
                     sgb_bytes,
-                    tp,
-                    inst_off,
-                    inst_cnt,
-                    tmb_off,
-                    loop_anim,
-                    true,
-                    collect_tracks,
+                    TimelineApplySpec {
+                        tp,
+                        inst_off,
+                        inst_cnt,
+                        tmb_off,
+                        loop_anim,
+                        forced_state: true,
+                        collect_tracks,
+                    },
                     &mut out,
                 );
             }

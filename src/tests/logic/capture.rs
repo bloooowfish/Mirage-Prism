@@ -9,8 +9,8 @@ use crate::debug_compare::capture::{
 use crate::debug_compare::ffxiv_sync::{
     ClientGraphicsSample, ClientUpscalerInfo, SyncedCameraSample,
 };
-use crate::renderer::RenderOptions;
 use crate::renderer::camera::Camera;
+use crate::renderer::{AtmosphereOptions, PostFxOptions, RenderOptions};
 
 #[test]
 fn pair_sequence_prefix_and_next_increment() {
@@ -53,10 +53,16 @@ fn pair_stem_format_with_and_without_weather() {
     let mut cam = Camera::default();
     cam.reset_retail_fov();
     let opts = RenderOptions {
-        eorzea_hour: 17.5,
-        light_level: 1,
-        enable_housing_ssao: true,
-        weather_id: 0,
+        atmosphere: AtmosphereOptions {
+            eorzea_hour: 17.5,
+            light_level: 1,
+            weather_id: 0,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: true,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let stem_default = format_pair_stem(1, &cam, &opts);
@@ -65,10 +71,16 @@ fn pair_stem_format_with_and_without_weather() {
     let mut cam90 = cam;
     cam90.set_hfov_deg(90.0);
     let opts_weather = RenderOptions {
-        eorzea_hour: 6.25,
-        light_level: 5,
-        enable_housing_ssao: false,
-        weather_id: 14,
+        atmosphere: AtmosphereOptions {
+            eorzea_hour: 6.25,
+            light_level: 5,
+            weather_id: 14,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: false,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let stem_weather = format_pair_stem(12, &cam90, &opts_weather);
@@ -125,10 +137,16 @@ fn window_candidate_selection_prefers_ffxiv_class_then_largest_area() {
 fn pair_metadata_includes_cli_neutral_upscaler_and_parity() {
     let cam = Camera::default();
     let opts = RenderOptions {
-        eorzea_hour: 12.0,
-        light_level: 0,
-        weather_id: 2,
-        enable_housing_ssao: true,
+        atmosphere: AtmosphereOptions {
+            eorzea_hour: 12.0,
+            light_level: 0,
+            weather_id: 2,
+            ..Default::default()
+        },
+        postfx: PostFxOptions {
+            enable_housing_ssao: true,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let mut all_names = BTreeMap::new();

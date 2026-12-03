@@ -187,32 +187,36 @@ pub fn encode_ffxiv_gamma(gamma: f32) -> u8 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RenderOptions {
-    pub is_indoor: bool,
-    pub debug_mode: u32,
-    pub light_level: u8,
-    pub show_furniture: bool,
-    pub enable_point_lights: bool,
+pub struct ShadowOptions {
+    pub enabled: bool,
+    pub omni_enabled: bool,
+    pub softness: ShadowSoftness,
+    pub resolution: ShadowResolution,
+    pub cascades: ShadowCascades,
+    pub light_limit: ShadowLightLimit,
+}
+
+impl Default for ShadowOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            omni_enabled: true,
+            softness: ShadowSoftness::Strong,
+            resolution: ShadowResolution::High,
+            cascades: ShadowCascades::Best,
+            light_limit: ShadowLightLimit::Maximum,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostFxOptions {
     pub enable_gtao: bool,
     pub gtao_quality: GtaoQuality,
-    pub ssr_quality: SsrQuality,
-    pub enable_shadows: bool,
-    pub enable_omni_shadows: bool,
-    pub shadow_softness: ShadowSoftness,
-    pub shadow_resolution: ShadowResolution,
-    pub shadow_cascades: ShadowCascades,
-    pub shadow_light_limit: ShadowLightLimit,
     pub enable_housing_ssao: bool,
-    pub enable_wet_surfaces: bool,
-    pub enable_vfx: bool,
-    pub legacy_vfx_hlsl: bool,
-    pub enable_lightshafts: bool,
-    pub enable_light_flicker: bool,
-    pub enable_sgb_anim: bool,
-    pub sgb_anim_speed: f32,
+    pub ssr_quality: SsrQuality,
     pub enable_bloom: bool,
     pub glare_quality: GlareQuality,
-    pub texture_anisotropy: TextureAnisotropy,
     pub enable_taa: bool,
     pub enable_fxaa: bool,
     pub enable_vignette: bool,
@@ -225,43 +229,21 @@ pub struct RenderOptions {
     pub enable_godrays: bool,
     pub output_lut_mode: OutputLutMode,
     pub output_lut_strength: f32,
-    pub max_fps: u32,
-    pub eorzea_hour: f32,
-    pub weather_id: u16,
     pub exposure: f32,
     pub gamma: f32,
     pub soft_focus: f32,
     pub chromatic_aberration: f32,
 }
 
-impl Default for RenderOptions {
+impl Default for PostFxOptions {
     fn default() -> Self {
         Self {
-            is_indoor: true,
-            debug_mode: 1,
-            light_level: 0,
-            show_furniture: true,
-            enable_point_lights: true,
             enable_gtao: true,
             gtao_quality: GtaoQuality::High,
-            ssr_quality: SsrQuality::High,
-            enable_shadows: true,
-            enable_omni_shadows: true,
-            shadow_softness: ShadowSoftness::Strong,
-            shadow_resolution: ShadowResolution::High,
-            shadow_cascades: ShadowCascades::Best,
-            shadow_light_limit: ShadowLightLimit::Maximum,
             enable_housing_ssao: true,
-            enable_wet_surfaces: true,
-            enable_vfx: true,
-            legacy_vfx_hlsl: false,
-            enable_lightshafts: true,
-            enable_light_flicker: false,
-            enable_sgb_anim: true,
-            sgb_anim_speed: 1.0,
+            ssr_quality: SsrQuality::High,
             enable_bloom: true,
             glare_quality: GlareQuality::High,
-            texture_anisotropy: TextureAnisotropy::X16,
             enable_taa: true,
             enable_fxaa: true,
             enable_vignette: false,
@@ -274,15 +256,74 @@ impl Default for RenderOptions {
             enable_godrays: false,
             output_lut_mode: OutputLutMode::Off,
             output_lut_strength: 1.0,
-            max_fps: 60,
-            eorzea_hour: 12.0,
-            weather_id: 0,
             exposure: 1.0,
             gamma: 1.0,
             soft_focus: 0.0,
             chromatic_aberration: 0.0,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtmosphereOptions {
+    pub is_indoor: bool,
+    pub light_level: u8,
+    pub eorzea_hour: f32,
+    pub weather_id: u16,
+    pub enable_wet_surfaces: bool,
+}
+
+impl Default for AtmosphereOptions {
+    fn default() -> Self {
+        Self {
+            is_indoor: true,
+            light_level: 0,
+            eorzea_hour: 12.0,
+            weather_id: 0,
+            enable_wet_surfaces: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneFilterOptions {
+    pub debug_mode: u32,
+    pub show_furniture: bool,
+    pub enable_point_lights: bool,
+    pub enable_vfx: bool,
+    pub legacy_vfx_hlsl: bool,
+    pub enable_lightshafts: bool,
+    pub enable_light_flicker: bool,
+    pub enable_sgb_anim: bool,
+    pub sgb_anim_speed: f32,
+    pub texture_anisotropy: TextureAnisotropy,
+    pub max_fps: u32,
+}
+
+impl Default for SceneFilterOptions {
+    fn default() -> Self {
+        Self {
+            debug_mode: 1,
+            show_furniture: true,
+            enable_point_lights: true,
+            enable_vfx: true,
+            legacy_vfx_hlsl: false,
+            enable_lightshafts: true,
+            enable_light_flicker: false,
+            enable_sgb_anim: true,
+            sgb_anim_speed: 1.0,
+            texture_anisotropy: TextureAnisotropy::X16,
+            max_fps: 60,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct RenderOptions {
+    pub shadow: ShadowOptions,
+    pub postfx: PostFxOptions,
+    pub atmosphere: AtmosphereOptions,
+    pub scene: SceneFilterOptions,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

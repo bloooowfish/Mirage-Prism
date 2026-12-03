@@ -82,7 +82,7 @@ impl ShadowDepthPass<'_> {
             }
         };
         let proj_t = proj.transpose();
-        update_dyn(
+        crate::renderer::d3d_helpers::update_dynamic_buffer(
             self.ctx,
             self.projection,
             cast_slice(&proj_t.to_cols_array()),

@@ -24,7 +24,7 @@ use crate::assets::skeleton::JointMatrix3x4;
 use crate::renderer::Renderer;
 use crate::renderer::culling::Frustum;
 use crate::renderer::d3d_helpers::{
-    create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
+    RasterizerDescSpec, create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
 };
 use crate::renderer::shaders::{compile_hlsl, vertex_type_to_dxgi};
 use crate::scene::character::{CharacterActorHandle, material_plan::CharaDrawStage};
@@ -246,23 +246,27 @@ impl CharaShadowShaders {
         // slope bias > 1.5 without perturbing shared BG omni-shadow states.
         let rs_local_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            false,
-            800,
-            0.015,
-            2.75,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_BACK,
+                front_ccw: true,
+                scissor: false,
+                depth_bias: 800,
+                depth_bias_clamp: 0.015,
+                slope_bias: 2.75,
+            },
         )?;
         let rs_local_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            800,
-            0.015,
-            2.75,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_NONE,
+                front_ccw: true,
+                scissor: false,
+                depth_bias: 800,
+                depth_bias_clamp: 0.015,
+                slope_bias: 2.75,
+            },
         )?;
         Ok(Self {
             skinned_vs: skinned_vs.ok_or_else(|| anyhow!("chara shadow skinned VS null"))?,

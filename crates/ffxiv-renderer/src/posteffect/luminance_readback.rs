@@ -19,14 +19,13 @@ pub(super) fn read(
 
 impl super::PostEffectPipeline {
     // Core luminance readback helper used by diagnostic/comparison callers.
-    #[allow(dead_code)]
     pub(crate) fn captured_adapt_lum(&self, ctx: &ID3D11DeviceContext) -> Option<f32> {
-        if !self.adapt_valid {
+        if !self.eye.adapt_valid {
             return None;
         }
-        let count = self.adapt_readback_ring.len();
-        let newest = (self.adapt_readback_write_idx + count - 1) % count;
-        read(ctx, &self.adapt_readback_ring[newest], 0)
+        let count = self.luminance.adapt_readback_ring.len();
+        let newest = (self.eye.adapt_readback_write_idx + count - 1) % count;
+        read(ctx, &self.luminance.adapt_readback_ring[newest], 0)
             .ok()
             .filter(|value| value.is_finite())
     }

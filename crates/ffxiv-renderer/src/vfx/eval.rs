@@ -3,7 +3,10 @@ use crate::assets::avfx::{AvfxParticleDesc, ColorSample};
 use glam::{EulerRot, Mat4, Vec3, Vec4};
 
 pub(super) fn eval_life_frame(desc: &AvfxParticleDesc, elapsed_sec: f32, phase: f32) -> (f32, f32) {
-    let life = desc.emit_override_life.unwrap_or(desc.life_frames);
+    let life = desc
+        .resolved
+        .emit_override_life
+        .unwrap_or(desc.curves.life_frames);
     if life > 1.0 {
         let raw_frames = elapsed_sec * 30.0 + phase * 30.0;
         let local = raw_frames.rem_euclid(life);
@@ -12,8 +15,8 @@ pub(super) fn eval_life_frame(desc: &AvfxParticleDesc, elapsed_sec: f32, phase: 
         (local, fade)
     } else {
         let raw = elapsed_sec * 30.0 + phase * 30.0 + 120.0;
-        if desc.loop_end_frames > 1.0 {
-            (raw.rem_euclid(desc.loop_end_frames), 1.0)
+        if desc.curves.loop_end_frames > 1.0 {
+            (raw.rem_euclid(desc.curves.loop_end_frames), 1.0)
         } else {
             (raw, 1.0)
         }
@@ -29,15 +32,15 @@ fn compute_tint_rgba_core(
     extra_a: f32,
     sample: ColorSample,
 ) -> [f32; 4] {
-    let mut c = desc.col_rgb.eval(frame, desc.color);
-    let mut a_curve = desc.col_a.eval(frame, 1.0);
-    if let Some(variation) = &desc.color_variation {
+    let mut c = desc.curves.col_rgb.eval(frame, desc.render.color);
+    let mut a_curve = desc.curves.col_a.eval(frame, 1.0);
+    if let Some(variation) = &desc.curves.color_variation {
         variation.apply(&mut c, &mut a_curve, frame, sample);
     }
     let a_curve = a_curve.clamp(0., 1.);
-    let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
+    let scla = desc.curves.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
     // The retail Apricot color evaluator multiplies RGB by Bri (0x14039B390).
-    let bri_scale = desc.bri_curve.eval(frame, desc.brightness).max(0.);
+    let bri_scale = desc.curves.bri.eval(frame, desc.render.brightness).max(0.);
     let alpha = (inst_tint[3] * a_curve * extra_a * scla * life_fade).clamp(0.0, 1.0);
     [
         c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale,
@@ -103,10 +106,10 @@ pub(super) fn eval_emitter_world(
 ) -> Mat4 {
     base_world
         * eval_emit_transform(
-            &desc.emit,
-            desc.emit_offset,
-            desc.emit_rot,
-            desc.emit_scale,
+            &desc.resolved.emit,
+            desc.resolved.emit_offset,
+            desc.resolved.emit_rot,
+            desc.resolved.emit_scale,
             pool.emitter_age_frames,
         )
 }
@@ -155,23 +158,23 @@ pub(super) fn eval_model_world(
     cam_right: Vec3,
     cam_true_up: Vec3,
 ) -> Mat4 {
-    let px = desc.pos_curves[0].eval(frame, 0.0);
-    let py = desc.pos_curves[1].eval(frame, 0.0);
-    let pz = desc.pos_curves[2].eval(frame, 0.0);
-    let rx = desc.rot_curves[0].eval(frame, 0.0);
-    let ry = desc.rot_curves[1].eval(frame, 0.0);
-    let rz = desc.rot_curves[2].eval(frame, 0.0);
-    let sx = desc.scl_curves[0].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    let sy = desc.scl_curves[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    let sz = desc.scl_curves[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    match desc.rot_base_dir {
+    let px = desc.curves.pos[0].eval(frame, 0.0);
+    let py = desc.curves.pos[1].eval(frame, 0.0);
+    let pz = desc.curves.pos[2].eval(frame, 0.0);
+    let rx = desc.curves.rot[0].eval(frame, 0.0);
+    let ry = desc.curves.rot[1].eval(frame, 0.0);
+    let rz = desc.curves.rot[2].eval(frame, 0.0);
+    let sx = desc.curves.scl[0].eval(frame, 1.0).abs().clamp(0.02, 8.0);
+    let sy = desc.curves.scl[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
+    let sz = desc.curves.scl[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
+    match desc.render.rot_base_dir {
         4 | 5 | 6 | 8 | 9 | 10 => {
             let origin = (inst_world * Vec4::new(px, py, pz, 1.0)).truncate();
             let psx = inst_world.x_axis.truncate().length().max(1e-4);
             let psy = inst_world.y_axis.truncate().length().max(1e-4);
             let psz = inst_world.z_axis.truncate().length().max(1e-4);
             let (x_axis, y_axis, z_axis) = model_billboard_basis(
-                desc.rot_base_dir,
+                desc.render.rot_base_dir,
                 origin,
                 inst_world,
                 camera_pos,
@@ -199,8 +202,8 @@ pub(super) fn eval_model_world(
 }
 
 pub(super) fn eval_dist_power(desc: &AvfxParticleDesc, has_texture: bool, frame: f32) -> f32 {
-    if desc.td.enabled && has_texture {
-        (desc.td.power.eval(frame, 0.08).abs() * 0.18).clamp(0.0, 0.35)
+    if desc.textures.td.binding.enabled && has_texture {
+        (desc.textures.td.binding.power.eval(frame, 0.08).abs() * 0.18).clamp(0.0, 0.35)
     } else {
         0.0
     }

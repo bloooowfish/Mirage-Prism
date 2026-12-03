@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 
 use crate::editor_overlay::primitives::PrimitiveBatcher;
 use crate::renderer::d3d_helpers::{
-    create_dynamic_cb, create_rasterizer_state, create_rt_target, update_dynamic_buffer,
+    RasterizerDescSpec, create_dynamic_cb, create_rasterizer_state, create_rt_target,
+    update_dynamic_buffer,
 };
 use crate::renderer::shaders::{ShaderCache, compile_hlsl};
 
@@ -228,23 +229,27 @@ impl OutlinePass {
         let rs_msaa_none = create_msaa_rasterizer_state(device, D3D11_CULL_NONE)?;
         let rs_bias_back = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
-            true,
-            false,
-            24,
-            0.002,
-            1.0,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_BACK,
+                front_ccw: true,
+                scissor: false,
+                depth_bias: 24,
+                depth_bias_clamp: 0.002,
+                slope_bias: 1.0,
+            },
         )?;
         let rs_bias_none = create_rasterizer_state(
             device,
-            D3D11_FILL_SOLID,
-            D3D11_CULL_NONE,
-            true,
-            false,
-            24,
-            0.002,
-            1.0,
+            RasterizerDescSpec {
+                fill: D3D11_FILL_SOLID,
+                cull: D3D11_CULL_NONE,
+                front_ccw: true,
+                scissor: false,
+                depth_bias: 24,
+                depth_bias_clamp: 0.002,
+                slope_bias: 1.0,
+            },
         )?;
 
         Ok(Self {

@@ -13,7 +13,9 @@ use crate::renderer::omni_shadow::test_hooks::{
 use crate::renderer::omni_shadow::{
     BakedLocalShadow, BakedShadowKind, MAX_OMNI_SHADOWS, compute_plane_skew,
 };
-use crate::renderer::{RenderOptions, Renderer, camera::Camera};
+use crate::renderer::{
+    AtmosphereOptions, RenderOptions, Renderer, SceneFilterOptions, camera::Camera,
+};
 use crate::scene::{Scene, SceneLightShape};
 
 fn load_estate() -> Result<(GameAssets, Scene)> {
@@ -122,9 +124,15 @@ fn stage3_ward_low_lights_share_the_same_twenty_shadow_slots_after_render() -> R
         assert_eq!(scene.point_lights.len(), total);
         let mut renderer = Renderer::new(None, 256, 144, &mut assets, &scene)?;
         let options = RenderOptions {
-            is_indoor: false,
-            enable_sgb_anim: false,
-            eorzea_hour: 12.0,
+            atmosphere: AtmosphereOptions {
+                is_indoor: false,
+                eorzea_hour: 12.0,
+                ..Default::default()
+            },
+            scene: SceneFilterOptions {
+                enable_sgb_anim: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         for pos in [Vec3::new(0.0, 3.2, 10.5), Vec3::new(14.0, 7.0, 16.0)] {
@@ -133,7 +141,9 @@ fn stage3_ward_low_lights_share_the_same_twenty_shadow_slots_after_render() -> R
             renderer.render(&camera, options)?;
             renderer.finish_gpu()?;
             let lights = renderer.scene_lights_for_test();
-            let env = scene.env.evaluate_at(options.eorzea_hour, camera.pos);
+            let env = scene
+                .env
+                .evaluate_at(options.atmosphere.eorzea_hour, camera.pos);
             assert_eq!(
                 rank_visible_shadow_candidates_for_env(lights, pos, true, &env).len(),
                 MAX_OMNI_SHADOWS
@@ -150,14 +160,24 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     let (mut assets, scene) = load_estate()?;
     let mut renderer = Renderer::new(None, 192, 128, &mut assets, &scene)?;
     let mut options = RenderOptions {
-        enable_sgb_anim: false,
-        is_indoor: scene.env.is_indoor_housing,
-        eorzea_hour: 16.5,
+        scene: SceneFilterOptions {
+            enable_sgb_anim: false,
+            ..Default::default()
+        },
+        atmosphere: AtmosphereOptions {
+            is_indoor: scene.env.is_indoor_housing,
+            eorzea_hour: 16.5,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     };
     let mut camera = Camera::look_at(CAMERAS[0], CAMERAS[1]);
-    let env_cam0 = scene.env.evaluate_at(options.eorzea_hour, CAMERAS[0]);
-    let env_cam1 = scene.env.evaluate_at(options.eorzea_hour, CAMERAS[1]);
+    let env_cam0 = scene
+        .env
+        .evaluate_at(options.atmosphere.eorzea_hour, CAMERAS[0]);
+    let env_cam1 = scene
+        .env
+        .evaluate_at(options.atmosphere.eorzea_hour, CAMERAS[1]);
     renderer.render(&camera, options)?;
     assert_published(&renderer, camera.pos, true, &env_cam0);
     assert!(
@@ -172,7 +192,9 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
         .into_iter()
         .filter(|e| e.kind == BakedShadowKind::Plane)
     {
-        let env = scene.env.evaluate_at(options.eorzea_hour, camera.pos);
+        let env = scene
+            .env
+            .evaluate_at(options.atmosphere.eorzea_hour, camera.pos);
         let expected = compute_plane_skew(&lights[e.light_idx], &env).1;
         assert!(expected.abs_diff_eq(e.light_dir, 1e-5));
     }
@@ -189,12 +211,12 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     assert!(baked > 0, "camera movement must replace at least one map");
     assert_published(&renderer, camera.pos, true, &env_cam1);
     // Advance two actual SGB poses before restoring the static pose and the interactive budget.
-    options.enable_sgb_anim = true;
+    options.scene.enable_sgb_anim = true;
     for t in [2.0, 3.0] {
         renderer.set_synthetic_elapsed(Some(t));
         renderer.render(&camera, options)?;
     }
-    options.enable_sgb_anim = false;
+    options.scene.enable_sgb_anim = false;
     renderer.set_synthetic_elapsed(None);
     for _ in 0..MAX_OMNI_SHADOWS {
         renderer.render(&camera, options)?;
@@ -213,7 +235,7 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     renderer.render(&camera, options)?;
     assert!(!renderer.omni_shadow_has_pending_refresh());
     assert_published(&renderer, camera.pos, true, &env_cam0);
-    options.show_furniture = false;
+    options.scene.show_furniture = false;
     renderer.render(&camera, options)?;
     assert_published(&renderer, camera.pos, false, &env_cam0);
     for (id, l) in renderer

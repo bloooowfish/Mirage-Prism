@@ -30,7 +30,10 @@ fn plan(
 impl crate::tests::logic::core_regressions::ModelParticles {
     pub(crate) fn particle_model_draw_counts_order_life_and_budget() {
         let desc = AvfxParticleDesc {
-            life_frames: 30.,
+            curves: crate::assets::avfx::AvfxParticleCurves {
+                life_frames: 30.,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut pool = EmitterPoolState::new(&desc, 1, 1234);
@@ -76,7 +79,10 @@ fn parent_color_snapshot_and_live_mode_use_different_owner_frames() {
         loop_end: 0.,
     };
     let mut desc = AvfxParticleDesc {
-        parent_colors: vec![source],
+        resolved: crate::assets::avfx::AvfxResolvedInstance {
+            parent_colors: vec![source],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut pool = EmitterPoolState::new(&desc, 1, 7);
@@ -87,7 +93,7 @@ fn parent_color_snapshot_and_live_mode_use_different_owner_frames() {
         pool.parent_tint(&desc, [1.; 4], Some(&p)),
         [1., 1., 1., 0.2]
     );
-    desc.parent_colors[0].mode = ColorInheritance::Live;
+    desc.resolved.parent_colors[0].mode = ColorInheritance::Live;
     assert_eq!(
         pool.parent_tint(&desc, [1.; 4], Some(&p)),
         [1., 1., 1., 0.8]

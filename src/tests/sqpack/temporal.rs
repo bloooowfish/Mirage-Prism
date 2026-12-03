@@ -199,7 +199,7 @@ fn stage3_ao_failed_constants_keep_last_output_and_restart_cold() -> Result<()> 
 
 #[test]
 fn stage3_ao_camera_cut_and_resize_start_with_a_cold_frame() -> Result<()> {
-    use crate::renderer::{GtaoQuality, RenderOptions};
+    use crate::renderer::{GtaoQuality, PostFxOptions, RenderOptions};
     assert!(
         game_dir().exists(),
         "Required fixture missing: {}",
@@ -207,9 +207,12 @@ fn stage3_ao_camera_cut_and_resize_start_with_a_cold_frame() -> Result<()> {
     );
     let (_, mut renderer, _, _, start) = fixture(false)?;
     let options = RenderOptions {
-        enable_gtao: true,
-        enable_taa: true,
-        gtao_quality: GtaoQuality::High,
+        postfx: PostFxOptions {
+            enable_gtao: true,
+            enable_taa: true,
+            gtao_quality: GtaoQuality::High,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let cut = Camera::look_at(start.pos + Vec3::X * 4.0, Vec3::ZERO);

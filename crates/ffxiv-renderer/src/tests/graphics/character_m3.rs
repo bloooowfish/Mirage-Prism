@@ -3,7 +3,7 @@ use glam::{Mat4, Vec3};
 use crate::assets::GameAssets;
 use crate::assets::light_clip::LightClipBounds;
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{PostFxOptions, RenderOptions, Renderer, SceneFilterOptions, ShadowOptions};
 use crate::scene::character::assemble::resolve_enpc_appearance_spec;
 use crate::scene::character::spec::{
     CharacterAnimSpec, CharacterAppearanceSpec, CharacterSpawnSpec, EquipmentSlotSpec,
@@ -92,18 +92,27 @@ fn make_shadow_point_light(pos: Vec3, intensity: f32, range: f32) -> SceneLight 
 
 fn default_m3_options() -> RenderOptions {
     RenderOptions {
-        enable_taa: false,
-        enable_auto_exposure: false,
-        enable_dof: false,
-        enable_bloom: false,
-        enable_godrays: false,
-        enable_motion_blur: false,
-        enable_vignette: false,
-        enable_shadows: true,
-        enable_omni_shadows: true,
-        enable_sgb_anim: true,
-        sgb_anim_speed: 1.0,
-        exposure: 1.0,
+        postfx: PostFxOptions {
+            enable_taa: false,
+            enable_auto_exposure: false,
+            enable_dof: false,
+            enable_bloom: false,
+            enable_godrays: false,
+            enable_motion_blur: false,
+            enable_vignette: false,
+            exposure: 1.0,
+            ..Default::default()
+        },
+        shadow: ShadowOptions {
+            enabled: true,
+            omni_enabled: true,
+            ..Default::default()
+        },
+        scene: SceneFilterOptions {
+            enable_sgb_anim: true,
+            sgb_anim_speed: 1.0,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     }
 }

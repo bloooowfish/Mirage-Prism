@@ -1,7 +1,24 @@
+use anyhow::Result;
+use bytemuck::cast_slice;
+use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE};
 
-use super::*;
+use super::VisibleBatchSpan;
+use super::bind_cache::{
+    InstancingRange, PipelineBindCache, PsResourceBindings, bind_instancing_slot_cached,
+    find_cb_slot,
+};
+use super::instance_pack::{
+    InstancePackCtx, PrevInstancePackCtx, fill_prev_instance_chunk, pack_instance_record,
+};
+use super::transparent_sort::MAX_INSTANCES_PER_DRAW;
+use crate::renderer::Renderer;
+use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
+use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::frame_state::FrameInputs;
+use crate::renderer::gpu_cache::CbRole;
 use crate::renderer::scratch::{INSTANCE_RING_MAX_CONSTANTS, PackedInstanceChunk};
+use crate::renderer::types::PreparedBatch;
 
 fn span_ring_constants(spans: &[VisibleBatchSpan]) -> u32 {
     let mut total = 0u32;
@@ -305,31 +322,26 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: pass inputs are shared with legacy scheduling"
-    )]
-    pub(crate) fn draw_depth_prepass_batches(
-        &mut self,
-        view: Mat4,
-        _prev_view: Mat4,
-        cam_pos: Vec3,
-        level_scale: f32,
-        sky_vis: f32,
-        elapsed_sec: f32,
-        _prev_elapsed_sec: f32,
-        options: RenderOptions,
-    ) -> Result<usize> {
+    pub(crate) fn draw_depth_prepass_batches(&mut self, frame: &FrameInputs<'_>) -> Result<usize> {
+        let FrameInputs {
+            camera,
+            view,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            options,
+            ..
+        } = *frame;
         let span_count = self.scratch.visible_prepass_spans.len();
         if span_count == 0 {
             return Ok(0);
         }
         let pack_ctx = InstancePackCtx {
             view,
-            cam_pos,
+            cam_pos: camera.pos,
             level_scale,
             sky_vis,
-            enable_housing_ssao: options.enable_housing_ssao,
+            enable_housing_ssao: options.postfx.enable_housing_ssao,
             elapsed_sec,
         };
         self.ensure_opaque_chunks_packed(&pack_ctx)?;
@@ -406,22 +418,56 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: pass inputs are shared with legacy scheduling"
-    )]
+    fn upload_gbuffer_chunk_buffers(
+        &mut self,
+        batch_idx: usize,
+        chunk: PackedInstanceChunk,
+        uses_prev: bool,
+        prev_ctx: &PrevInstancePackCtx,
+    ) -> Result<()> {
+        if !self.scratch.opaque_ring_valid {
+            let f0 = chunk.first_const as usize;
+            let f1 = f0 + chunk.num_consts as usize;
+            update_dynamic_buffer(
+                &self.gpu.ctx,
+                &self.scratch.cb_instancing,
+                cast_slice(&self.scratch.packed_cpu_fallback[f0..f1]),
+            )?;
+        }
+        if uses_prev {
+            let count = chunk.inst_count as usize;
+            let prev_floats = fill_prev_instance_chunk(
+                &self.scratch.visible_inst_pool[chunk.inst_start..chunk.inst_start + count],
+                &self.scene_gpu.batches[batch_idx].instances,
+                &mut self.scratch.prev_instance_scratch,
+                prev_ctx,
+            );
+            update_dynamic_buffer(
+                &self.gpu.ctx,
+                &self.scratch.cb_prev_instancing,
+                cast_slice(&self.scratch.prev_instance_scratch[..prev_floats]),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn draw_gbuffer_span_list(
         &mut self,
         prepass_list: bool,
-        view: Mat4,
-        prev_view: Mat4,
-        cam_pos: Vec3,
-        level_scale: f32,
-        sky_vis: f32,
-        elapsed_sec: f32,
-        prev_elapsed_sec: f32,
-        options: RenderOptions,
+        frame: &FrameInputs<'_>,
     ) -> Result<usize> {
+        let FrameInputs {
+            camera,
+            view,
+            prev_view,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            prev_elapsed_sec,
+            options,
+            ..
+        } = *frame;
+        let cam_pos = camera.pos;
         let span_count = if prepass_list {
             self.scratch.visible_prepass_spans.len()
         } else {
@@ -435,8 +481,15 @@ impl Renderer {
             cam_pos,
             level_scale,
             sky_vis,
-            enable_housing_ssao: options.enable_housing_ssao,
+            enable_housing_ssao: options.postfx.enable_housing_ssao,
             elapsed_sec,
+        };
+        let prev_ctx = PrevInstancePackCtx {
+            prev_view,
+            cam_pos,
+            sky_vis,
+            enable_housing_ssao: options.postfx.enable_housing_ssao,
+            prev_elapsed_sec,
         };
         self.ensure_opaque_chunks_packed(&pack_ctx)?;
 
@@ -491,52 +544,26 @@ impl Renderer {
                 } else {
                     self.scratch.packed_discard_chunks[span.chunk_start as usize + ci]
                 };
-                if use_ring {
-                    if ci > 0
-                        && let (Some(c1), Some(ring)) = (
-                            self.scratch.device_context1(&self.gpu.ctx),
-                            self.scratch.cb_instancing_ring.as_ref(),
-                        )
-                    {
-                        let range = InstancingRange {
-                            buf: ring,
-                            first_const: chunk.first_const,
-                            num_consts: chunk.num_consts,
-                        };
-                        if let Some(slot) = vs_inst_slot {
-                            bind_instancing_slot_cached(c1, true, slot, range, &mut cache.vs_cbs);
-                        }
-                        if let Some(slot) = ps_inst_slot {
-                            bind_instancing_slot_cached(c1, false, slot, range, &mut cache.ps_cbs);
-                        }
+                if use_ring
+                    && ci > 0
+                    && let (Some(c1), Some(ring)) = (
+                        self.scratch.device_context1(&self.gpu.ctx),
+                        self.scratch.cb_instancing_ring.as_ref(),
+                    )
+                {
+                    let range = InstancingRange {
+                        buf: ring,
+                        first_const: chunk.first_const,
+                        num_consts: chunk.num_consts,
+                    };
+                    if let Some(slot) = vs_inst_slot {
+                        bind_instancing_slot_cached(c1, true, slot, range, &mut cache.vs_cbs);
                     }
-                } else {
-                    let f0 = chunk.first_const as usize;
-                    let f1 = f0 + chunk.num_consts as usize;
-                    update_dynamic_buffer(
-                        &self.gpu.ctx,
-                        &self.scratch.cb_instancing,
-                        cast_slice(&self.scratch.packed_cpu_fallback[f0..f1]),
-                    )?;
+                    if let Some(slot) = ps_inst_slot {
+                        bind_instancing_slot_cached(c1, false, slot, range, &mut cache.ps_cbs);
+                    }
                 }
-                if uses_prev {
-                    let count = chunk.inst_count as usize;
-                    let prev_floats = fill_prev_instance_chunk(
-                        &self.scratch.visible_inst_pool[chunk.inst_start..chunk.inst_start + count],
-                        &self.scene_gpu.batches[span.batch_idx].instances,
-                        &mut self.scratch.prev_instance_scratch,
-                        prev_view,
-                        cam_pos,
-                        sky_vis,
-                        options.enable_housing_ssao,
-                        prev_elapsed_sec,
-                    );
-                    update_dynamic_buffer(
-                        &self.gpu.ctx,
-                        &self.scratch.cb_prev_instancing,
-                        cast_slice(&self.scratch.prev_instance_scratch[..prev_floats]),
-                    )?;
-                }
+                self.upload_gbuffer_chunk_buffers(span.batch_idx, chunk, uses_prev, &prev_ctx)?;
                 // SAFETY: The bound mesh supplies this index range; the active chunk corresponds
                 // to exactly `chunk.inst_count` visible instances in the span.
                 unsafe {

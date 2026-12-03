@@ -1,35 +1,20 @@
 use glam::Vec3;
 use half::f16;
 
-use super::parser::{decode_tag, read_i32_le};
+use super::parser::iter_chunks;
 use super::{AvfxMeshVertex, AvfxModel};
 
 pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxModel {
     let mut vdrw: Option<&[u8]> = None;
     let mut vidx: Option<&[u8]> = None;
     let mut vemt: Option<&[u8]> = None;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
+    for chunk in iter_chunks(data, start, end) {
+        match chunk.tag_str() {
+            "VDrw" => vdrw = Some(chunk.payload),
+            "VIdx" => vidx = Some(chunk.payload),
+            "VEmt" => vemt = Some(chunk.payload),
+            _ => {}
         }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        if tag == "VDrw" {
-            vdrw = data.get(ps..pe);
-        } else if tag == "VIdx" {
-            vidx = data.get(ps..pe);
-        } else if tag == "VEmt" {
-            vemt = data.get(ps..pe);
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
 
     let (emit_vertices, emit_normals) = parse_vemt_vertices(vemt);

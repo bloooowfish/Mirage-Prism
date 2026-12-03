@@ -12,7 +12,7 @@ use crate::catalog::types::StainEntry;
 use crate::housing_scene::ids::ExteriorFixtureKind;
 use crate::i18n::{UiLanguage, shade_group_label as i18n_shade_group_label};
 
-use super::icons::{IconKind, icon_text_full_width_button, paint_icon};
+use super::icons::{IconKind, paint_icon};
 use super::theme::{self, ButtonTone};
 use super::{DyeFavMenuState, EditorUiState, matches_folded_query};
 
@@ -57,7 +57,7 @@ struct SwatchGridCtx<'a> {
 
 #[derive(Clone, PartialEq, Eq)]
 struct DyePaletteCacheKey {
-    stains_ptr: usize,
+    stains_hash: u64,
     catalog_len: usize,
     query_folded: String,
     favorites_hash: u64,
@@ -174,7 +174,7 @@ pub fn draw_stain_swatch_popover(
     state: &mut EditorUiState,
     env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
     handle_stain_popover(
         ui,
@@ -199,7 +199,7 @@ pub fn draw_stain_swatch_square_popover(
     state: &mut EditorUiState,
     env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let btn_resp = draw_stain_square_button(ui, current_stain, side, env.catalog, lang);
     handle_stain_popover(
         ui,
@@ -226,14 +226,14 @@ fn handle_stain_popover(
         current_stain,
         search_slot,
     } = spec;
-    let lang = state.ui_lang;
+    let lang = state.prefs.ui_lang;
     let popup_id = ui.make_persistent_id(id_salt);
 
     if btn_resp.secondary_clicked() {
         if ui.memory(|m| m.is_popup_open(popup_id)) {
             ui.memory_mut(|m| m.close_popup());
         }
-        state.dye_fav_menu = None;
+        state.modals.dye_fav_menu = None;
         return Some(0);
     }
 
@@ -242,13 +242,13 @@ fn handle_stain_popover(
     }
 
     if !ui.memory(|m| m.is_popup_open(popup_id)) {
-        clear_stale_fav_menu(&mut state.dye_fav_menu, id_salt);
+        clear_stale_fav_menu(&mut state.modals.dye_fav_menu, id_salt);
         return None;
     }
 
-    let mut fav_menu_open = is_fav_menu_for(&state.dye_fav_menu, id_salt);
+    let mut fav_menu_open = is_fav_menu_for(&state.modals.dye_fav_menu, id_salt);
     if fav_menu_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        state.dye_fav_menu = None;
+        state.modals.dye_fav_menu = None;
         fav_menu_open = false;
     }
 
@@ -266,7 +266,7 @@ fn handle_stain_popover(
     egui::popup_below_widget(ui, popup_id, btn_resp, close_behavior, |ui| {
         ui.set_min_width(popup_w);
         ui.set_max_width(popup_w + 16.0);
-        let suppress_instant_tip = state.dye_fav_menu.is_some();
+        let suppress_instant_tip = state.modals.dye_fav_menu.is_some();
         let search = match search_slot {
             DyeSearchSlot::Inspector => &mut state.inspector.dye_search,
             DyeSearchSlot::FixtureWindow => &mut state.fixtures.window_stain_search,
@@ -278,16 +278,16 @@ fn handle_stain_popover(
             current_stain,
             env.catalog,
             search,
-            &state.favorite_stains,
+            &state.prefs.favorite_stains,
             suppress_instant_tip,
             lang,
         );
         if let Some(new_stain) = outcome.picked {
             picked = Some(new_stain);
-            state.dye_fav_menu = None;
+            state.modals.dye_fav_menu = None;
             ui.memory_mut(|m| m.close_popup());
         } else if let Some((stain_id, pos)) = outcome.right_clicked {
-            state.dye_fav_menu = Some(DyeFavMenuState {
+            state.modals.dye_fav_menu = Some(DyeFavMenuState {
                 popup_salt: id_salt.to_owned(),
                 stain_id,
                 pos,
@@ -297,11 +297,11 @@ fn handle_stain_popover(
     });
 
     if !ui.memory(|m| m.is_popup_open(popup_id)) {
-        clear_stale_fav_menu(&mut state.dye_fav_menu, id_salt);
+        clear_stale_fav_menu(&mut state.modals.dye_fav_menu, id_salt);
         return picked;
     }
 
-    if is_fav_menu_for(&state.dye_fav_menu, id_salt) {
+    if is_fav_menu_for(&state.modals.dye_fav_menu, id_salt) {
         draw_dye_fav_context_menu(
             ui,
             id_salt,
@@ -325,11 +325,11 @@ fn draw_dye_fav_context_menu(
     state: &mut EditorUiState,
     env: &DyePickerEnv<'_>,
 ) {
-    let Some(menu) = state.dye_fav_menu.clone() else {
+    let Some(menu) = state.modals.dye_fav_menu.clone() else {
         return;
     };
-    let lang = state.ui_lang;
-    let is_fav = state.favorite_stains.contains(&menu.stain_id);
+    let lang = state.prefs.ui_lang;
+    let is_fav = state.prefs.favorite_stains.contains(&menu.stain_id);
     let stain_name = stain_display_name_for(lang, menu.stain_id, env.catalog);
     let menu_w = (active_body_font_size(ui) * 12.5)
         .round()
@@ -369,7 +369,7 @@ fn draw_dye_fav_context_menu(
                         theme::GLASS_AMBER,
                     )
                 };
-                if icon_text_full_width_button(ui, false, icon, label, color, "").clicked() {
+                if theme::icon_text_full_width_button(ui, false, icon, label, color, "").clicked() {
                     toggled = true;
                 }
             });
@@ -377,12 +377,12 @@ fn draw_dye_fav_context_menu(
 
     if toggled {
         state.toggle_favorite_stain(menu.stain_id);
-        state.dye_fav_menu = None;
+        state.modals.dye_fav_menu = None;
         return;
     }
 
     if !just_opened && area_resp.response.clicked_elsewhere() {
-        state.dye_fav_menu = None;
+        state.modals.dye_fav_menu = None;
         let click_pos = ui.input(|i| i.pointer.interact_pos());
         let popup_rect = ui.ctx().memory(|m| m.area_rect(popup_id));
         let outside_popup = match (click_pos, popup_rect) {
@@ -543,7 +543,7 @@ fn draw_dye_palette_contents(
     ui.add_space(theme::sp::S);
 
     let no_color_name = stain_display_name_cow(lang, 0, catalog);
-    if icon_text_full_width_button(
+    if theme::icon_text_full_width_button(
         ui,
         current_stain == 0,
         IconKind::NoDye,
@@ -641,14 +641,52 @@ fn draw_favorites_header(ui: &mut egui::Ui, count: usize, lang: UiLanguage) {
     });
 }
 
-fn favorites_hash(favorite_stains: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in favorite_stains {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv1a_byte(h: &mut u64, b: u8) {
+    *h ^= u64::from(b);
+    *h = h.wrapping_mul(FNV1A_PRIME);
+}
+
+fn fnv1a_bytes(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        fnv1a_byte(h, b);
     }
-    h ^= favorite_stains.len() as u64;
-    h.wrapping_mul(0x0100_0000_01b3)
+}
+
+fn fnv1a_str(h: &mut u64, s: &str) {
+    fnv1a_bytes(h, &(s.len() as u64).to_le_bytes());
+    fnv1a_bytes(h, s.as_bytes());
+}
+
+fn stains_fingerprint(catalog: &HousingCatalog) -> u64 {
+    let mut h = FNV1A_OFFSET_BASIS;
+    fnv1a_bytes(&mut h, &(catalog.active_lang as u16).to_le_bytes());
+    match catalog.alias_lang {
+        Some(lang) => {
+            fnv1a_byte(&mut h, 1);
+            fnv1a_bytes(&mut h, &(lang as u16).to_le_bytes());
+        }
+        None => fnv1a_byte(&mut h, 0),
+    }
+    fnv1a_bytes(&mut h, &(catalog.stains.len() as u64).to_le_bytes());
+    for stain in &catalog.stains {
+        fnv1a_byte(&mut h, stain.id);
+        fnv1a_byte(&mut h, stain.shade);
+        fnv1a_byte(&mut h, u8::from(stain.is_housing_applicable));
+        fnv1a_str(&mut h, &stain.name_folded);
+        fnv1a_str(&mut h, &stain.alias_folded);
+        fnv1a_str(&mut h, &stain.chosung);
+    }
+    h
+}
+
+fn favorites_hash(favorite_stains: &[u8]) -> u64 {
+    let mut h = FNV1A_OFFSET_BASIS;
+    fnv1a_bytes(&mut h, favorite_stains);
+    fnv1a_bytes(&mut h, &(favorite_stains.len() as u64).to_le_bytes());
+    h
 }
 
 fn cached_dye_palette_groups(
@@ -659,7 +697,7 @@ fn cached_dye_palette_groups(
 ) -> Arc<DyePaletteGroups> {
     let cache_id = egui::Id::new("mp_dye_palette_groups_cache");
     let key = DyePaletteCacheKey {
-        stains_ptr: catalog.stains.as_ptr() as usize,
+        stains_hash: stains_fingerprint(catalog),
         catalog_len: catalog.stains.len(),
         query_folded: query_folded.to_owned(),
         favorites_hash: favorites_hash(favorite_stains),
@@ -712,25 +750,12 @@ fn cached_dye_palette_groups(
     groups
 }
 
-fn format_u8_ascii(mut n: u8, buf: &mut [u8; 3]) -> &str {
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10);
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[i..]).unwrap_or("")
-}
-
 fn stain_matches_query(stain: &StainEntry, query_folded: &str) -> bool {
     if query_folded.is_empty() {
         return true;
     }
     let mut id_buf = [0u8; 3];
-    let id_str = format_u8_ascii(stain.id, &mut id_buf);
+    let id_str = theme::format_u8_ascii(stain.id, &mut id_buf);
     matches_folded_query(
         &stain.name_folded,
         &stain.alias_folded,

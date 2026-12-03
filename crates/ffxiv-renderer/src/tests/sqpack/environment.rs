@@ -39,9 +39,9 @@ fn zone_env_h1i3_loads_cubemap_amb_envb() {
         "env_map_path={env_map_path}"
     );
     assert!(
-        (env.ambient_sh_r[3] - 0.3636).abs() < 0.02,
+        (env.active.ambient_sh_r[3] - 0.3636).abs() < 0.02,
         "unexpected R.L0={}",
-        env.ambient_sh_r[3]
+        env.active.ambient_sh_r[3]
     );
 
     let tex_bytes = assets.read_bytes(env_map_path).unwrap();
@@ -125,7 +125,7 @@ fn r9_ambient_sh_norm_and_light_level() {
     assert_eq!(general.orbit.latitude_offset_deg, 0.0);
     assert_eq!(general.ssao_mask, 0.4);
     assert!(
-        env.ambient_sh_r[1] < 0.0,
+        env.active.ambient_sh_r[1] < 0.0,
         "evl10854176.amb R.l1_y should preserve retail negative value without flip"
     );
 
@@ -340,13 +340,13 @@ fn zone_env_s1h1_runtime_weather_switching() {
 
     let avail = env.available_weather_ids();
     assert_eq!(avail, vec![1, 2, 3, 4, 7, 15]);
-    assert_eq!(env.active_weather_id, 2);
+    assert_eq!(env.active.weather_id, 2);
 
     let fair_noon = env.evaluate(12.0);
     assert_eq!(fair_noon.wetness_0, 0.0);
     assert_eq!(fair_noon.wetness_1, 1.0);
     assert!(env.select_weather(7), "switching Fair -> Rain must succeed");
-    assert_eq!(env.active_weather_id, 7);
+    assert_eq!(env.active.weather_id, 7);
     let rain_noon = env.evaluate(12.0);
     assert!(
         (rain_noon.key_light_intensity - fair_noon.key_light_intensity).abs() > 0.05
@@ -361,7 +361,7 @@ fn zone_env_s1h1_runtime_weather_switching() {
         env.select_weather(15),
         "switching Rain -> Snow must succeed"
     );
-    assert_eq!(env.active_weather_id, 15);
+    assert_eq!(env.active.weather_id, 15);
     assert!(env.select_weather(2), "switching Snow -> Fair must succeed");
     let restored = env.evaluate(12.0);
     assert!((restored.key_light_intensity - fair_noon.key_light_intensity).abs() < 1e-5);
@@ -385,9 +385,9 @@ fn zone_env_h1i3_single_weather_graceful_fallback() {
         crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
 
     assert_eq!(env.available_weather_ids(), vec![2]);
-    assert_eq!(env.active_weather_id, 2);
+    assert_eq!(env.active.weather_id, 2);
     assert!(!env.select_weather(7));
-    assert_eq!(env.active_weather_id, 2);
+    assert_eq!(env.active.weather_id, 2);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn outdoor_wards_load_skylight_amb_sh_while_indoors_stays_zero() {
             crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
         assert!(!env.is_indoor_housing);
         assert!(
-            env.sky_set_id > 0,
+            env.active.sky_set_id > 0,
             "expected non-zero sky_set_id for ward {territory_id}"
         );
         let noon = env.evaluate(12.0);

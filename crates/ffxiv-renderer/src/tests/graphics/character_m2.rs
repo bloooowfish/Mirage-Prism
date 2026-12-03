@@ -4,7 +4,7 @@ use crate::assets::GameAssets;
 use crate::assets::chara::excel::resolve_enpc_appearance;
 use crate::assets::light_clip::LightClipBounds;
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{PostFxOptions, RenderOptions, Renderer, ShadowOptions};
 use crate::scene::character::assemble::{
     appearance_from_resolved_enpc, resolve_enpc_appearance_spec,
 };
@@ -100,16 +100,22 @@ fn make_shadow_point_light(pos: Vec3, intensity: f32, range: f32) -> SceneLight 
 
 fn default_m2_options() -> RenderOptions {
     RenderOptions {
-        enable_taa: false,
-        enable_auto_exposure: false,
-        enable_dof: false,
-        enable_bloom: false,
-        enable_godrays: false,
-        enable_motion_blur: false,
-        enable_vignette: false,
-        enable_shadows: true,
-        enable_omni_shadows: true,
-        exposure: 1.0,
+        postfx: PostFxOptions {
+            enable_taa: false,
+            enable_auto_exposure: false,
+            enable_dof: false,
+            enable_bloom: false,
+            enable_godrays: false,
+            enable_motion_blur: false,
+            enable_vignette: false,
+            exposure: 1.0,
+            ..Default::default()
+        },
+        shadow: ShadowOptions {
+            enabled: true,
+            omni_enabled: true,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     }
 }

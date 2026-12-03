@@ -18,7 +18,7 @@ use crate::editor_overlay::{
 use crate::housing_live::HousingLiveRuntime;
 use crate::housing_scene::ids::{HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{PostFxOptions, RenderOptions, Renderer, SceneFilterOptions, ShadowOptions};
 use crate::scene::character::ghost_mesh::bake_character_ghost_mesh;
 use crate::scene::{LightFalloffType, OwnerTag, SceneLight, SceneLightShape};
 use crate::tests::fixtures::game_dir;
@@ -28,18 +28,27 @@ const FRAME_H: u32 = 432;
 
 fn m4_render_options() -> RenderOptions {
     RenderOptions {
-        enable_taa: false,
-        enable_auto_exposure: false,
-        enable_dof: false,
-        enable_bloom: false,
-        enable_godrays: false,
-        enable_motion_blur: false,
-        enable_vignette: false,
-        enable_shadows: true,
-        enable_omni_shadows: true,
-        enable_sgb_anim: true,
-        sgb_anim_speed: 1.0,
-        exposure: 1.0,
+        postfx: PostFxOptions {
+            enable_taa: false,
+            enable_auto_exposure: false,
+            enable_dof: false,
+            enable_bloom: false,
+            enable_godrays: false,
+            enable_motion_blur: false,
+            enable_vignette: false,
+            exposure: 1.0,
+            ..Default::default()
+        },
+        shadow: ShadowOptions {
+            enabled: true,
+            omni_enabled: true,
+            ..Default::default()
+        },
+        scene: SceneFilterOptions {
+            enable_sgb_anim: true,
+            sgb_anim_speed: 1.0,
+            ..Default::default()
+        },
         ..RenderOptions::default()
     }
 }

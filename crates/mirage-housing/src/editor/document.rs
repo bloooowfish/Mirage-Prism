@@ -1,14 +1,14 @@
 use std::collections::HashSet;
-use std::f32::consts::{PI, TAU};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId,
     ZoneScope,
 };
+pub use crate::housing_scene::input::{Transform3D, normalize_yaw, sanitize_finite};
+use crate::model::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 
 pub const PRESET_FORMAT_TAG: &str = "mirage-prism-preset";
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
@@ -86,25 +86,6 @@ impl PresetId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Normalizes a Y-axis yaw angle (in radians) into `(-PI, PI]`. Non-finite inputs become `0.0`.
-pub fn normalize_yaw(rad: f32) -> f32 {
-    if !rad.is_finite() {
-        return 0.0;
-    }
-    if rad > -PI && rad <= PI {
-        return if rad == -0.0 { 0.0 } else { rad };
-    }
-    let mut wrapped = (rad + PI).rem_euclid(TAU) - PI;
-    if wrapped <= -PI {
-        wrapped += TAU;
-    }
-    if wrapped == -0.0 { 0.0 } else { wrapped }
-}
-
-pub fn sanitize_finite(v: f32, fallback: f32) -> f32 {
-    if v.is_finite() { v } else { fallback }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,31 +196,6 @@ pub struct ExteriorSection {
     pub furniture: Vec<PlacedObject>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ObjectGroup>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Transform3D {
-    pub pos: [f32; 3],
-    pub rotation_rad: f32,
-}
-
-impl Transform3D {
-    pub fn sanitized(self) -> Self {
-        Self {
-            pos: [
-                sanitize_finite(self.pos[0], 0.0),
-                sanitize_finite(self.pos[1], 0.0),
-                sanitize_finite(self.pos[2], 0.0),
-            ],
-            rotation_rad: normalize_yaw(self.rotation_rad),
-        }
-    }
-
-    pub fn to_mat4(self) -> glam::Mat4 {
-        glam::Mat4::from_translation(glam::Vec3::from_array(self.pos))
-            * glam::Mat4::from_rotation_y(self.rotation_rad)
-    }
 }
 
 fn is_zero_u16(v: &u16) -> bool {

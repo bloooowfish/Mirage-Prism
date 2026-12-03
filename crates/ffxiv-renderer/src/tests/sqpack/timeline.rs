@@ -314,7 +314,8 @@ fn quick_no_assets_r15_bgskin_joint_palette() {
 
 #[test]
 fn r15_bgskin_joint_palette() {
-    use crate::assets::skeleton::{PapClipInfo, SkeletonRig};
+    use crate::assets::anim::pap::PapFile;
+    use crate::assets::anim::sklb::SkeletonAsset;
     use crate::renderer::gpu_cache::VsSrvRole;
     let game = game_dir();
     let mut assets = GameAssets::open(game).expect("open GameAssets");
@@ -329,9 +330,20 @@ fn r15_bgskin_joint_palette() {
     let sklb_bytes = assets
         .read_bytes("chara/human/c0101/skeleton/base/b0001/skl_c0101b0001.sklb")
         .unwrap();
-    let rig = SkeletonRig::parse_sklb(&sklb_bytes).expect("parse SKLB");
+    let rig = SkeletonAsset::parse_sklb(&sklb_bytes).expect("parse SKLB");
     assert!(!rig.bones.is_empty(), "expected bones in SKLB");
-    let bind_mats = rig.bind_pose_skin_matrices(&mdl.bone_names, &mdl.bone_tables[0]);
+    let bind_mats: Vec<glam::Mat4> = mdl.bone_tables[0]
+        .iter()
+        .map(|&mdl_bone_idx| {
+            if let Some(name) = mdl.bone_names.get(mdl_bone_idx as usize)
+                && let Some(&rig_idx) = rig.bone_name_to_index.get(name)
+            {
+                rig.bones[rig_idx].model_bind * rig.bones[rig_idx].inv_bind
+            } else {
+                glam::Mat4::IDENTITY
+            }
+        })
+        .collect();
     assert_eq!(bind_mats.len(), mdl.bone_tables[0].len());
     for m in &bind_mats {
         assert!((m.w_axis.w - 1.0).abs() < 1e-4);
@@ -340,7 +352,7 @@ fn r15_bgskin_joint_palette() {
     let pap_bytes = assets
         .read_bytes("chara/human/c0101/animation/a0001/bt_common/resident/idle.pap")
         .unwrap();
-    let pap = PapClipInfo::parse_pap(&pap_bytes).expect("parse PAP");
+    let pap = PapFile::parse(&pap_bytes).expect("parse PAP");
     assert!(!pap.clips.is_empty(), "expected clips in PAP");
 
     let shpk_bytes = assets.read_bytes("shader/sm5/shpk/bgskin.shpk").unwrap();

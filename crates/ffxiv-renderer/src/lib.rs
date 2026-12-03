@@ -50,6 +50,10 @@ pub mod test_hooks;
 pub mod types;
 pub mod vfx;
 pub mod water_caustics;
+mod water_occlusion;
+
+pub(crate) use animation::collect_animated_indices_and_tag;
+pub(crate) use scene_gpu::load_scene_cubemaps;
 
 #[cfg(test)]
 pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
@@ -85,18 +89,20 @@ pub use omni_shadow::{
 };
 #[cfg(test)]
 pub use params::{
-    pack_ambient_param_array, pack_ambient_param_array_multi, pack_ambient_param_single,
-    pack_caustics_material_param, pack_decal_parameter, pack_fake_specular_param,
-    pack_local_light_param, pack_local_light_param_with_slot, pack_water_parameter,
-    pack_water_parameter_dynamic, pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
+    LocalLightPackCamera, pack_ambient_param_array, pack_ambient_param_array_multi,
+    pack_ambient_param_single, pack_caustics_material_param, pack_decal_parameter,
+    pack_fake_specular_param, pack_local_light_param, pack_local_light_param_with_slot,
+    pack_water_parameter, pack_water_parameter_dynamic, pack_water_parameter_ex, pack_waving_param,
+    pack_wetness_param,
 };
 pub(crate) use types::PreparedBatch;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use types::encode_instance_sky_vis;
 pub use types::{
-    GlareQuality, GtaoQuality, OutputLutMode, RenderOptions, RenderStats, ShadowCascades,
-    ShadowLightLimit, ShadowResolution, ShadowSoftness, SsrQuality, TextureAnisotropy,
-    decode_ffxiv_gamma, encode_ffxiv_gamma, light_level_scale, sky_visibility_scale,
+    AtmosphereOptions, GlareQuality, GtaoQuality, OutputLutMode, PostFxOptions, RenderOptions,
+    RenderStats, SceneFilterOptions, ShadowCascades, ShadowLightLimit, ShadowOptions,
+    ShadowResolution, ShadowSoftness, SsrQuality, TextureAnisotropy, decode_ffxiv_gamma,
+    encode_ffxiv_gamma, light_level_scale, sky_visibility_scale,
 };
 #[cfg(test)]
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
@@ -135,14 +141,14 @@ use windows::core::Interface;
 use self::batches::VisibleBatchSpan;
 use self::culling::{Frustum, HiZOcclusion, transform_aabb};
 use self::d3d_helpers::{
-    Bank1Targets, FrameTargets, create_additive_blend_state_hdr, create_alpha_blend_state,
-    create_alpha_blend_state_hdr, create_bank1_targets, create_black_cube_array_srv,
-    create_blend_state, create_composite_bg_ds, create_depth_read_only_ds, create_dir_light_ds,
-    create_disabled_ds, create_dynamic_cb, create_frame_targets, create_gbuffer_ds,
-    create_gbuffer_equal_ds, create_local_light_depth_ds, create_local_light_ds,
-    create_rasterizer_state, create_shadow_cmp_sampler, create_shadow_depth_ds,
-    create_shadow_depth_target, create_simple_sampler, create_ssr_merge_blend_state,
-    create_water_surface_ds, update_dynamic_buffer,
+    Bank1Targets, FrameTargets, RasterizerDescSpec, create_additive_blend_state_hdr,
+    create_alpha_blend_state, create_alpha_blend_state_hdr, create_bank1_targets,
+    create_black_cube_array_srv, create_blend_state, create_composite_bg_ds,
+    create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds, create_dynamic_cb,
+    create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds,
+    create_local_light_ds, create_rasterizer_state, create_shadow_cmp_sampler,
+    create_shadow_depth_ds, create_shadow_depth_target, create_simple_sampler,
+    create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 pub use self::profiler::LoadProfile;
@@ -185,63 +191,8 @@ pub struct Renderer {
     vfx: VfxRenderer,
     gpu_sync: gpu_wait::FrameGpuSync,
     profiler: Option<PassProfiler>,
-    active_anisotropy: TextureAnisotropy,
-    aniso_sampler_tables: [Option<[ID3D11SamplerState; 16]>; 3],
     pub load_profile: LoadProfile,
     pub stats: RenderStats,
-}
-
-pub(crate) fn collect_animated_indices_and_tag(
-    batches: &mut [PreparedBatch],
-    lights: &[SceneLight],
-) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
-    let mut animated_batch_instances = Vec::new();
-    let mut animated_batches = Vec::new();
-    for (bi, b) in batches.iter_mut().enumerate() {
-        let mut batch_has_anim = false;
-        for (ii, inst) in b.instances.iter_mut().enumerate() {
-            if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
-                let slot = animated_batch_instances.len();
-                animated_batch_instances.push((bi, ii));
-                inst.anim_list_slot = Some(slot);
-                batch_has_anim = true;
-            } else {
-                inst.anim_list_slot = None;
-            }
-        }
-        if batch_has_anim {
-            animated_batches.push(bi);
-        }
-    }
-    let animated_lights: Vec<usize> = lights
-        .iter()
-        .enumerate()
-        .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
-        .collect();
-    (animated_batch_instances, animated_batches, animated_lights)
-}
-
-fn load_scene_cubemaps(
-    device: &ID3D11Device,
-    ctx: &ID3D11DeviceContext,
-    assets: &mut GameAssets,
-    linear_clamp: &ID3D11SamplerState,
-    cube_paths: &[String],
-) -> Result<(
-    ID3D11ShaderResourceView,
-    ID3D11ShaderResourceView,
-    gpu_cache::EnvSlicePlan,
-)> {
-    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
-        Ok(result) => Ok(result),
-        Err(err) => {
-            tracing::warn!(target: "mirage_prism::renderer::d3d11",
-                error_kind = crate::diag::classify_core_error(&err), probes = cube_paths.len(),
-                "Falling back to black scene cubemap");
-            let (arr_srv, cube_srv) = create_black_cube_array_srv(device)?;
-            Ok((arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default()))
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -447,13 +398,12 @@ impl Renderer {
                 light_alive,
                 light_gobo_srvs,
                 env: scene.env.clone(),
-                default_weather_id: scene.env.active_weather_id,
+                default_weather_id: scene.env.active.weather_id,
                 weather_catalog: scene.weather_catalog.clone(),
                 has_cubemap,
                 has_chara_stencil: false,
                 bounds_min: scene.bounds_min,
                 bounds_max: scene.bounds_max,
-                shell_collision: scene.shell_collision.clone(),
                 territory_id: scene.territory_id,
                 reflection_srv,
                 reflection_cube_srv,
@@ -483,8 +433,6 @@ impl Renderer {
             vfx,
             gpu_sync,
             profiler: None,
-            active_anisotropy: TextureAnisotropy::X16,
-            aniso_sampler_tables: [None, None, None],
             load_profile,
             stats,
         }
@@ -509,14 +457,8 @@ impl Renderer {
         self.vfx.decal_stats()
     }
 
-    // Core per-frame draw-call counter used by diagnostics and downstream library consumers.
-    #[allow(dead_code)]
     pub fn last_draw_calls(&self) -> usize {
         self.scratch.last_draw_calls
-    }
-
-    pub fn shell_collision(&self) -> &crate::scene::collision::ShellCollisionData {
-        &self.scene_gpu.shell_collision
     }
 
     pub fn is_indoor_housing(&self) -> bool {
@@ -626,61 +568,12 @@ impl Renderer {
     }
 
     fn sync_texture_anisotropy(&mut self, target: TextureAnisotropy) -> Result<()> {
-        if target == self.active_anisotropy {
-            return Ok(());
-        }
-        let tier_idx = target.index();
-        if self.aniso_sampler_tables[tier_idx].is_none() {
-            let max_aniso = target.max_anisotropy();
-            let mut table: Vec<ID3D11SamplerState> = Vec::with_capacity(16);
-            for key in 0u8..16 {
-                table.push(crate::renderer::gpu_cache::create_aniso_sampler(
-                    &self.gpu.device,
-                    key >> 2,
-                    key & 0x3,
-                    max_aniso,
-                )?);
-            }
-            let arr: [ID3D11SamplerState; 16] = table
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("aniso table size mismatch"))?;
-            self.aniso_sampler_tables[tier_idx] = Some(arr);
-        }
-        let table = self.aniso_sampler_tables[tier_idx]
-            .as_ref()
-            .expect("aniso table populated");
-        let apply_modes = |samplers: &mut [Option<ID3D11SamplerState>; 16],
-                           modes: &[Option<(u8, u8)>; 16]| {
-            for (dst, mode) in samplers.iter_mut().zip(modes.iter()) {
-                if let Some((u, v)) = *mode {
-                    let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
-                    *dst = Some(table[idx].clone());
-                }
-            }
-        };
-        for batch in &mut self.scene_gpu.batches {
-            apply_modes(&mut batch.ps_samplers, &batch.ps_sampler_uv_modes);
-            if let Some((u, v)) = batch.cutout_sampler_uv_mode {
-                let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
-                batch.cutout_sampler = Some(table[idx].clone());
-            }
-            for sub in [
-                batch.water_g_semi.as_mut(),
-                batch.water_light_semi.as_mut(),
-                batch.water_rlr.as_mut(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                apply_modes(&mut sub.ps_samplers, &sub.ps_sampler_uv_modes);
-            }
-        }
-        if let Some(rt) = self.scene_gpu.dynamic_scene.as_mut() {
-            rt.gpu
-                .set_anisotropy(&self.gpu.device, target.max_anisotropy())?;
-        }
-        self.active_anisotropy = target;
-        Ok(())
+        self.states.apply_texture_anisotropy(
+            &self.gpu.device,
+            &mut self.scene_gpu.batches,
+            self.scene_gpu.dynamic_scene.as_mut(),
+            target,
+        )
     }
 
     fn update_local_shadows(
@@ -690,11 +583,11 @@ impl Renderer {
         dt_sec: f32,
         options: RenderOptions,
     ) -> Result<()> {
-        if options.enable_omni_shadows {
+        if options.shadow.omni_enabled {
             self.omni_shadows.set_quality(
-                options.shadow_softness,
-                options.shadow_resolution,
-                options.shadow_light_limit.max_dynamic_shadows(),
+                options.shadow.softness,
+                options.shadow.resolution,
+                options.shadow.light_limit.max_dynamic_shadows(),
             );
             self.omni_shadows.update(
                 ShadowScene {
@@ -702,8 +595,8 @@ impl Renderer {
                     env: eval_env,
                     changes: &self.scene_gpu.shadow_changes,
                     camera: camera.pos,
-                    show_furniture: options.show_furniture,
-                    hour: options.eorzea_hour,
+                    show_furniture: options.scene.show_furniture,
+                    hour: options.atmosphere.eorzea_hour,
                     dt: dt_sec,
                     synthetic: self.history.synthetic_elapsed_sec.is_some(),
                 },
@@ -719,7 +612,7 @@ impl Renderer {
                     scratch: &mut self.scratch.instance_scratch,
                     batches: &self.scene_gpu.batches,
                     characters: self.scene_gpu.characters.as_mut(),
-                    show_furniture: options.show_furniture,
+                    show_furniture: options.scene.show_furniture,
                 },
             )?;
         } else {
@@ -732,7 +625,7 @@ impl Renderer {
 
     pub fn sync_active_weather(&mut self, weather_id: u16) {
         if weather_id != 0
-            && weather_id != self.scene_gpu.env.active_weather_id
+            && weather_id != self.scene_gpu.env.active.weather_id
             && self.scene_gpu.env.select_weather(weather_id)
         {
             self.post.reset_history();
@@ -766,16 +659,16 @@ impl Renderer {
                 hiz: frame.use_hiz.then_some(&self.scene_gpu.hiz),
                 level_scale: frame.level_scale,
                 elapsed_sec: frame.elapsed_sec,
-                show_furniture: frame.options.show_furniture,
+                show_furniture: frame.options.scene.show_furniture,
             },
-            frame.options.enable_vfx && !frame.options.legacy_vfx_hlsl,
+            frame.options.scene.enable_vfx && !frame.options.scene.legacy_vfx_hlsl,
         );
         self.render_gbuffer_pass(frame)?;
         let has_water = self.has_visible_forward_batches(
             frame.frustum,
             frame.camera.pos,
             frame.use_hiz,
-            frame.options.show_furniture,
+            frame.options.scene.show_furniture,
             "water",
         );
         let active_occlusion_srv =
@@ -794,14 +687,52 @@ impl Renderer {
         Ok(())
     }
 
+    fn prepare_frame_animations(
+        &mut self,
+        cam_jumped: bool,
+        options: RenderOptions,
+    ) -> Result<(f32, f32, f32, f32, RenderOptions)> {
+        let elapsed_sec = self.history.elapsed_seconds();
+        let prev_elapsed_for_vel = if cam_jumped {
+            elapsed_sec
+        } else {
+            self.history.prev_elapsed_sec
+        };
+        let (anim_t, anim_reset_vel) =
+            self.history
+                .animation_time(elapsed_sec, cam_jumped, options);
+        self.sync_active_weather(options.atmosphere.weather_id);
+        self.scene_gpu
+            .update_animated_instances(anim_t, anim_reset_vel, options);
+        if self.scene_gpu.characters.is_some() {
+            self.evaluate_character_poses(anim_t, anim_reset_vel);
+        }
+        let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
+        let prev_t = self.history.prev_elapsed_sec;
+        self.scratch
+            .update_pbr_time(&self.gpu.ctx, elapsed_sec, prev_t, options)?;
+        let options = RenderOptions {
+            atmosphere: AtmosphereOptions {
+                is_indoor: resolve_effective_is_indoor(
+                    self.scene_gpu.env.is_indoor_housing,
+                    options.atmosphere.is_indoor,
+                ),
+                ..options.atmosphere
+            },
+            ..options
+        };
+        Ok((elapsed_sec, prev_elapsed_for_vel, anim_t, dt_sec, options))
+    }
+
     fn render_frame(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
         self.profile_begin(ProfilePass::FramePrep);
-        self.sync_texture_anisotropy(options.texture_anisotropy)?;
+        self.sync_texture_anisotropy(options.scene.texture_anisotropy)?;
         let w = self.gpu.targets.width as f32;
         let h = self.gpu.targets.height as f32;
         let aspect = w / h;
 
-        let taa_active = options.enable_taa && (options.debug_mode == 1 || options.debug_mode == 7);
+        let taa_active = options.postfx.enable_taa
+            && (options.scene.debug_mode == 1 || options.scene.debug_mode == 7);
         let jitter_ndc = if taa_active {
             halton_jitter_ndc(self.history.frame_index, w, h)
         } else {
@@ -823,11 +754,11 @@ impl Renderer {
         } else if !taa_active {
             self.post.reset_history();
         }
-        let use_hiz = options.debug_mode != 7
+        let use_hiz = options.scene.debug_mode != 7
             && self.scene_gpu.hiz.is_active_for(
                 camera.pos,
                 camera.forward(),
-                options.show_furniture,
+                options.scene.show_furniture,
             );
 
         let (prev_view, prev_proj, prev_jitter) = if cam_jumped {
@@ -844,36 +775,14 @@ impl Renderer {
             pack_camera_parameter(view, proj, prev_view, prev_proj, jitter_ndc, prev_jitter);
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_camera, &cam_bytes)?;
 
-        let elapsed_sec = self.history.elapsed_seconds();
-        let prev_elapsed_for_vel = if cam_jumped {
-            elapsed_sec
-        } else {
-            self.history.prev_elapsed_sec
-        };
-        let (anim_t, anim_reset_vel) =
-            self.history
-                .animation_time(elapsed_sec, cam_jumped, options);
-        self.sync_active_weather(options.weather_id);
-        self.scene_gpu
-            .update_animated_instances(anim_t, anim_reset_vel, options);
-        if self.scene_gpu.characters.is_some() {
-            self.evaluate_character_poses(anim_t, anim_reset_vel);
-        }
-        let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
-        let prev_t = self.history.prev_elapsed_sec;
-        self.scratch
-            .update_pbr_time(&self.gpu.ctx, elapsed_sec, prev_t, options)?;
-
+        let (elapsed_sec, prev_elapsed_for_vel, anim_t, dt_sec, options) =
+            self.prepare_frame_animations(cam_jumped, options)?;
         let is_indoor_housing = self.scene_gpu.env.is_indoor_housing;
-        let options = RenderOptions {
-            is_indoor: resolve_effective_is_indoor(is_indoor_housing, options.is_indoor),
-            ..options
-        };
 
         let eval_env = self
             .scene_gpu
             .env
-            .evaluate_at(options.eorzea_hour, camera.pos);
+            .evaluate_at(options.atmosphere.eorzea_hour, camera.pos);
         let previous_waving = if cam_jumped {
             None
         } else {
@@ -895,7 +804,7 @@ impl Renderer {
         self.profile_begin(ProfilePass::VfxSim);
         let hdr_scale = self
             .post
-            .begin_frame_hdr_scale(&self.gpu.ctx, options.enable_auto_exposure);
+            .begin_frame_hdr_scale(&self.gpu.ctx, options.postfx.enable_auto_exposure);
         let common_bytes = pack_common_parameter_scaled(
             w,
             h,
@@ -919,16 +828,20 @@ impl Renderer {
         let (level_scale, sky_vis) = resolve_scene_light_scales(
             is_indoor_housing,
             self.scene_gpu.territory_id,
-            options.light_level,
+            options.atmosphere.light_level,
         );
-        if options.enable_vfx {
+        if options.scene.enable_vfx {
             self.vfx.update_animated_transforms(
                 anim_t,
-                options.eorzea_hour,
-                options.enable_sgb_anim,
+                options.atmosphere.eorzea_hour,
+                options.scene.enable_sgb_anim,
             );
-            self.vfx
-                .step_simulation(elapsed_sec, camera.pos, options.show_furniture, level_scale);
+            self.vfx.step_simulation(
+                elapsed_sec,
+                camera.pos,
+                options.scene.show_furniture,
+                level_scale,
+            );
         }
         self.profile_end(ProfilePass::VfxSim);
 

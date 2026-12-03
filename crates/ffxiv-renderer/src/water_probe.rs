@@ -16,8 +16,11 @@ impl Renderer {
         self.render_viewpos_and_gtao(
             camera,
             RenderOptions {
-                enable_gtao: false,
-                enable_taa: false,
+                postfx: PostFxOptions {
+                    enable_gtao: false,
+                    enable_taa: false,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             false,

@@ -132,16 +132,10 @@ pub fn finite_ssao_masks(bytes: &[u8]) -> HashMap<(u32, u32), f32> {
     else {
         return masks;
     };
-    if file.get(..4) != Some(b"LGB1") || read_i32(file, 8).unwrap_or(0) < 1 {
-        return masks;
-    }
-    let Some(chunks) = file.get(12..) else {
+    let Some(lgp1_off) = crate::sgb_raw::find_first_lgp1_chunk(file) else {
         return masks;
     };
-    let Some(pos) = chunks.chunks_exact(4).position(|tag| tag == b"LGP1") else {
-        return masks;
-    };
-    let header = &chunks[pos * 4..];
+    let header = &file[lgp1_off..];
     let header_size = read_i32(header, 4).unwrap_or(0);
     if header_size < 24 || header_size as usize > header.len() {
         return masks;

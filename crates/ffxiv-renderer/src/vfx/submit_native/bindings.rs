@@ -1,8 +1,9 @@
 use crate::assets::avfx::{AvfxBlendMode, AvfxParticleDesc};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::vfx::VfxDecalFrame;
 use crate::renderer::vfx::VfxExtraTexSrvs;
 use crate::renderer::vfx::native_apricot::{
-    ApricotSceneRequest, ApricotTexSlot, CompiledApricotPs, CompiledApricotVs,
+    ApricotCbSlot, ApricotSceneRequest, ApricotTexSlot, CompiledApricotPs, CompiledApricotVs,
     NativeApricotShaders, pack_apricot_document_params, pack_apricot_dof_coc_param,
     pack_apricot_instance_extra, pack_apricot_mat4, pack_apricot_per_instance,
     pack_apricot_ps_parameters, pack_apricot_tonemap_param, pack_apricot_uv_transform,
@@ -27,23 +28,67 @@ pub(super) fn update_cb<T: bytemuck::Pod>(
     Ok(1)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
-)]
+pub(super) struct ApricotFrameCbArgs<'a> {
+    pub(super) ctx: &'a ID3D11DeviceContext,
+    pub(super) vp_mat: Mat4,
+    pub(super) proj: Mat4,
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) hdr_scale: f32,
+    pub(super) tm_blend: f32,
+    pub(super) cam_near: f32,
+    pub(super) cam_far: f32,
+    pub(super) dof_lut_range: Option<(f32, f32)>,
+}
+
+impl<'a> ApricotFrameCbArgs<'a> {
+    pub(super) fn from_vfx_frame(pass: &VfxFrame<'a>) -> Self {
+        Self {
+            ctx: pass.ctx,
+            vp_mat: pass.vp_mat,
+            proj: pass.proj,
+            width: pass.width,
+            height: pass.height,
+            hdr_scale: pass.hdr_scale,
+            tm_blend: pass.tm_blend,
+            cam_near: pass.cam_near,
+            cam_far: pass.cam_far,
+            dof_lut_range: pass.dof_lut_override.map(|(_, s, r)| (s, r)),
+        }
+    }
+
+    pub(super) fn from_decal_frame(frame: &VfxDecalFrame<'a>) -> Self {
+        Self {
+            ctx: frame.ctx,
+            vp_mat: frame.vp_mat,
+            proj: frame.proj,
+            width: frame.width,
+            height: frame.height,
+            hdr_scale: 1.0,
+            tm_blend: 0.0,
+            cam_near: frame.cam_near,
+            cam_far: frame.cam_far,
+            dof_lut_range: None,
+        }
+    }
+}
+
 pub(super) fn upload_apricot_per_frame_cbs(
-    ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
-    vp_mat: Mat4,
-    proj: Mat4,
-    width: f32,
-    height: f32,
-    hdr_scale: f32,
-    tm_blend: f32,
-    cam_near: f32,
-    cam_far: f32,
-    dof_lut_range: Option<(f32, f32)>,
+    args: &ApricotFrameCbArgs<'_>,
 ) -> Result<()> {
+    let &ApricotFrameCbArgs {
+        ctx,
+        vp_mat,
+        proj,
+        width,
+        height,
+        hdr_scale,
+        tm_blend,
+        cam_near,
+        cam_far,
+        dof_lut_range,
+    } = args;
     update_cb(ctx, &native.cb_vs_view_proj, &pack_apricot_mat4(vp_mat))?;
     update_cb(
         ctx,
@@ -83,50 +128,66 @@ pub(super) fn upload_apricot_per_frame_cbs(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
-)]
+pub(super) struct ApricotInstanceCbArgs<'a> {
+    pub(super) ctx: &'a ID3D11DeviceContext,
+    pub(super) desc: &'a AvfxParticleDesc,
+    pub(super) world: Mat4,
+    pub(super) frame: f32,
+    pub(super) color_sqrt: [f32; 4],
+    pub(super) dist_power: f32,
+    pub(super) width: f32,
+    pub(super) height: f32,
+    pub(super) cam_near: f32,
+    pub(super) cam_far: f32,
+    pub(super) decal_centered: bool,
+}
+
 pub(super) fn update_apricot_common_instance_cbs(
-    ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
-    desc: &AvfxParticleDesc,
-    world: Mat4,
-    frame: f32,
-    color_sqrt: [f32; 4],
-    dist_power: f32,
-    width: f32,
-    height: f32,
-    cam_near: f32,
-    cam_far: f32,
-    decal_centered: bool,
+    args: &ApricotInstanceCbArgs<'_>,
 ) -> Result<usize> {
+    let &ApricotInstanceCbArgs {
+        ctx,
+        desc,
+        world,
+        frame,
+        color_sqrt,
+        dist_power,
+        width,
+        height,
+        cam_near,
+        cam_far,
+        decal_centered,
+    } = args;
     let mut maps = 0;
+    let tex = &desc.textures;
+    let tc1 = &tex.tc[0].binding;
+    let render = &desc.render;
     maps += update_cb(
         ctx,
         &native.cb_vs_per_instance,
-        &pack_apricot_per_instance(world, desc.depth_offset, color_sqrt),
+        &pack_apricot_per_instance(world, render.depth_offset, color_sqrt),
     )?;
-    let calc_color = if desc.tc1.color_op != 0 || desc.tc1.use_screen_copy {
+    let calc_color = if tc1.color_op != 0 || tc1.use_screen_copy {
         1.0
     } else {
         0.0
     };
-    let calc_alpha = if desc.tc1.use_screen_copy {
+    let calc_alpha = if tc1.use_screen_copy {
         0.0
-    } else if desc.tc1.alpha_op != 0 || desc.tc1.color_to_alpha {
+    } else if tc1.alpha_op != 0 || tc1.color_to_alpha {
         1.0
     } else {
         0.0
     };
-    let apply_tm = if desc.apply_tonemap { 1.0 } else { 0.0 };
+    let apply_tm = if render.apply_tonemap { 1.0 } else { 0.0 };
     // 7.58 shader CB 0x14037F905..32 uses RMT masks 0x1c1c and 0x202.
-    let blend_state_type = match desc.blend_kind {
+    let blend_state_type = match render.blend_kind {
         AvfxBlendMode::Additive | AvfxBlendMode::Subtract | AvfxBlendMode::Screen => 1.0,
         AvfxBlendMode::Multiply => -1.0,
         _ => 0.0,
     };
-    let fresnel_axis_mod = if desc.fresnel.fresnel_type != 0 {
+    let fresnel_axis_mod = if render.fresnel.fresnel_type != 0 {
         1.0
     } else {
         0.0
@@ -149,25 +210,25 @@ pub(super) fn update_apricot_common_instance_cbs(
             &pack_apricot_document_params(
                 width,
                 height,
-                desc.soft_particle_fade_range,
+                render.soft_particle_fade_range,
                 color_sqrt,
                 [0.0, 0.0, 0.0, 0.0],
                 [cam_near, cam_far, 0.0, 1.0],
             ),
         )?;
     }
-    let palette_offset = if desc.tp.enabled {
-        desc.tp.offset.eval(frame, 0.0)
+    let palette_offset = if tex.tp.binding.enabled {
+        tex.tp.binding.offset.eval(frame, 0.0)
     } else {
         0.0
     };
-    let reflection_rate = if desc.tr.enabled {
-        desc.tr.rate.eval(frame, 0.5).clamp(0.0, 4.0)
+    let reflection_rate = if tex.tr.binding.enabled {
+        tex.tr.binding.rate.eval(frame, 0.5).clamp(0.0, 4.0)
     } else {
         0.0
     };
-    let normal_power = if desc.tn.enabled {
-        desc.tn.power.eval(frame, 1.0).clamp(0.0, 4.0)
+    let normal_power = if tex.tn.binding.enabled {
+        tex.tn.binding.power.eval(frame, 1.0).clamp(0.0, 4.0)
     } else {
         1.0
     };
@@ -179,12 +240,7 @@ pub(super) fn update_apricot_common_instance_cbs(
     maps += update_cb(
         ctx,
         &native.cb_ps_uv_transform,
-        &pack_apricot_uv_transform(
-            &desc.uv_sets,
-            frame,
-            desc.tc1.use_screen_copy,
-            decal_centered,
-        ),
+        &pack_apricot_uv_transform(&tex.uv_sets, frame, tc1.use_screen_copy, decal_centered),
     )?;
     Ok(maps)
 }
@@ -295,103 +351,102 @@ pub(in crate::vfx) fn build_apricot_request(
     point_light_count: u8,
     uv_scale_1000: bool,
 ) -> ApricotSceneRequest {
-    let blend_enc = desc.blend_kind.shader_key();
-    let tc2_on = desc.tc2.enabled && extra.tc2.is_some();
-    let tc3_on = desc.tc3.enabled && extra.tc3.is_some();
-    let tc4_on = desc.tc4.enabled && extra.tc4.is_some();
-    let dist_on = desc.td.enabled
+    let tex = &desc.textures;
+    let tc1 = &tex.tc[0].binding;
+    let tc2 = &tex.tc[1].binding;
+    let tc3 = &tex.tc[2].binding;
+    let tc4 = &tex.tc[3].binding;
+    let td = &tex.td.binding;
+    let tn = &tex.tn.binding;
+    let tr = &tex.tr.binding;
+    let tp = &tex.tp.binding;
+    let blend_enc = desc.render.blend_kind.shader_key();
+    let tc2_on = tc2.enabled && extra.tc2.is_some();
+    let tc3_on = tc3.enabled && extra.tc3.is_some();
+    let tc4_on = tc4.enabled && extra.tc4.is_some();
+    let dist_on = td.enabled
         && extra.td.is_some()
-        && (desc.td.affect_t1 || desc.td.affect_t2 || desc.td.affect_t3 || desc.td.affect_t4);
+        && (td.affect_t1 || td.affect_t2 || td.affect_t3 || td.affect_t4);
     ApricotSceneRequest {
         blend_enc,
-        soft_particle: desc.soft_particle,
-        color1_en: !desc.texture_path.is_empty(),
-        color1_uv: desc.tc1.uv_set.min(3) as u8,
-        color1_c2a: desc.tc1.color_to_alpha,
-        screen_refract: desc.tc1.use_screen_copy,
+        soft_particle: desc.render.soft_particle,
+        color1_en: !tex.primary_path().is_empty(),
+        color1_uv: tc1.uv_set.min(3) as u8,
+        color1_c2a: tc1.color_to_alpha,
+        screen_refract: tc1.use_screen_copy,
         color2_en: tc2_on,
-        color2_uv: desc.tc2.uv_set.min(3) as u8,
-        color2_c2a: desc.tc2.color_to_alpha,
-        color2_cop: desc.tc2.color_op,
-        color2_aop: desc.tc2.alpha_op,
+        color2_uv: tc2.uv_set.min(3) as u8,
+        color2_c2a: tc2.color_to_alpha,
+        color2_cop: tc2.color_op,
+        color2_aop: tc2.alpha_op,
         color3_en: tc3_on,
-        color3_uv: desc.tc3.uv_set.min(3) as u8,
-        color3_c2a: desc.tc3.color_to_alpha,
-        color3_cop: desc.tc3.color_op,
-        color3_aop: desc.tc3.alpha_op,
+        color3_uv: tc3.uv_set.min(3) as u8,
+        color3_c2a: tc3.color_to_alpha,
+        color3_cop: tc3.color_op,
+        color3_aop: tc3.alpha_op,
         color4_en: tc4_on,
-        color4_uv: desc.tc4.uv_set.min(3) as u8,
-        color4_c2a: desc.tc4.color_to_alpha,
-        color4_cop: desc.tc4.color_op,
-        color4_aop: desc.tc4.alpha_op,
+        color4_uv: tc4.uv_set.min(3) as u8,
+        color4_c2a: tc4.color_to_alpha,
+        color4_cop: tc4.color_op,
+        color4_aop: tc4.alpha_op,
         dist_en: dist_on,
-        dist_uv: desc.td.uv_set.min(3) as u8,
-        dist_t1: desc.td.affect_t1,
-        dist_t2: desc.td.affect_t2,
-        dist_t3: desc.td.affect_t3,
-        dist_t4: desc.td.affect_t4,
-        normal_en: desc.tn.enabled && extra.tn.is_some(),
-        normal_uv: desc.tn.uv_set.min(3) as u8,
-        refl_en: desc.tr.enabled,
-        refl_cop: desc.tr.color_op,
-        palette_en: desc.tp.enabled && extra.tp.is_some(),
+        dist_uv: td.uv_set.min(3) as u8,
+        dist_t1: td.affect_t1,
+        dist_t2: td.affect_t2,
+        dist_t3: td.affect_t3,
+        dist_t4: td.affect_t4,
+        normal_en: tn.enabled && extra.tn.is_some(),
+        normal_uv: tn.uv_set.min(3) as u8,
+        refl_en: tr.enabled,
+        refl_cop: tr.color_op,
+        palette_en: tp.enabled && extra.tp.is_some(),
         dir_light,
         point_light_count,
-        uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.uv_set_count),
+        uv_set_count: retail_apricot_uv_set_count(desc.kind, tex.uv_set_count),
         uv_scale_1000,
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
-)]
-pub(super) fn bind_apricot_shader_and_resources(
+pub(super) struct ApricotBindArgs<'a> {
+    pub(super) ctx: &'a ID3D11DeviceContext,
+    pub(super) vs: &'a CompiledApricotVs,
+    pub(super) ps: &'a CompiledApricotPs,
+    pub(super) desc: &'a AvfxParticleDesc,
+    pub(super) tc1_srv: &'a ID3D11ShaderResourceView,
+    pub(super) extra: &'a VfxExtraTexSrvs,
+    pub(super) white_srv: &'a ID3D11ShaderResourceView,
+    pub(super) flat_dist_srv: &'a ID3D11ShaderResourceView,
+    pub(super) flat_normal_srv: &'a ID3D11ShaderResourceView,
+    pub(super) depth_copy_srv: &'a ID3D11ShaderResourceView,
+    pub(super) hdr_copy_srv: &'a ID3D11ShaderResourceView,
+    pub(super) reflection_cube_srv: &'a ID3D11ShaderResourceView,
+    pub(super) adapted_lum_srv: &'a ID3D11ShaderResourceView,
+    pub(super) dof_lut_override: Option<&'a ID3D11ShaderResourceView>,
+    pub(super) samplers: &'a [[ID3D11SamplerState; 3]; 3],
+    pub(super) point_clamp: &'a ID3D11SamplerState,
+    pub(super) linear_clamp: &'a ID3D11SamplerState,
+}
+
+fn collect_cb_slots(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
-    vs: &CompiledApricotVs,
-    ps: &CompiledApricotPs,
-    desc: &AvfxParticleDesc,
-    tc1_srv: &ID3D11ShaderResourceView,
-    extra: &VfxExtraTexSrvs,
-    white_srv: &ID3D11ShaderResourceView,
-    flat_dist_srv: &ID3D11ShaderResourceView,
-    flat_normal_srv: &ID3D11ShaderResourceView,
-    depth_copy_srv: &ID3D11ShaderResourceView,
-    hdr_copy_srv: &ID3D11ShaderResourceView,
-    reflection_cube_srv: &ID3D11ShaderResourceView,
-    adapted_lum_srv: &ID3D11ShaderResourceView,
-    dof_lut_override: Option<&ID3D11ShaderResourceView>,
-    samplers: &[[ID3D11SamplerState; 3]; 3],
-    point_clamp: &ID3D11SamplerState,
-    linear_clamp: &ID3D11SamplerState,
-) {
-    let mut vs_cbs: [Option<ID3D11Buffer>; 14] = Default::default();
-    let (mut vs_cb_min, mut vs_cb_max) = (14usize, 0usize);
-    for &(slot, cb_slot) in &vs.cbs {
+    slots: &[(u32, ApricotCbSlot)],
+    is_vs: bool,
+) -> ([Option<ID3D11Buffer>; 14], usize, usize) {
+    let mut cbs: [Option<ID3D11Buffer>; 14] = Default::default();
+    let (mut cb_min, mut cb_max) = (14usize, 0usize);
+    for &(slot, cb_slot) in slots {
         let idx = slot as usize;
         let buf = native.cb_for_slot(cb_slot).clone();
-        if idx < vs_cbs.len() {
-            vs_cbs[idx] = Some(buf);
-            vs_cb_min = vs_cb_min.min(idx);
-            vs_cb_max = vs_cb_max.max(idx);
-        } else {
+        if idx < cbs.len() {
+            cbs[idx] = Some(buf);
+            cb_min = cb_min.min(idx);
+            cb_max = cb_max.max(idx);
+        } else if is_vs {
             // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
             unsafe {
                 ctx.VSSetConstantBuffers(slot, Some(&[Some(buf)]));
             }
-        }
-    }
-
-    let mut ps_cbs: [Option<ID3D11Buffer>; 14] = Default::default();
-    let (mut ps_cb_min, mut ps_cb_max) = (14usize, 0usize);
-    for &(slot, cb_slot) in &ps.cbs {
-        let idx = slot as usize;
-        let buf = native.cb_for_slot(cb_slot).clone();
-        if idx < ps_cbs.len() {
-            ps_cbs[idx] = Some(buf);
-            ps_cb_min = ps_cb_min.min(idx);
-            ps_cb_max = ps_cb_max.max(idx);
         } else {
             // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
             unsafe {
@@ -399,102 +454,121 @@ pub(super) fn bind_apricot_shader_and_resources(
             }
         }
     }
+    (cbs, cb_min, cb_max)
+}
 
+fn collect_ps_srvs(
+    native: &NativeApricotShaders,
+    args: &ApricotBindArgs<'_>,
+) -> ([Option<ID3D11ShaderResourceView>; 16], usize, usize) {
     let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
-    let (mut ps_srv_min, mut ps_srv_max) = (16usize, 0usize);
-    for &(slot, tex_slot) in &ps.texs {
+    let (mut min_slot, mut max_slot) = (16usize, 0usize);
+    for &(slot, tex_slot) in &args.ps.texs {
         let srv = match tex_slot {
             ApricotTexSlot::Color1 => {
-                if desc.tc1.use_screen_copy {
-                    hdr_copy_srv
+                if args.desc.textures.tc[0].binding.use_screen_copy {
+                    args.hdr_copy_srv
                 } else {
-                    tc1_srv
+                    args.tc1_srv
                 }
             }
-            ApricotTexSlot::Color2 => extra.tc2.as_ref().unwrap_or(white_srv),
-            ApricotTexSlot::Color3 => extra.tc3.as_ref().unwrap_or(white_srv),
-            ApricotTexSlot::Color4 => extra.tc4.as_ref().unwrap_or(white_srv),
-            ApricotTexSlot::Distortion => extra.td.as_ref().unwrap_or(flat_dist_srv),
-            ApricotTexSlot::Normal => extra.tn.as_ref().unwrap_or(flat_normal_srv),
-            ApricotTexSlot::Reflection => extra.tr.as_ref().unwrap_or(reflection_cube_srv),
-            ApricotTexSlot::Palette => extra.tp.as_ref().unwrap_or(white_srv),
-            ApricotTexSlot::Depth => depth_copy_srv,
-            ApricotTexSlot::ToneMap => adapted_lum_srv,
-            ApricotTexSlot::DofLut => dof_lut_override.unwrap_or(&native.dof_lut_srv),
-            ApricotTexSlot::WhiteFallback => white_srv,
+            ApricotTexSlot::Color2 => args.extra.tc2.as_ref().unwrap_or(args.white_srv),
+            ApricotTexSlot::Color3 => args.extra.tc3.as_ref().unwrap_or(args.white_srv),
+            ApricotTexSlot::Color4 => args.extra.tc4.as_ref().unwrap_or(args.white_srv),
+            ApricotTexSlot::Distortion => args.extra.td.as_ref().unwrap_or(args.flat_dist_srv),
+            ApricotTexSlot::Normal => args.extra.tn.as_ref().unwrap_or(args.flat_normal_srv),
+            ApricotTexSlot::Reflection => {
+                args.extra.tr.as_ref().unwrap_or(args.reflection_cube_srv)
+            }
+            ApricotTexSlot::Palette => args.extra.tp.as_ref().unwrap_or(args.white_srv),
+            ApricotTexSlot::Depth => args.depth_copy_srv,
+            ApricotTexSlot::ToneMap => args.adapted_lum_srv,
+            ApricotTexSlot::DofLut => args.dof_lut_override.unwrap_or(&native.dof_lut_srv),
+            ApricotTexSlot::WhiteFallback => args.white_srv,
         };
         let idx = slot as usize;
         if idx < ps_srvs.len() {
             ps_srvs[idx] = Some(srv.clone());
-            ps_srv_min = ps_srv_min.min(idx);
-            ps_srv_max = ps_srv_max.max(idx);
+            min_slot = min_slot.min(idx);
+            max_slot = max_slot.max(idx);
         } else {
             // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live SRV.
             unsafe {
-                ctx.PSSetShaderResources(slot, Some(&[Some(srv.clone())]));
+                args.ctx
+                    .PSSetShaderResources(slot, Some(&[Some(srv.clone())]));
             }
         }
     }
+    (ps_srvs, min_slot, max_slot)
+}
 
+fn collect_ps_samplers(
+    args: &ApricotBindArgs<'_>,
+) -> ([Option<ID3D11SamplerState>; 16], usize, usize) {
     let mut ps_sams: [Option<ID3D11SamplerState>; 16] = Default::default();
-    let (mut ps_sam_min, mut ps_sam_max) = (16usize, 0usize);
-    for &(slot, sam_slot) in &ps.sams {
+    let (mut min_slot, mut max_slot) = (16usize, 0usize);
+    let wrap_samp = |u: u8, v: u8| &args.samplers[usize::from(u.min(2))][usize::from(v.min(2))];
+    let tex = &args.desc.textures;
+    for &(slot, sam_slot) in &args.ps.sams {
         let samp = match sam_slot {
-            ApricotTexSlot::Color1 => {
-                &samplers[usize::from(desc.tc1.wrap_u.min(2))][usize::from(desc.tc1.wrap_v.min(2))]
-            }
-            ApricotTexSlot::Color2 => {
-                &samplers[usize::from(desc.tc2.wrap_u.min(2))][usize::from(desc.tc2.wrap_v.min(2))]
-            }
-            ApricotTexSlot::Color3 => {
-                &samplers[usize::from(desc.tc3.wrap_u.min(2))][usize::from(desc.tc3.wrap_v.min(2))]
-            }
-            ApricotTexSlot::Color4 => {
-                &samplers[usize::from(desc.tc4.wrap_u.min(2))][usize::from(desc.tc4.wrap_v.min(2))]
-            }
-            ApricotTexSlot::Distortion => {
-                &samplers[usize::from(desc.td.wrap_u.min(2))][usize::from(desc.td.wrap_v.min(2))]
-            }
-            ApricotTexSlot::Normal => {
-                &samplers[usize::from(desc.tn.wrap_u.min(2))][usize::from(desc.tn.wrap_v.min(2))]
-            }
+            ApricotTexSlot::Color1 => wrap_samp(tex.tc[0].binding.wrap_u, tex.tc[0].binding.wrap_v),
+            ApricotTexSlot::Color2 => wrap_samp(tex.tc[1].binding.wrap_u, tex.tc[1].binding.wrap_v),
+            ApricotTexSlot::Color3 => wrap_samp(tex.tc[2].binding.wrap_u, tex.tc[2].binding.wrap_v),
+            ApricotTexSlot::Color4 => wrap_samp(tex.tc[3].binding.wrap_u, tex.tc[3].binding.wrap_v),
+            ApricotTexSlot::Distortion => wrap_samp(tex.td.binding.wrap_u, tex.td.binding.wrap_v),
+            ApricotTexSlot::Normal => wrap_samp(tex.tn.binding.wrap_u, tex.tn.binding.wrap_v),
             ApricotTexSlot::Palette => {
-                let b = usize::from(desc.tp.border_type.min(2));
-                &samplers[b][b]
+                let b = tex.tp.binding.border_type;
+                wrap_samp(b, b)
             }
-            ApricotTexSlot::Depth | ApricotTexSlot::ToneMap => point_clamp,
+            ApricotTexSlot::Depth | ApricotTexSlot::ToneMap => args.point_clamp,
             ApricotTexSlot::DofLut | ApricotTexSlot::Reflection | ApricotTexSlot::WhiteFallback => {
-                linear_clamp
+                args.linear_clamp
             }
         };
         let idx = slot as usize;
         if idx < ps_sams.len() {
             ps_sams[idx] = Some(samp.clone());
-            ps_sam_min = ps_sam_min.min(idx);
-            ps_sam_max = ps_sam_max.max(idx);
+            min_slot = min_slot.min(idx);
+            max_slot = max_slot.max(idx);
         } else {
             // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live sampler.
             unsafe {
-                ctx.PSSetSamplers(slot, Some(&[Some(samp.clone())]));
+                args.ctx.PSSetSamplers(slot, Some(&[Some(samp.clone())]));
             }
         }
     }
+    (ps_sams, min_slot, max_slot)
+}
+
+pub(super) fn bind_apricot_shader_and_resources(
+    native: &NativeApricotShaders,
+    args: &ApricotBindArgs<'_>,
+) {
+    let (vs_cbs, vs_cb_min, vs_cb_max) = collect_cb_slots(args.ctx, native, &args.vs.cbs, true);
+    let (ps_cbs, ps_cb_min, ps_cb_max) = collect_cb_slots(args.ctx, native, &args.ps.cbs, false);
+    let (ps_srvs, ps_srv_min, ps_srv_max) = collect_ps_srvs(native, args);
+    let (ps_sams, ps_sam_min, ps_sam_max) = collect_ps_samplers(args);
 
     // SAFETY: Each batched binding slice spans a valid slot range and all COM handles live through the calls.
     unsafe {
-        ctx.VSSetShader(&vs.shader, None);
-        ctx.PSSetShader(&ps.shader, None);
+        args.ctx.VSSetShader(&args.vs.shader, None);
+        args.ctx.PSSetShader(&args.ps.shader, None);
         if vs_cb_min <= vs_cb_max {
-            ctx.VSSetConstantBuffers(vs_cb_min as u32, Some(&vs_cbs[vs_cb_min..=vs_cb_max]));
+            args.ctx
+                .VSSetConstantBuffers(vs_cb_min as u32, Some(&vs_cbs[vs_cb_min..=vs_cb_max]));
         }
         if ps_cb_min <= ps_cb_max {
-            ctx.PSSetConstantBuffers(ps_cb_min as u32, Some(&ps_cbs[ps_cb_min..=ps_cb_max]));
+            args.ctx
+                .PSSetConstantBuffers(ps_cb_min as u32, Some(&ps_cbs[ps_cb_min..=ps_cb_max]));
         }
         if ps_srv_min <= ps_srv_max {
-            ctx.PSSetShaderResources(ps_srv_min as u32, Some(&ps_srvs[ps_srv_min..=ps_srv_max]));
+            args.ctx
+                .PSSetShaderResources(ps_srv_min as u32, Some(&ps_srvs[ps_srv_min..=ps_srv_max]));
         }
         if ps_sam_min <= ps_sam_max {
-            ctx.PSSetSamplers(ps_sam_min as u32, Some(&ps_sams[ps_sam_min..=ps_sam_max]));
+            args.ctx
+                .PSSetSamplers(ps_sam_min as u32, Some(&ps_sams[ps_sam_min..=ps_sam_max]));
         }
     }
 }

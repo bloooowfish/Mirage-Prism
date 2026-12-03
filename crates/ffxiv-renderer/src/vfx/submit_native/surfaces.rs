@@ -4,8 +4,8 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    bind_apricot_shader_and_resources, build_apricot_request, sync_document_spfr,
-    update_apricot_common_instance_cbs, update_cb,
+    ApricotBindArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
+    build_apricot_request, sync_document_spfr, update_apricot_common_instance_cbs, update_cb,
 };
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
@@ -34,7 +34,7 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        if !self.powder_ranges_scratch.is_empty() {
+        if !self.scratch.powder_ranges_scratch.is_empty() {
             let cam_fwd = cam_right.cross(cam_true_up).normalize_or(Vec3::Z);
             let billboard_world = Mat4::from_cols(
                 cam_right.extend(0.0),
@@ -57,10 +57,10 @@ impl VfxRenderer {
                 ctx.RSSetState(rs_cull_none);
             }
             let mut last_spfr: Option<f32> = None;
-            for i in 0..self.powder_ranges_scratch.len() {
-                let range = self.powder_ranges_scratch[i];
+            for i in 0..self.scratch.powder_ranges_scratch.len() {
+                let range = self.scratch.powder_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
-                let bs = self.blend_states.get(&em.desc, false);
+                let bs = self.gpu_res.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
@@ -69,22 +69,24 @@ impl VfxRenderer {
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
-                    em.desc.soft_particle_fade_range,
+                    em.desc.render.soft_particle_fade_range,
                     &mut last_spfr,
                 )?;
                 update_apricot_common_instance_cbs(
-                    ctx,
                     &self.native_apricot,
-                    &em.desc,
-                    billboard_world,
-                    range.frame,
-                    [1.0; 4],
-                    range.dist_power,
-                    width,
-                    height,
-                    cam_near,
-                    cam_far,
-                    false,
+                    &ApricotInstanceCbArgs {
+                        ctx,
+                        desc: &em.desc,
+                        world: billboard_world,
+                        frame: range.frame,
+                        color_sqrt: [1.0; 4],
+                        dist_power: range.dist_power,
+                        width,
+                        height,
+                        cam_near,
+                        cam_far,
+                        decal_centered: false,
+                    },
                 )?;
                 let req = build_apricot_request(&em.desc, &em.extra, false, 0, false);
                 let Some((vs_idx, ps_idx)) =
@@ -98,24 +100,26 @@ impl VfxRenderer {
                     .package(ApricotShpkKind::Powder)?
                     .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
-                    ctx,
                     &self.native_apricot,
-                    vs,
-                    ps,
-                    &em.desc,
-                    &em.tc1_srv,
-                    &em.extra,
-                    &self.white_srv,
-                    &self.flat_dist_srv,
-                    &self.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    dof_lut_override.map(|(srv, _, _)| srv),
-                    &self.samplers,
-                    point_clamp,
-                    linear_clamp,
+                    &ApricotBindArgs {
+                        ctx,
+                        vs,
+                        ps,
+                        desc: &em.desc,
+                        tc1_srv: &em.tc1_srv,
+                        extra: &em.extra,
+                        white_srv: &self.white_srv,
+                        flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                        flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                        depth_copy_srv,
+                        hdr_copy_srv,
+                        reflection_cube_srv,
+                        adapted_lum_srv,
+                        dof_lut_override: dof_lut_override.map(|(srv, _, _)| srv),
+                        samplers: &self.gpu_res.samplers,
+                        point_clamp,
+                        linear_clamp,
+                    },
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -145,7 +149,7 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        if !self.shape_ranges_scratch.is_empty() {
+        if !self.scratch.shape_ranges_scratch.is_empty() {
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
                 let stride = size_of::<ApricotShapeVertex>() as u32;
@@ -161,10 +165,10 @@ impl VfxRenderer {
                 ctx.RSSetState(rs_cull_none);
             }
             let mut last_spfr: Option<f32> = None;
-            for i in 0..self.shape_ranges_scratch.len() {
-                let range = self.shape_ranges_scratch[i];
+            for i in 0..self.scratch.shape_ranges_scratch.len() {
+                let range = self.scratch.shape_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
-                let bs = self.blend_states.get(&em.desc, false);
+                let bs = self.gpu_res.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
@@ -173,22 +177,24 @@ impl VfxRenderer {
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
-                    em.desc.soft_particle_fade_range,
+                    em.desc.render.soft_particle_fade_range,
                     &mut last_spfr,
                 )?;
                 update_apricot_common_instance_cbs(
-                    ctx,
                     &self.native_apricot,
-                    &em.desc,
-                    Mat4::IDENTITY,
-                    range.frame,
-                    [1.0; 4],
-                    range.dist_power,
-                    width,
-                    height,
-                    cam_near,
-                    cam_far,
-                    false,
+                    &ApricotInstanceCbArgs {
+                        ctx,
+                        desc: &em.desc,
+                        world: Mat4::IDENTITY,
+                        frame: range.frame,
+                        color_sqrt: [1.0; 4],
+                        dist_power: range.dist_power,
+                        width,
+                        height,
+                        cam_near,
+                        cam_far,
+                        decal_centered: false,
+                    },
                 )?;
                 let req = build_apricot_request(&em.desc, &em.extra, false, 0, true);
                 let Some((vs_idx, ps_idx)) =
@@ -202,24 +208,26 @@ impl VfxRenderer {
                     .package(ApricotShpkKind::Shape)?
                     .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
-                    ctx,
                     &self.native_apricot,
-                    vs,
-                    ps,
-                    &em.desc,
-                    &em.tc1_srv,
-                    &em.extra,
-                    &self.white_srv,
-                    &self.flat_dist_srv,
-                    &self.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    dof_lut_override.map(|(srv, _, _)| srv),
-                    &self.samplers,
-                    point_clamp,
-                    linear_clamp,
+                    &ApricotBindArgs {
+                        ctx,
+                        vs,
+                        ps,
+                        desc: &em.desc,
+                        tc1_srv: &em.tc1_srv,
+                        extra: &em.extra,
+                        white_srv: &self.white_srv,
+                        flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                        flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                        depth_copy_srv,
+                        hdr_copy_srv,
+                        reflection_cube_srv,
+                        adapted_lum_srv,
+                        dof_lut_override: dof_lut_override.map(|(srv, _, _)| srv),
+                        samplers: &self.gpu_res.samplers,
+                        point_clamp,
+                        linear_clamp,
+                    },
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -275,7 +283,7 @@ impl VfxRenderer {
                 #[cfg(any(test, feature = "test-hooks"))]
                 let _trace = super::super::decal_trace::enter_command(false);
                 let dd = &self.decal_draws[cmd.dd_idx];
-                let bs = self.blend_states.get(&dd.desc, false);
+                let bs = self.gpu_res.blend_states.get(&dd.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -306,42 +314,46 @@ impl VfxRenderer {
                     &pack_apricot_mat4(inverse),
                 )?;
                 self.decal_frame.stats.hdr.cb_maps += update_apricot_common_instance_cbs(
-                    ctx,
                     &self.native_apricot,
-                    &dd.desc,
-                    cmd.world_mat,
-                    cmd.frame,
-                    cmd.color_sqrt,
-                    cmd.dist_power,
-                    width,
-                    height,
-                    cam_near,
-                    cam_far,
-                    true,
+                    &ApricotInstanceCbArgs {
+                        ctx,
+                        desc: &dd.desc,
+                        world: cmd.world_mat,
+                        frame: cmd.frame,
+                        color_sqrt: cmd.color_sqrt,
+                        dist_power: cmd.dist_power,
+                        width,
+                        height,
+                        cam_near,
+                        cam_far,
+                        decal_centered: true,
+                    },
                 )?;
                 let (vs, ps) = self
                     .native_apricot
                     .package(ApricotShpkKind::Decal)?
                     .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
-                    ctx,
                     &self.native_apricot,
-                    vs,
-                    ps,
-                    &dd.desc,
-                    &dd.tc1_srv,
-                    &dd.extra,
-                    &self.white_srv,
-                    &self.flat_dist_srv,
-                    &self.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    dof_lut_override.map(|(srv, _, _)| srv),
-                    &self.samplers,
-                    point_clamp,
-                    linear_clamp,
+                    &ApricotBindArgs {
+                        ctx,
+                        vs,
+                        ps,
+                        desc: &dd.desc,
+                        tc1_srv: &dd.tc1_srv,
+                        extra: &dd.extra,
+                        white_srv: &self.white_srv,
+                        flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                        flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                        depth_copy_srv,
+                        hdr_copy_srv,
+                        reflection_cube_srv,
+                        adapted_lum_srv,
+                        dof_lut_override: dof_lut_override.map(|(srv, _, _)| srv),
+                        samplers: &self.gpu_res.samplers,
+                        point_clamp,
+                        linear_clamp,
+                    },
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {

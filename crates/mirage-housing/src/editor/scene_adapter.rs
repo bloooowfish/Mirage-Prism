@@ -1,4 +1,3 @@
-use crate::db::{FullEstateData, FurnitureRow, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{
     AtmosphereSettings, EstateShellConfig, ExteriorSection, InteriorSection, PlacedObject,
     PresetDocument, PresetId, PresetMetadata, PresetSource, Transform3D, normalize_yaw,
@@ -7,36 +6,9 @@ use crate::editor::document::{
 use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ObjectId, ZoneScope,
 };
+pub use crate::housing_scene::input::{SceneInput, SceneInputObject};
 use crate::housing_scene::resolve_shell_territory;
-
-/// Unified scene build input bridged from either a `PresetDocument` or legacy `EstateData`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SceneInput {
-    pub territory_id: u16,
-    pub scope: ZoneScope,
-    pub size: HouseSize,
-    pub is_single_room: bool,
-    pub light_level: u8,
-    pub enable_ssao: bool,
-    pub interior: StoredHouseInterior,
-    pub exterior: StoredHouseExterior,
-    pub exterior_entrance: ExteriorEntrance,
-    pub exterior_surroundings: ExteriorSurroundings,
-    pub objects: Vec<SceneInputObject>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SceneInputObject {
-    pub id: ObjectId,
-    pub catalog_id: u16,
-    pub transform: Transform3D,
-    pub stain: u8,
-    pub material_item_key: u16,
-    pub sgb_state: u8,
-    pub object_data: crate::db::FurnitureObjectData,
-    pub hidden: bool,
-    pub vfx_disabled: bool,
-}
+use crate::model::{FullEstateData, FurnitureRow};
 
 impl SceneInput {
     pub fn from_preset(doc: &PresetDocument) -> Self {

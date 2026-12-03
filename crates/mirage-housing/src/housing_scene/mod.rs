@@ -2,6 +2,7 @@ pub mod estate;
 pub mod exterior;
 pub mod hook;
 pub mod ids;
+pub mod input;
 pub mod lighting;
 pub mod meadow;
 pub mod ward_terrain;
@@ -21,17 +22,17 @@ pub use self::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
 
+use self::input::{ObjectBuildSpec, SceneInput, SceneInputObject, compute_item_collision_radius};
 use crate::assets::env::load_zone_environment;
 use crate::assets::light_clip::{LayoutLightKey, LightClipTable};
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path};
-use crate::db::{EstateData, FurnitureRow, load_estate};
-use crate::editor::delta::ObjectBuildSpec;
-use crate::editor::scene_adapter::{SceneInput, SceneInputObject};
+use crate::db::load_estate;
 use crate::housing_assets::npc::{
     EmploymentNpcListTable, deterministic_idle_phase, load_employment_npc_lists,
 };
 use crate::housing_assets::{HousingAssetTables, yard_sgb_path};
+use crate::model::{EstateData, FurnitureRow};
 use crate::scene::builder::{ChildControllerMask, InheritanceContext, NoopBuildHook, SceneBuilder};
 use crate::scene::character::assemble::resolve_enpc_appearance_and_timeline;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
@@ -430,8 +431,6 @@ pub fn resolve_retail_collision_radius(
     scope: ZoneScope,
     catalog_id: u16,
 ) -> Option<f32> {
-    use crate::editor::shell_collision::compute_item_collision_radius;
-
     let sgb_path = match scope {
         ZoneScope::Interior => housing.furniture_sgb_path(catalog_id)?,
         ZoneScope::Exterior => housing.yard_object_sgb_path(catalog_id)?,

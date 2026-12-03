@@ -1,4 +1,14 @@
-use super::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use super::io::write_atomic;
+use super::{ATOMIC_SEQ, AUTOSAVE_DIR, PresetRepository, RECOVERY_EXT, RecoveryEntry};
+use crate::editor::document::{PresetDocument, PresetId};
 
 #[derive(Serialize, Deserialize)]
 struct RecoverySnapshot {

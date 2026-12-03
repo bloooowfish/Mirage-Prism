@@ -36,18 +36,21 @@ pub fn apply_envb_for_weather(
             }
         }
     }
-    env.lighting_keys.extend(collected.lighting_keys);
-    env.fake_specular_keys.extend(collected.fake_specular_keys);
-    env.tonemap_keys.extend(collected.tonemap_keys);
-    env.color_filter_keys.extend(collected.color_filter_keys);
-    env.fog_keys.extend(collected.fog_keys);
-    env.wind_keys.extend(collected.wind_keys);
-    env.glare.extend(collected.glare);
-    env.lightshaft_keys.extend(collected.lightshaft_keys);
-    env.rain_keys.extend(collected.rain_keys);
-    env.snow_keys.extend(collected.snow_keys);
-    sort_env_keys(env);
-    env.refresh_noon_summary();
+    env.active.lighting_keys.extend(collected.lighting_keys);
+    env.active
+        .fake_specular_keys
+        .extend(collected.fake_specular_keys);
+    env.active.tonemap_keys.extend(collected.tonemap_keys);
+    env.active
+        .color_filter_keys
+        .extend(collected.color_filter_keys);
+    env.active.fog_keys.extend(collected.fog_keys);
+    env.active.wind_keys.extend(collected.wind_keys);
+    env.active.glare.extend(collected.glare);
+    env.active.lightshaft_keys.extend(collected.lightshaft_keys);
+    env.active.rain_keys.extend(collected.rain_keys);
+    env.active.snow_keys.extend(collected.snow_keys);
+    env.active.sort_keys();
 }
 
 pub fn collect_zone_weather_candidates(
@@ -131,7 +134,7 @@ pub(super) fn extract_weather_preset_from_envb(
             }
         }
     }
-    sort_preset_keys(&mut preset);
+    preset.sort_keys();
     let raw_keys = parse_envb_global_lighting_for_owner(envb_bytes, owner_id);
     if !raw_keys.is_empty() {
         preset.lighting_keys = raw_keys;
@@ -144,8 +147,8 @@ impl ZoneEnvironment {
         if !self.weather_presets.is_empty() {
             return self.weather_presets.iter().map(|p| p.weather_id).collect();
         }
-        if self.active_weather_id != 0 {
-            vec![self.active_weather_id]
+        if self.active.weather_id != 0 {
+            vec![self.active.weather_id]
         } else {
             Vec::new()
         }
@@ -160,7 +163,7 @@ impl ZoneEnvironment {
             return false;
         };
         let target_slot = self.weather_presets[idx].slot;
-        if self.active_weather_id == weather_id && self.active_weather_slot == target_slot {
+        if self.active.weather_id == weather_id && self.active.slot == target_slot {
             return false;
         }
         let preset = self.weather_presets[idx].clone();
@@ -169,31 +172,20 @@ impl ZoneEnvironment {
     }
 
     pub(super) fn apply_weather_preset(&mut self, preset: &ZoneWeatherPreset) {
-        self.active_weather_slot = preset.slot;
-        self.active_weather_id = preset.weather_id;
-        self.sky_set_id = preset.sky_set_id;
-        self.sky_sh_samples.clone_from(&preset.sky_sh_samples);
-        self.sky_sh_r = preset.sky_sh_r;
-        self.sky_sh_g = preset.sky_sh_g;
-        self.sky_sh_b = preset.sky_sh_b;
-        if preset.has_amb {
-            self.sky_vis_sh_l0 = preset.sky_vis_sh_l0;
-            self.amb_keyframes = preset.amb_keyframes.clone();
-            self.ambient_sh_r = preset.ambient_sh_r;
-            self.ambient_sh_g = preset.ambient_sh_g;
-            self.ambient_sh_b = preset.ambient_sh_b;
+        let prev_sky_vis = self.active.sky_vis_sh_l0;
+        let prev_amb_kf = std::mem::take(&mut self.active.amb_keyframes);
+        let prev_sh_r = self.active.ambient_sh_r;
+        let prev_sh_g = self.active.ambient_sh_g;
+        let prev_sh_b = self.active.ambient_sh_b;
+
+        self.active = preset.clone();
+        if !preset.has_amb {
+            self.active.sky_vis_sh_l0 = prev_sky_vis;
+            self.active.amb_keyframes = prev_amb_kf;
+            self.active.ambient_sh_r = prev_sh_r;
+            self.active.ambient_sh_g = prev_sh_g;
+            self.active.ambient_sh_b = prev_sh_b;
         }
-        self.lighting_keys = preset.lighting_keys.clone();
-        self.fake_specular_keys = preset.fake_specular_keys.clone();
-        self.tonemap_keys = preset.tonemap_keys.clone();
-        self.color_filter_keys = preset.color_filter_keys.clone();
-        self.fog_keys = preset.fog_keys.clone();
-        self.wind_keys = preset.wind_keys.clone();
-        self.glare.clone_from(&preset.glare);
-        self.lightshaft_keys = preset.lightshaft_keys.clone();
-        self.rain_keys = preset.rain_keys.clone();
-        self.snow_keys = preset.snow_keys.clone();
-        self.refresh_noon_summary();
 
         for sp in &mut self.env_spaces {
             if let Some(slot_data) = pick_amb_slot(&sp.amb_slots, preset.slot) {
@@ -207,27 +199,6 @@ impl ZoneEnvironment {
                 sub.select_weather(preset.weather_id);
             }
         }
-    }
-
-    pub(super) fn refresh_noon_summary(&mut self) {
-        let eval = self.evaluate(12.0);
-        self.sunlight_color_linear = eval.key_light_rgb;
-        self.sunlight_intensity = eval.key_light_intensity;
-        self.ambient_scale = eval.ambient_scale;
-        self.ambient_saturation = eval.ambient_saturation;
-        self.tonemap_curve_blend = eval.tonemap_curve_blend;
-        self.tonemap_blend = eval.tonemap_blend;
-        self.tonemap_adapt_rate = eval.tonemap_adapt_rate;
-        self.tonemap_key_lum = eval.tonemap_key_lum;
-        self.tonemap_min_exp = eval.tonemap_min_exp;
-        self.tonemap_max_exp = eval.tonemap_max_exp;
-        self.tonemap_exposure = 1.0;
-        self.color_filter_strength = eval.color_filter_strength;
-        self.color_filter_saturation = eval.color_filter_saturation;
-        self.color_filter_brightness = eval.color_filter_brightness;
-        self.color_filter_contrast = eval.color_filter_contrast;
-        self.color_filter_black_point = eval.color_filter_black_point;
-        self.color_filter_white_point = eval.color_filter_white_point;
     }
 }
 
@@ -269,57 +240,28 @@ fn collect_timeline_element(data: &EnvTimelineElement, out: &mut ZoneWeatherPres
     }
 }
 
-fn sort_preset_keys(preset: &mut ZoneWeatherPreset) {
-    preset.glare.sort();
-    preset
-        .lighting_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .fake_specular_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .tonemap_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .color_filter_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .fog_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .wind_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .lightshaft_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .rain_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
-        .snow_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-}
-
-fn sort_env_keys(env: &mut ZoneEnvironment) {
-    env.glare.sort();
-    env.lighting_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.fake_specular_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.tonemap_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.color_filter_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.fog_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.wind_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.lightshaft_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.rain_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.snow_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+impl ZoneWeatherPreset {
+    pub(super) fn sort_keys(&mut self) {
+        self.glare.sort();
+        self.lighting_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.fake_specular_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.tonemap_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.color_filter_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.fog_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.wind_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.lightshaft_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.rain_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        self.snow_keys
+            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    }
 }
 
 fn collect_global_lighting(

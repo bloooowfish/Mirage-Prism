@@ -10,7 +10,7 @@ use crate::housing_assets::HousingAssetTables;
 use crate::housing_live::HousingLiveRuntime;
 use crate::housing_scene::ids::{FixtureSlot, HouseSize, SceneOwner, ZoneScope};
 use crate::renderer::dynamic_scene::test_failures::{FailurePoint, fail_next};
-use crate::renderer::{RenderOptions, Renderer, camera::Camera};
+use crate::renderer::{AtmosphereOptions, RenderOptions, Renderer, camera::Camera};
 use crate::tests::fixtures::game_dir;
 
 struct Fixture {
@@ -152,7 +152,10 @@ impl Fixture {
         self.renderer.render(
             &Camera::default(),
             RenderOptions {
-                is_indoor: true,
+                atmosphere: AtmosphereOptions {
+                    is_indoor: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )?;
@@ -319,7 +322,7 @@ fn stage3_missing_second_required_mount_rejects_entire_fixture() -> Result<()> {
     f.live.fixture_mounts = vec![good.clone(), bad];
     let owner = SceneOwner::Fixture(slot).to_owner_tag();
     let before = f.renderer.owner_instance_count(owner);
-    let collision = f.renderer.shell_collision().triangles.clone();
+    let collision = f.live.shell_collision().triangles.clone();
     assert!(before > 0);
     let change = SceneDelta::SetFixtureStyle {
         slot,
@@ -337,7 +340,7 @@ fn stage3_missing_second_required_mount_rejects_entire_fixture() -> Result<()> {
             .is_err()
     );
     assert_eq!(f.renderer.owner_instance_count(owner), before);
-    assert_eq!(f.renderer.shell_collision().triangles, collision);
+    assert_eq!(f.live.shell_collision().triangles, collision);
     f.live.fixture_mounts = vec![good];
     f.live
         .apply_scene_deltas(&mut f.renderer, &mut f.assets, &[change], None)?;
