@@ -326,7 +326,8 @@ fn draw_sidebar_nav(
     sb_ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
         ui.set_width(ui.available_width());
         let exit_text = lang.t("options.footer.exit_app");
-        if theme::toned_button(ui, exit_text, ButtonTone::Danger, false, true).clicked() {
+        if theme::toned_button_full_width(ui, exit_text, ButtonTone::Danger, false, true).clicked()
+        {
             actions
                 .editor_commands
                 .push(SettingsCmd::RequestExitApp.into());

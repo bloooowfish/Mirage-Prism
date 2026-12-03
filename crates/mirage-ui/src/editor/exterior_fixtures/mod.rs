@@ -336,7 +336,7 @@ fn draw_plot_and_united_card(
                     .color(GLASS_MUTED),
             );
             ui.add_space(theme::sp::XS);
-            if let Some(action) = draw_united_exterior_picker(ui, size, None, state, data) {
+            if let Some(action) = draw_united_exterior_picker(ui, size, state, data) {
                 match action {
                     UnitedPickerAction::Apply(part_ids) => {
                         bag.fixtures.apply_united_parts(part_ids);

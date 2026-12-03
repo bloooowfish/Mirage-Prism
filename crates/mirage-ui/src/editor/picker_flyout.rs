@@ -4,9 +4,33 @@ use crate::i18n::UiLanguage;
 
 use super::icons::IconKind;
 use super::theme::{self, ButtonTone};
-use super::{EditorUiContext, paint_icon_tile, paint_none_tile};
+use super::{EditorUiContext, paint_icon_tile};
 
 pub(crate) const PICKER_ROW_SCROLL_GAP: f32 = 6.0;
+const FLYOUT_CHROME_H: f32 = 132.0;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LiveHudFlyoutLayout {
+    pub frame_nr: u64,
+    pub outliner_card: Option<Rect>,
+    pub inspector_card: Option<Rect>,
+    pub right_panel: Option<Rect>,
+    pub active_bottom_overlay_id: Option<egui::Id>,
+}
+
+fn live_hud_layout_id() -> egui::Id {
+    egui::Id::new("mp_live_hud_flyout_layout")
+}
+
+pub(crate) fn set_live_hud_flyout_layout(ctx: &egui::Context, layout: LiveHudFlyoutLayout) {
+    ctx.data_mut(|d| d.insert_temp(live_hud_layout_id(), layout));
+}
+
+fn live_hud_flyout_layout(ctx: &egui::Context) -> Option<LiveHudFlyoutLayout> {
+    let frame_nr = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<LiveHudFlyoutLayout>(live_hud_layout_id()))
+        .filter(|l| l.frame_nr == frame_nr)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FlyoutAnchor {
@@ -27,10 +51,37 @@ pub(crate) struct FlyoutSpec<'a> {
 pub(crate) struct PickerListRow<'a> {
     pub row_h: f32,
     pub icon_side: f32,
-    pub icon: Option<u32>,
+    pub icon_id: u32,
     pub label: &'a str,
     pub tooltip: &'a str,
     pub selected: bool,
+}
+
+pub(crate) fn compute_inspector_left_placement(
+    ui: &egui::Ui,
+    trigger_rect: Rect,
+    outer_w: f32,
+) -> (Pos2, Align2, f32) {
+    let screen = ui.ctx().screen_rect();
+    let edge = 8.0_f32;
+    let gap = 8.0_f32;
+    let min_top = screen.top() + 48.0;
+    let live_insp = live_hud_flyout_layout(ui.ctx()).and_then(|_| {
+        ui.ctx()
+            .memory(|m| m.area_rect(egui::Id::new("mp_hud_inspector_card")))
+    });
+    let insp = live_insp.unwrap_or(trigger_rect);
+    let max_bottom = (screen.bottom() - edge).max(min_top + 180.0);
+    let flyout_right =
+        (insp.left() - gap).max((screen.left() + edge + outer_w).min(screen.right() - edge));
+    let flyout_bottom = insp.bottom().max(min_top + 320.0).min(max_bottom);
+    let avail_h = (flyout_bottom - min_top).max(180.0);
+    let scroll_max_h = (avail_h - FLYOUT_CHROME_H).clamp(140.0, 360.0);
+    (
+        Pos2::new(flyout_right, flyout_bottom),
+        Align2::RIGHT_BOTTOM,
+        scroll_max_h,
+    )
 }
 
 pub(crate) fn compute_bottom_overlay_flyout_placement(
@@ -43,37 +94,27 @@ pub(crate) fn compute_bottom_overlay_flyout_placement(
     let gap = 8.0_f32;
     let min_top = screen.top() + 48.0;
 
-    let panel_rect = ui.ctx().memory(|m| {
-        m.area_rect(egui::Id::new("mp_hud_bottom_overlay_fixtures"))
-            .or_else(|| m.area_rect(egui::Id::new("mp_hud_bottom_overlay")))
-    });
-    if let Some(panel) = panel_rect
+    if let Some(live) = live_hud_flyout_layout(ui.ctx())
+        && let Some(overlay_id) = live.active_bottom_overlay_id
+        && let Some(panel) = ui.ctx().memory(|m| m.area_rect(overlay_id))
         && panel.contains(trigger_rect.center())
     {
         let right_x = panel.right() + gap;
-        let right_blocker = ui.ctx().memory(|m| {
-            m.area_rect(egui::Id::new("mp_hud_inspector_card"))
-                .or_else(|| m.area_rect(egui::Id::new("mp_hud_right_panel")))
-        });
+        let right_blocker = live.inspector_card.or(live.right_panel);
         let right_limit = right_blocker.map_or(screen.right() - edge, |r| {
             (r.left() - gap).min(screen.right() - edge)
         });
 
-        let top_blocker = ui.ctx().memory(|m| {
-            [
-                egui::Id::new("mp_hud_outliner_card"),
-                egui::Id::new("mp_hud_right_panel"),
-            ]
+        let top_blocker = [live.outliner_card, live.right_panel]
             .into_iter()
-            .filter_map(|id| m.area_rect(id))
+            .flatten()
             .filter(|r| r.right() > right_x && r.left() < right_x + outer_w)
             .map(|r| r.bottom() + gap)
-            .fold(min_top, f32::max)
-        });
+            .fold(min_top, f32::max);
 
         let avail_right_h = panel.bottom() - top_blocker;
         if right_x + outer_w <= right_limit && avail_right_h >= 220.0 {
-            let scroll_max_h = (avail_right_h - 116.0).clamp(96.0, 340.0);
+            let scroll_max_h = (avail_right_h - FLYOUT_CHROME_H).clamp(96.0, 340.0);
             return (
                 Pos2::new(right_x, panel.bottom()),
                 Align2::LEFT_BOTTOM,
@@ -81,13 +122,17 @@ pub(crate) fn compute_bottom_overlay_flyout_placement(
             );
         }
 
-        let x = trigger_rect.left().clamp(
-            screen.left() + edge,
-            (screen.right() - outer_w - edge).max(screen.left() + edge),
-        );
         let bottom_y = (panel.top() - gap).max(min_top + 180.0);
+        let above_right_limit = [live.outliner_card, live.inspector_card, live.right_panel]
+            .into_iter()
+            .flatten()
+            .filter(|r| r.top() < bottom_y)
+            .map(|r| r.left() - gap)
+            .fold(screen.right() - edge, f32::min);
+        let max_x = (above_right_limit - outer_w).max(screen.left() + edge);
+        let x = trigger_rect.left().clamp(screen.left() + edge, max_x);
         let avail_h = (bottom_y - min_top).max(160.0);
-        let scroll_max_h = (avail_h - 116.0).clamp(96.0, 320.0);
+        let scroll_max_h = (avail_h - FLYOUT_CHROME_H).clamp(96.0, 320.0);
         return (Pos2::new(x, bottom_y), Align2::LEFT_BOTTOM, scroll_max_h);
     }
 
@@ -98,14 +143,14 @@ pub(crate) fn compute_bottom_overlay_flyout_placement(
     let space_below = (screen.bottom() - edge - trigger_rect.bottom()).max(0.0);
     let space_above = (trigger_rect.top() - (screen.top() + edge)).max(0.0);
     if space_below < 260.0 && space_above > space_below {
-        let scroll_max_h = (space_above - 116.0).clamp(96.0, 300.0);
+        let scroll_max_h = (space_above - FLYOUT_CHROME_H).clamp(96.0, 300.0);
         (
             Pos2::new(x, trigger_rect.top() - 4.0),
             Align2::LEFT_BOTTOM,
             scroll_max_h,
         )
     } else {
-        let scroll_max_h = (space_below - 116.0).clamp(96.0, 300.0);
+        let scroll_max_h = (space_below - FLYOUT_CHROME_H).clamp(96.0, 300.0);
         (
             Pos2::new(x, trigger_rect.bottom() + 4.0),
             Align2::LEFT_TOP,
@@ -121,33 +166,13 @@ fn compute_flyout_placement(
     inner_w: f32,
 ) -> (Pos2, Align2, f32) {
     let outer_w = inner_w + theme::sp::L * 2.0;
-    let screen = ui.ctx().screen_rect();
-    let edge = 8.0_f32;
-    let gap = 8.0_f32;
-    let min_top = screen.top() + 48.0;
-
     if anchor == FlyoutAnchor::InspectorLeft {
-        let insp = ui
-            .ctx()
-            .memory(|m| m.area_rect(egui::Id::new("mp_hud_inspector_card")))
-            .unwrap_or(trigger_rect);
-        let max_bottom = (screen.bottom() - edge).max(min_top + 180.0);
-        let flyout_right =
-            (insp.left() - gap).max((screen.left() + edge + outer_w).min(screen.right() - edge));
-        let flyout_bottom = insp.bottom().max(min_top + 320.0).min(max_bottom);
-        let avail_h = (flyout_bottom - min_top).max(180.0);
-        let scroll_max_h = (avail_h - 124.0).clamp(140.0, 360.0);
-        return (
-            Pos2::new(flyout_right, flyout_bottom),
-            Align2::RIGHT_BOTTOM,
-            scroll_max_h,
-        );
+        return compute_inspector_left_placement(ui, trigger_rect, outer_w);
     }
-
     compute_bottom_overlay_flyout_placement(ui, trigger_rect, outer_w)
 }
 
-fn draw_picker_flyout_header(ui: &mut egui::Ui, title: &str, lang: UiLanguage) -> bool {
+pub(crate) fn draw_picker_flyout_header(ui: &mut egui::Ui, title: &str, lang: UiLanguage) -> bool {
     let mut close = false;
     egui::Sides::new().show(
         ui,
@@ -285,19 +310,14 @@ pub(crate) fn draw_picker_list_row(
         Pos2::new(rect.left() + 4.0 + row.icon_side * 0.5, rect.center().y),
         Vec2::splat(row.icon_side),
     );
-    match row.icon {
-        Some(icon_id) => {
-            paint_icon_tile(
-                ui.painter(),
-                data.icon_atlas,
-                data.icon_atlas_texture_id,
-                data.frame_index,
-                icon_id,
-                icon_rect,
-            );
-        }
-        None => paint_none_tile(ui.painter(), icon_rect),
-    }
+    paint_icon_tile(
+        ui.painter(),
+        data.icon_atlas,
+        data.icon_atlas_texture_id,
+        data.frame_index,
+        row.icon_id,
+        icon_rect,
+    );
 
     let text_left = icon_rect.right() + 6.0;
     let text_clip = Rect::from_min_max(

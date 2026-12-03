@@ -154,6 +154,7 @@
   "cmd.trash_purged": "完全に削除しました。",
   "cmd.trash_restore_failed": "ゴミ箱から復元できませんでした。",
   "cmd.trash_restored": "復元完了: {name}",
+  "common.no_search_results": "一致する結果がありません。",
   "designs.actions_tip": "デザイン操作",
   "designs.cancel": "キャンセル",
   "designs.card_group_badge": "{count}個・グループ",

@@ -59,6 +59,10 @@ impl EditorRuntime {
         let ptr_btn = mouse_to_pointer_btn(btn);
         let event = if down {
             let ui_wants_pointer = ctx.ui.wants_pointer_at(px);
+            if !ui_wants_pointer {
+                ctx.ui.close_open_popup();
+                self.ui_state.dismiss_context_menus();
+            }
             let (gizmo_hit, object_hit) = if self.viewport.arbitrator.mode() == WorkspaceMode::Edit
                 && !ui_wants_pointer
                 && btn == MouseBtn::Left

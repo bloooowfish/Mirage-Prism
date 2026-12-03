@@ -80,6 +80,9 @@ pub(super) fn draw_material_slot_editor(
     }
     let mut just_opened = false;
     if resp.clicked() {
+        if !was_open {
+            state.inspector.material_search.clear();
+        }
         ui.memory_mut(|m| m.toggle_popup(popup_id));
         just_opened = !was_open;
     }
@@ -95,66 +98,21 @@ pub(super) fn draw_material_slot_editor(
         just_opened,
     };
     show_picker_flyout(ui, &resp, &flyout_spec, |ui, scroll_max_h| {
-        draw_flyout_search_box(
+        let content_spec = MaterialFlyoutSpec {
+            current_key: obj.material_item_key,
+            empty_lbl,
+            row_h,
+            icon_side,
+            scroll_max_h,
+            lang,
+        };
+        next_key = draw_material_slot_flyout_contents(
             ui,
+            &content_spec,
+            choices,
             &mut state.inspector.material_search,
-            lang.t("inspector.material_search_hint"),
-            lang.t("dye.clear_search"),
+            data,
         );
-        if theme::icon_text_full_width_button(
-            ui,
-            obj.material_item_key == 0,
-            IconKind::NoDye,
-            empty_lbl,
-            theme::GLASS_MUTED,
-            empty_lbl,
-        )
-        .clicked()
-        {
-            next_key = Some(0);
-        }
-        theme::hairline(ui);
-
-        let q = fold_text(&state.inspector.material_search);
-        let filtered: Vec<&MaterialChoiceEntry> = choices
-            .iter()
-            .filter(|m| {
-                matches_item_id_query(
-                    &m.name_folded,
-                    &m.alias_folded,
-                    &m.chosung,
-                    u32::from(m.vase_flower_row_id),
-                    &q,
-                )
-            })
-            .collect();
-
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
-            theme::VScroll::new("mp_insp_material_scroll")
-                .max_height(scroll_max_h)
-                .auto_shrink([false, true])
-                .show_rows(ui, row_h, filtered.len(), |ui, range| {
-                    ui.set_min_width(ui.available_width());
-                    for entry in &filtered[range] {
-                        let key = entry.vase_flower_row_id;
-                        if draw_picker_list_row(
-                            ui,
-                            data,
-                            PickerListRow {
-                                row_h,
-                                icon_side,
-                                icon: Some(entry.icon_id),
-                                label: &entry.name,
-                                tooltip: &entry.name,
-                                selected: obj.material_item_key == key,
-                            },
-                        ) {
-                            next_key = Some(key);
-                        }
-                    }
-                });
-        });
     });
 
     if let Some(key) = next_key
@@ -170,6 +128,91 @@ pub(super) fn draw_material_slot_editor(
             .into(),
         );
     }
+}
+
+struct MaterialFlyoutSpec<'a> {
+    current_key: u16,
+    empty_lbl: &'a str,
+    row_h: f32,
+    icon_side: f32,
+    scroll_max_h: f32,
+    lang: crate::i18n::UiLanguage,
+}
+
+fn draw_material_slot_flyout_contents(
+    ui: &mut egui::Ui,
+    spec: &MaterialFlyoutSpec<'_>,
+    choices: &[MaterialChoiceEntry],
+    search: &mut String,
+    data: &mut EditorUiContext<'_>,
+) -> Option<u16> {
+    draw_flyout_search_box(
+        ui,
+        search,
+        spec.lang.t("inspector.material_search_hint"),
+        spec.lang.t("dye.clear_search"),
+    );
+    let mut next_key = None;
+    if theme::icon_text_full_width_button(
+        ui,
+        spec.current_key == 0,
+        IconKind::NoDye,
+        spec.empty_lbl,
+        theme::GLASS_MUTED,
+        spec.empty_lbl,
+    )
+    .clicked()
+    {
+        next_key = Some(0);
+    }
+    theme::hairline(ui);
+
+    let q = fold_text(search);
+    let filtered: Vec<&MaterialChoiceEntry> = choices
+        .iter()
+        .filter(|m| {
+            matches_item_id_query(
+                &m.name_folded,
+                &m.alias_folded,
+                &m.chosung,
+                u32::from(m.vase_flower_row_id),
+                &q,
+            )
+        })
+        .collect();
+
+    if filtered.is_empty() && !q.is_empty() {
+        ui.colored_label(theme::GLASS_MUTED, spec.lang.t("common.no_search_results"));
+        return next_key;
+    }
+
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
+        theme::VScroll::new("mp_insp_material_scroll")
+            .max_height(spec.scroll_max_h)
+            .auto_shrink([false, true])
+            .show_rows(ui, spec.row_h, filtered.len(), |ui, range| {
+                ui.set_min_width(ui.available_width());
+                for entry in &filtered[range] {
+                    let key = entry.vase_flower_row_id;
+                    if draw_picker_list_row(
+                        ui,
+                        data,
+                        PickerListRow {
+                            row_h: spec.row_h,
+                            icon_side: spec.icon_side,
+                            icon_id: entry.icon_id,
+                            label: &entry.name,
+                            tooltip: &entry.name,
+                            selected: spec.current_key == key,
+                        },
+                    ) {
+                        next_key = Some(key);
+                    }
+                }
+            });
+    });
+    next_key
 }
 
 /// Paints the leading icon of a picker field: the chosen item's icon, or the none tile.

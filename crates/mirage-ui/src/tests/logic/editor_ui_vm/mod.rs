@@ -3,8 +3,9 @@ mod drawer_matrix;
 #[path = "../ward_plot_edits.rs"]
 mod ward_plot_edits;
 
-mod catalog_and_dye;
+mod catalog;
 mod designs_presets_theme;
+mod dye_picker;
 mod fixtures_and_ward;
 mod helpers;
 mod hud_and_dock_layout;
@@ -13,6 +14,7 @@ mod matrix_and_zero_clip;
 mod options_and_keybinds;
 mod outliner_groups;
 mod outliner_rows;
+mod picker_flyouts;
 mod top_bar_and_scroll;
 mod validation_and_gizmo;
 mod workspace_and_prefs;

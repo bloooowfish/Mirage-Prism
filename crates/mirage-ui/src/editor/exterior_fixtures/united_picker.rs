@@ -11,7 +11,7 @@ use super::super::picker_flyout::{
     show_picker_flyout,
 };
 use super::super::theme::{self, Thumb};
-use super::super::{EditorUiContext, EditorUiState, GLASS_MUTED, draw_icon_tile};
+use super::super::{EditorUiContext, EditorUiState, GLASS_MUTED};
 
 pub(super) enum UnitedPickerAction {
     Apply([u32; 8]),
@@ -49,47 +49,11 @@ pub(super) fn draw_united_lock_badge(ui: &mut egui::Ui, lang: UiLanguage) {
 pub(super) fn draw_united_exterior_picker(
     ui: &mut egui::Ui,
     size: HouseSize,
-    active_united: Option<(&str, u32)>,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) -> Option<UnitedPickerAction> {
-    let ctrl_h = theme::control_h(ui);
-    let gap = theme::sp::S;
-    if let Some((active_name, active_icon)) = active_united {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            draw_icon_tile(
-                ui,
-                data.icon_atlas,
-                data.icon_atlas_texture_id,
-                data.frame_index,
-                active_icon,
-                Vec2::splat(ctrl_h),
-            );
-            let btn_w = ui.available_width().max(48.0);
-            draw_united_exterior_picker_sized(
-                ui,
-                "mp_ext_united_picker",
-                size,
-                Some((active_name, active_icon)),
-                btn_w,
-                state,
-                data,
-            )
-        })
-        .inner
-    } else {
-        let btn_w = ui.available_width().max(64.0);
-        draw_united_exterior_picker_sized(
-            ui,
-            "mp_ext_united_picker",
-            size,
-            None,
-            btn_w,
-            state,
-            data,
-        )
-    }
+    let btn_w = ui.available_width().max(64.0);
+    draw_united_exterior_picker_sized(ui, "mp_ext_united_picker", size, None, btn_w, state, data)
 }
 
 pub(super) fn draw_united_exterior_picker_sized(
@@ -135,7 +99,7 @@ pub(super) fn draw_united_exterior_picker_sized(
         let popup_spec = UnitedPopupSpec {
             popup_id,
             plot_size,
-            has_active_united: active_united.is_some(),
+            active_name: active_united.map(|(name, _)| name),
             row_h,
             icon_side,
             scroll_max_h,
@@ -151,10 +115,10 @@ pub(super) fn draw_united_exterior_picker_sized(
     action
 }
 
-struct UnitedPopupSpec {
+struct UnitedPopupSpec<'a> {
     popup_id: egui::Id,
     plot_size: Option<u8>,
-    has_active_united: bool,
+    active_name: Option<&'a str>,
     row_h: f32,
     icon_side: f32,
     scroll_max_h: f32,
@@ -162,7 +126,7 @@ struct UnitedPopupSpec {
 
 fn show_united_popup_contents(
     ui: &mut egui::Ui,
-    spec: UnitedPopupSpec,
+    spec: UnitedPopupSpec<'_>,
     search: &mut String,
     lang: UiLanguage,
     data: &mut EditorUiContext<'_>,
@@ -170,11 +134,12 @@ fn show_united_popup_contents(
     let UnitedPopupSpec {
         popup_id,
         plot_size,
-        has_active_united,
+        active_name,
         row_h,
         icon_side,
         scroll_max_h,
     } = spec;
+    let has_active_united = active_name.is_some();
     draw_flyout_search_box(
         ui,
         search,
@@ -210,6 +175,11 @@ fn show_united_popup_contents(
         search,
     );
 
+    if filtered.is_empty() && !search.trim().is_empty() {
+        ui.colored_label(GLASS_MUTED, lang.t("common.no_search_results"));
+        return None;
+    }
+
     let mut picked: Option<UnitedPickerAction> = None;
     theme::VScroll::new((popup_id, "scroll"))
         .max_height(scroll_max_h)
@@ -224,10 +194,10 @@ fn show_united_popup_contents(
                     PickerListRow {
                         row_h,
                         icon_side,
-                        icon: Some(entry.icon_id),
+                        icon_id: entry.icon_id,
                         label: &entry.name,
                         tooltip: &entry.name,
-                        selected: false,
+                        selected: active_name.is_some_and(|n| n == entry.name),
                     },
                 ) && let Some(parts) = entry.united_part_ids
                 {

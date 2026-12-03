@@ -109,6 +109,14 @@ pub(crate) fn draw_floating_hud_measured(
         right_panel: None,
     };
 
+    super::picker_flyout::set_live_hud_flyout_layout(
+        ctx,
+        super::picker_flyout::LiveHudFlyoutLayout {
+            frame_nr: ctx.cumulative_pass_nr(),
+            ..Default::default()
+        },
+    );
+
     if state.dock.right_dock_open {
         if active_right_tab == RightDockTab::Scene {
             docks::draw_right_scene_cards(ctx, &right_slots, state, data, commands, &mut rects);
@@ -127,6 +135,24 @@ pub(crate) fn draw_floating_hud_measured(
             );
         }
     }
+
+    let active_bottom_overlay_id = state.dock.bottom_dock_open.then(|| {
+        egui::Id::new(if state.dock.bottom_tab == BottomDockTab::Fixtures {
+            "mp_hud_bottom_overlay_fixtures"
+        } else {
+            "mp_hud_bottom_overlay"
+        })
+    });
+    super::picker_flyout::set_live_hud_flyout_layout(
+        ctx,
+        super::picker_flyout::LiveHudFlyoutLayout {
+            frame_nr: ctx.cumulative_pass_nr(),
+            outliner_card: rects.outliner_card,
+            inspector_card: rects.inspector_card,
+            right_panel: rects.right_panel,
+            active_bottom_overlay_id,
+        },
+    );
 
     let actual_right_hud_bottom = rects
         .inspector_card

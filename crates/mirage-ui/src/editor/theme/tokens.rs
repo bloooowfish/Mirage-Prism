@@ -106,7 +106,7 @@ pub fn hud_bg_with_opacity(opacity: f32) -> Color32 {
 }
 
 pub fn overlay_bg_with_opacity(opacity: f32) -> Color32 {
-    let eff = (crate::settings::clamp_panel_opacity(opacity) + 0.05).min(0.98);
+    let eff = (crate::settings::clamp_panel_opacity(opacity) + 0.05).min(1.0);
     let a = (eff * 255.0).round().clamp(0.0, 255.0) as u8;
     rgba_glass(11, 14, 21, a)
 }

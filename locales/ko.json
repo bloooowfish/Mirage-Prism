@@ -154,6 +154,7 @@
   "cmd.trash_purged": "영구 삭제 완료",
   "cmd.trash_restore_failed": "휴지통에서 복원하지 못했습니다.",
   "cmd.trash_restored": "복원 완료: {name}",
+  "common.no_search_results": "일치하는 항목이 없습니다.",
   "designs.actions_tip": "디자인 작업",
   "designs.cancel": "취소",
   "designs.card_group_badge": "{count}개 · 그룹",

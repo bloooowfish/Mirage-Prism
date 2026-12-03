@@ -154,6 +154,7 @@
   "cmd.trash_purged": "Permanently deleted.",
   "cmd.trash_restore_failed": "Failed to restore from Trash.",
   "cmd.trash_restored": "Restored: {name}",
+  "common.no_search_results": "No matching results.",
   "designs.actions_tip": "Design actions",
   "designs.cancel": "Cancel",
   "designs.card_group_badge": "{count} · Group",

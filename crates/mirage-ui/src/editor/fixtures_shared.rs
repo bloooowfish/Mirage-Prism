@@ -402,6 +402,11 @@ pub(super) fn draw_fixture_picker_popup_contents(
         search,
     );
 
+    if filtered.is_empty() && !search.trim().is_empty() {
+        ui.colored_label(GLASS_MUTED, lang.t("common.no_search_results"));
+        return changed;
+    }
+
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = theme::sp::XS + 1.0;
         theme::VScroll::new((id_salt, "scroll"))
@@ -418,7 +423,7 @@ pub(super) fn draw_fixture_picker_popup_contents(
                         PickerListRow {
                             row_h,
                             icon_side,
-                            icon: Some(entry.icon_id),
+                            icon_id: entry.icon_id,
                             label: &entry.name,
                             tooltip: &tip,
                             selected: *current_id == entry.fixture_id,

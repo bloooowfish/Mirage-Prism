@@ -353,6 +353,11 @@ fn draw_aquarium_fish_flyout_contents(
         })
         .collect();
 
+    if list.is_empty() && !q.is_empty() {
+        ui.colored_label(theme::GLASS_MUTED, spec.lang.t("common.no_search_results"));
+        return changed;
+    }
+
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
         theme::VScroll::new(("mp_aq_fish_scroll", spec.slot))
@@ -362,18 +367,20 @@ fn draw_aquarium_fish_flyout_contents(
                 ui.set_min_width(ui.available_width());
                 for fish in &list[range] {
                     let label = format!("{} (S{})", fish.name, fish.size);
+                    let is_selected =
+                        *fish_item_id == fish.item_id || *fish_item_id == fish.fish_id;
                     if draw_picker_list_row(
                         ui,
                         data,
                         PickerListRow {
                             row_h: spec.row_h,
                             icon_side: spec.icon_side,
-                            icon: Some(fish.icon_id),
+                            icon_id: fish.icon_id,
                             label: &label,
                             tooltip: &label,
-                            selected: *fish_item_id == fish.item_id,
+                            selected: is_selected,
                         },
-                    ) && *fish_item_id != fish.item_id
+                    ) && !is_selected
                     {
                         *fish_item_id = fish.item_id;
                         changed = true;

@@ -167,6 +167,14 @@ impl UiOverlay {
         self.visible && self.input.focused && self.ctx.wants_keyboard_input()
     }
 
+    pub fn close_open_popup(&mut self) -> bool {
+        if !self.visible || !self.ctx.memory(|m| m.any_popup_open()) {
+            return false;
+        }
+        self.ctx.memory_mut(|m| m.close_popup());
+        true
+    }
+
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         self.input.move_to([x, y], self.pixels_per_point);
     }
