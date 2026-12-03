@@ -1,6 +1,8 @@
 mod actions;
 pub(crate) use crate::editor::arbitration;
 pub(crate) mod autosave;
+#[cfg(test)]
+mod capture_tests;
 pub(crate) mod clipboard;
 mod device_recovery;
 mod drag;
@@ -14,8 +16,6 @@ pub(crate) use native::detect_win32_ui_lang_id;
 pub(crate) mod onboarding;
 pub(crate) mod recovery_state;
 pub(crate) mod settings_writer;
-#[cfg(test)]
-mod stage2_capture_tests;
 mod timing;
 mod title;
 mod wndproc;

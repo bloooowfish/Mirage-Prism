@@ -148,7 +148,7 @@ impl EditFixture {
 }
 
 mod commands_and_presets;
+mod incremental_publish;
+mod recovery_and_prefs;
 #[path = "../recovery_diagnostics.rs"]
 mod recovery_diagnostics;
-mod stage3;
-mod stage5;

@@ -10,7 +10,7 @@ use crate::tests::fixtures::game_dir;
 
 #[test]
 fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> Result<()> {
-    let temp = super::m4_stress::TempDir::new("launch-overrides");
+    let temp = super::mansion_live_edit_stress::TempDir::new("launch-overrides");
     let root = temp.path();
     let repo = PresetRepository::open(root.to_owned())?;
     let mut source = PresetDocument::new_blank(

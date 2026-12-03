@@ -10,7 +10,7 @@ mod gpu_atomic;
 mod housing;
 mod launch;
 mod live_edit;
-mod m4_stress;
+mod mansion_live_edit_stress;
 mod omni_shadow_bank;
 mod option_markers;
 mod sgb_switch;

@@ -1,4 +1,4 @@
-mod character_m1;
-mod character_m2;
-mod character_m3;
+mod character_animation;
+mod character_bind_pose;
+mod character_multispecies;
 mod spot_volume;

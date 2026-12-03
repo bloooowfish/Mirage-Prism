@@ -1,1 +1,1 @@
-mod chara_m2_parse;
+mod chara_equipment_parse;
