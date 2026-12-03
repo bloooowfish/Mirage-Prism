@@ -17,7 +17,7 @@ use gpu_context::GpuDeviceAndTargets;
 pub(crate) mod states;
 use states::RenderPipelineStates;
 mod frame_state;
-use frame_state::FrameClockAndHistory;
+use self::frame_state::{FrameClockAndHistory, StaticRenderKey};
 mod scene_gpu;
 use scene_gpu::SceneGpuData;
 mod scratch;
@@ -522,6 +522,48 @@ impl Renderer {
         self.gpu.present(vsync)
     }
 
+    pub fn wait_for_frame_latency(&self) {
+        self.gpu.wait_for_frame_latency();
+    }
+
+    pub fn mark_static_dirty(&mut self) {
+        self.history.reset_convergence();
+    }
+
+    pub fn needs_continuous_redraw(&self, options: &RenderOptions) -> bool {
+        if self.history.frame_index < 2
+            || self.character_count() > 0
+            || self.omni_shadows.has_pending_refresh_or_fades()
+            || self.history.last_frame_had_water
+        {
+            return true;
+        }
+        if options.scene.enable_sgb_anim
+            && (!self.scene_gpu.animated_batch_instances.is_empty()
+                || !self.scene_gpu.animated_lights.is_empty())
+        {
+            return true;
+        }
+        if options.scene.enable_light_flicker
+            && self.scene_gpu.light_flicker_amp.iter().any(|&a| a > 0.0)
+        {
+            return true;
+        }
+        if options.scene.enable_vfx && self.vfx.emitter_count > 0 {
+            return true;
+        }
+        if self.history.last_frame_precipitating {
+            return true;
+        }
+        let taa_converging = options.postfx.enable_taa
+            && (options.scene.debug_mode == 1 || options.scene.debug_mode == 7)
+            && self.history.converged_static_frames < 16;
+        let exposure_converging = options.postfx.enable_auto_exposure
+            && options.scene.debug_mode == 1
+            && self.history.converged_static_frames < 90;
+        taa_converging || exposure_converging
+    }
+
     pub fn finish_gpu(&self) -> Result<()> {
         if !self.gpu_sync.try_wait(&self.gpu.device, &self.gpu.ctx)? {
             self.gpu.finish_gpu()?;
@@ -630,6 +672,7 @@ impl Renderer {
         {
             self.post.reset_history();
             self.history.prev_waving_bytes = None;
+            self.history.reset_convergence();
         }
     }
 
@@ -684,6 +727,7 @@ impl Renderer {
         self.profile_end(ProfilePass::Bank1Water);
         self.render_composite_and_forward(frame, &active_occlusion_srv, has_water)?;
         self.render_post_or_debug(frame, &active_occlusion_srv)?;
+        self.history.last_frame_had_water = has_water;
         Ok(())
     }
 
@@ -783,6 +827,8 @@ impl Renderer {
             .scene_gpu
             .env
             .evaluate_at(options.atmosphere.eorzea_hour, camera.pos);
+        self.history.last_frame_precipitating = !options.atmosphere.is_indoor
+            && (eval_env.rain_density > 1e-3 || eval_env.snow_density > 1e-3);
         let previous_waving = if cam_jumped {
             None
         } else {
@@ -870,7 +916,21 @@ impl Renderer {
 
         self.history
             .complete_frame(&frame, proj_unjittered, jitter_ndc, waving_bytes);
+        self.record_static_convergence(camera, options);
         Ok(())
+    }
+
+    fn record_static_convergence(&mut self, camera: &Camera, options: RenderOptions) {
+        let static_key = StaticRenderKey::capture(
+            camera,
+            options,
+            self.gpu.targets.width,
+            self.gpu.targets.height,
+            self.scene_gpu.anim_motion_epoch,
+            self.scene_gpu.batches.len(),
+            self.stats.draw_calls,
+        );
+        self.history.record_static_frame(static_key);
     }
 }
 

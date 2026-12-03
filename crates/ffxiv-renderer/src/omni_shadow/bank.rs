@@ -707,6 +707,14 @@ impl OmniShadowBank {
         self.last_bake_count
     }
 
+    pub fn has_pending_refresh_or_fades(&self) -> bool {
+        self.refresh.next().is_some()
+            || self
+                .slots
+                .iter()
+                .any(|s| s.assignment.is_some_and(|a| a.fade < 1.0))
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn has_pending_refresh(&self) -> bool {
         self.refresh.next().is_some()

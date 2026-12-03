@@ -62,6 +62,9 @@ fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences()
         sprint: Default::default(),
         previous_window: (false, None),
         settings_save_now: false,
+        last_title: String::new(),
+        had_toast_last_frame: false,
+        force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]

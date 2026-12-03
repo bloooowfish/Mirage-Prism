@@ -483,6 +483,11 @@ impl NativeWindow {
         }
     }
 
+    pub(super) fn is_minimized(&self) -> bool {
+        // SAFETY: hwnd is a valid window owned by the calling thread.
+        unsafe { IsIconic(self.hwnd).as_bool() }
+    }
+
     pub(super) fn show(&self) {
         // SAFETY: The live owner supplies its HWND without borrowing mutable callback state.
         unsafe {

@@ -190,6 +190,7 @@ pub(super) fn apply_set_transform(
         }
         scene_gpu.hiz.invalidate();
         scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+        renderer.history.reset_convergence();
         (character_handle, has_instances)
     };
     if let Some(ch) = character_handle

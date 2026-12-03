@@ -271,6 +271,28 @@ impl EditorRuntime {
         (at.elapsed() < Duration::from_secs(ttl)).then_some((msg.as_str(), *is_warning))
     }
 
+    pub(super) fn next_toast_remaining(&self) -> Option<Duration> {
+        let (_, is_warning, at) = self.status_toast.as_ref()?;
+        let ttl = Duration::from_secs(if *is_warning {
+            TOAST_WARNING_TTL_SECS
+        } else {
+            TOAST_TTL_SECS
+        });
+        ttl.checked_sub(at.elapsed()).filter(|d| !d.is_zero())
+    }
+
+    pub(super) fn has_pending_async_work(&mut self) -> bool {
+        self.assets.icon_atlas.pending_count() > 0
+            || !matches!(
+                self.assets.catalog_loader.poll(),
+                CatalogLoadState::Ready(_)
+            )
+            || self.library.pending_preset.is_some()
+            || self.viewport.active_gizmo_drag.is_some()
+            || self.viewport.active_marquee.is_some()
+            || self.active_ghost().is_some()
+    }
+
     pub(super) fn active_ghost(&self) -> Option<GhostState> {
         match self.viewport.arbitrator.state() {
             InteractionState::PlacementGhost(g) => Some(g),
@@ -318,8 +340,9 @@ impl EditorRuntime {
         }
     }
 
-    pub(super) fn tick(&mut self, assets: &mut GameAssets) {
+    pub(super) fn tick(&mut self, assets: &mut GameAssets) -> bool {
         self.frame_index = self.frame_index.wrapping_add(1);
+        let mut updated = false;
         if let CatalogLoadState::Ready(cat) = self.assets.catalog_loader.poll()
             && self
                 .assets
@@ -337,14 +360,17 @@ impl EditorRuntime {
                 assets.drop_excel_reader();
                 self.assets.excel_dropped = true;
             }
+            updated = true;
         }
         let designs_open = self.ui_state.dock.bottom_dock_open
             && self.ui_state.dock.bottom_tab == crate::ui::editor::BottomDockTab::Designs;
         if designs_open && !self.library.designs_tab_was_open {
             self.refresh_designs();
+            updated = true;
         }
         self.library.designs_tab_was_open = designs_open;
         self.tick_autosave();
+        updated
     }
 
     pub(super) fn pump_icon_atlas(

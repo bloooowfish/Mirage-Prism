@@ -18,6 +18,10 @@ impl FrameTiming {
         interval.min(Duration::from_millis(100)).as_secs_f32()
     }
 
+    pub(super) fn reset_idle_gap(&mut self) {
+        self.previous = None;
+    }
+
     pub(super) fn take_display(&mut self) -> Option<(f64, f64)> {
         if self.elapsed < Duration::from_millis(250) || self.samples == 0 {
             return None;

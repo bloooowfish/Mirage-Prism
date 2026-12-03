@@ -86,6 +86,7 @@ pub struct UiOverlay {
     ui_scale_override: Option<f32>,
     applied_font_lang: Option<UiLanguage>,
     icon_atlas_created: bool,
+    last_repaint_delay: std::time::Duration,
     d3d: UiD3dBackend,
 }
 
@@ -107,8 +108,13 @@ impl UiOverlay {
             ui_scale_override: editor::DEFAULT_UI_SCALE_OVERRIDE,
             applied_font_lang: Some(initial_lang),
             icon_atlas_created: false,
+            last_repaint_delay: std::time::Duration::ZERO,
             d3d,
         })
+    }
+
+    pub fn repaint_delay(&self) -> std::time::Duration {
+        self.last_repaint_delay
     }
 
     pub fn set_pixels_per_point(&mut self, width: u32, height: u32, dpi_scale: f32) {
@@ -335,6 +341,7 @@ impl UiOverlay {
 
         if !self.visible {
             self.input.events.clear();
+            self.last_repaint_delay = std::time::Duration::MAX;
             return Ok(ShellUiActions {
                 ui: UiActions {
                     viewport_rect: full_rect,
@@ -450,6 +457,10 @@ impl UiOverlay {
         });
 
         actions.platform = self.extract_platform_sync(&full_output.platform_output);
+        self.last_repaint_delay = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(std::time::Duration::MAX, |out| out.repaint_delay);
         self.upload_and_draw_frame(frame, full_output)?;
         Ok(ShellUiActions {
             ui: actions,
