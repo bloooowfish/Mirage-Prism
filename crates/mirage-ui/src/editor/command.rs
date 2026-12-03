@@ -50,6 +50,7 @@ pub enum SettingsCmd {
     CancelFfxivCfgImport,
     OpenLogsFolder,
     OpenShaderCacheFolder,
+    OpenFeedbackPage,
     ClearShaderCache,
     SetVerboseLogging(bool),
     RestartApp,
@@ -272,6 +273,7 @@ impl EditorUiCommand {
                     | SettingsCmd::RestartApp
                     | SettingsCmd::OpenLogsFolder
                     | SettingsCmd::OpenShaderCacheFolder
+                    | SettingsCmd::OpenFeedbackPage
                     | SettingsCmd::ClearShaderCache
                     | SettingsCmd::SetVerboseLogging(_)
             ) | Self::Preset(

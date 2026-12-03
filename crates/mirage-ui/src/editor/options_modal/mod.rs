@@ -282,9 +282,11 @@ fn compute_sidebar_width(ui: &egui::Ui, modal_w: f32, lang: UiLanguage) -> f32 {
     let icon_side = (font.size * 0.92).clamp(13.0, 18.0);
     let max_label_w = OptionsTab::ALL
         .into_iter()
-        .map(|tab| {
+        .map(|tab| tab.label_for(lang))
+        .chain(std::iter::once(lang.t("options.sidebar.feedback")))
+        .map(|label| {
             ui.painter()
-                .layout_no_wrap(tab.label_for(lang).to_owned(), font.clone(), GLASS_TEXT)
+                .layout_no_wrap(label.to_owned(), font.clone(), GLASS_TEXT)
                 .size()
                 .x
         })
@@ -334,7 +336,68 @@ fn draw_sidebar_nav(
         }
         ui.add_space(sp::S);
         theme::hairline(ui);
+        if draw_sidebar_action_button(
+            ui,
+            IconKind::Info,
+            lang.t("options.sidebar.feedback"),
+            lang.t("options.sidebar.feedback_tip"),
+        )
+        .clicked()
+        {
+            actions
+                .editor_commands
+                .push(SettingsCmd::OpenFeedbackPage.into());
+        }
     });
+}
+
+fn draw_sidebar_action_button(
+    ui: &mut egui::Ui,
+    icon: IconKind,
+    label: &str,
+    tip: &str,
+) -> Response {
+    let font = theme::text_style_font(ui, TextStyle::Button);
+    let font_h = font.size;
+    let icon_side = (font_h * 0.92).clamp(13.0, 18.0);
+    let full_w = ui.available_width().max(96.0);
+    let text_left_off = 14.0 + icon_side + sp::L;
+    let text_wrap_w = (full_w - text_left_off - sp::L).max(40.0);
+
+    let galley = ui
+        .painter()
+        .layout(label.to_owned(), font, GLASS_TEXT, text_wrap_w);
+    let btn_h = (galley.size().y + sp::L).round().max(28.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(full_w, btn_h), Sense::click());
+
+    let painter = ui.painter();
+    let cr = CornerRadius::same(radius::CARD);
+    if resp.hovered() {
+        painter.rect_filled(rect, cr, GLASS_FILL_HOVER);
+    }
+
+    let icon_center = Pos2::new(rect.left() + 14.0 + icon_side * 0.5, rect.center().y);
+    let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_side));
+    let icon_color = if resp.hovered() {
+        GLASS_TEXT
+    } else {
+        GLASS_MUTED
+    };
+    paint_icon(painter, icon_rect, icon, icon_color);
+
+    let text_color = if resp.hovered() {
+        GLASS_TEXT
+    } else {
+        GLASS_TEXT_DIM
+    };
+    let text_pos = Pos2::new(
+        rect.left() + text_left_off,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter
+        .with_clip_rect(rect.shrink2(Vec2::new(sp::S, sp::XS)))
+        .galley(text_pos, galley, text_color);
+    resp.on_hover_text(tip)
 }
 
 fn draw_sidebar_tab_button(

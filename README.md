@@ -10,6 +10,7 @@ A standalone Direct3D 11 housing simulator / editor that aims to reproduce in-ga
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/blooowfish)
 
 </div>
 
@@ -124,6 +125,10 @@ Mirage Prism is built on the following open-source libraries:
 
 - **MakePlace / ReMakePlace and ReMakePlacePlugin** — for pioneering the FFXIV housing simulation ecosystem and designing and maintaining the JSON layout format that Mirage Prism targets for in-game placement compatibility.
 - **FFXIVClientStructs** and the FFXIV open-source community — for client data structure research and format documentation.
+
+### Support
+
+Mirage Prism is free and open-source software with no paywalled features. If it helps with your housing builds, you can optionally support ongoing development on [Ko-fi](https://ko-fi.com/blooowfish).
 
 ## License & Disclaimer
 

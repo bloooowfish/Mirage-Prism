@@ -338,6 +338,7 @@ fn quick_no_assets_ffxiv_cfg_commands_route_to_settings_handler() {
 fn quick_no_assets_shader_cache_commands_allowed_before_scene_ready() {
     for cmd in [
         SettingsCmd::OpenShaderCacheFolder,
+        SettingsCmd::OpenFeedbackPage,
         SettingsCmd::ClearShaderCache,
     ] {
         let ui_cmd = EditorUiCommand::from(cmd);

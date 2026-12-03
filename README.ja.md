@@ -10,6 +10,7 @@ FFXIVのゲーム内ハウジング表現をできる限り忠実に再現する
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/blooowfish)
 
 </div>
 
@@ -124,6 +125,10 @@ Mirage Prism は以下のオープンソースライブラリを使用して構�
 
 - **MakePlace / ReMakePlace および ReMakePlacePlugin** — FFXIV ハウジングシミュレーションのエコシステムを切り拓き、Mirage Prism がゲーム内配置の互換対象としている JSON レイアウトフォーマットを設計、維持してくださったことに深く感謝いたします。
 - **FFXIVClientStructs** および FFXIV オープンソースコミュニティ — クライアントデータ構造の解析とフォーマットの文書化に感謝いたします。
+
+### サポート・寄付
+
+Mirage Prism は機能制限のない無料・オープンソースのプロジェクトです。ハウジング制作の役に立ちましたら、[Ko-fi](https://ko-fi.com/blooowfish) から任意で開発を応援していただけます。
 
 ## ライセンスおよび免責事項
 

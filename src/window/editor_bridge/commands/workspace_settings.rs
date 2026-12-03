@@ -117,6 +117,7 @@ impl EditorRuntime {
             SettingsCmd::CancelFfxivCfgImport => self.ui_state.modals.ffxiv_cfg_import = None,
             SettingsCmd::OpenLogsFolder => self.open_logs_folder(env.hwnd),
             SettingsCmd::OpenShaderCacheFolder => self.open_shader_cache_folder(env.hwnd),
+            SettingsCmd::OpenFeedbackPage => self.open_feedback_page(env.hwnd),
             SettingsCmd::ClearShaderCache => self.clear_shader_cache(),
             SettingsCmd::SetVerboseLogging(verbose) => {
                 self.ui_state.infra.verbose_logging = verbose;
@@ -413,30 +414,50 @@ impl EditorRuntime {
         self.show_toast(self.ui_state.prefs.ui_lang.t("cmd.extra_game_dir_removed"));
     }
 
-    fn open_folder_in_shell(
+    fn open_shell_target(
         &self,
         hwnd: HWND,
-        directory: &std::path::Path,
+        target: &std::ffi::OsStr,
         operation: &'static str,
     ) -> bool {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use windows::core::{HSTRING, w};
 
-        let path = HSTRING::from(directory.as_os_str());
+        let target = HSTRING::from(target);
         let opened =
-            // SAFETY: hwnd belongs to this window; the verb and folder path live throughout the call.
-            unsafe { ShellExecuteW(Some(hwnd), w!("open"), &path, None, None, SW_SHOWNORMAL) };
+            // SAFETY: hwnd belongs to this window; the verb and target string live throughout the call.
+            unsafe { ShellExecuteW(Some(hwnd), w!("open"), &target, None, None, SW_SHOWNORMAL) };
         if opened.0 as isize <= 32 {
             tracing::warn!(
                 target: "mirage_prism::editor::commands",
                 operation = operation,
                 shell_code = opened.0 as isize,
-                "Could not open folder"
+                "Could not open shell target"
             );
             return false;
         }
         true
+    }
+
+    fn open_folder_in_shell(
+        &self,
+        hwnd: HWND,
+        directory: &std::path::Path,
+        operation: &'static str,
+    ) -> bool {
+        self.open_shell_target(hwnd, directory.as_os_str(), operation)
+    }
+
+    fn open_feedback_page(&mut self, hwnd: HWND) {
+        const FEEDBACK_ISSUES_URL: &str = "https://github.com/bloooowfish/Mirage-Prism/issues";
+        if !self.open_shell_target(
+            hwnd,
+            std::ffi::OsStr::new(FEEDBACK_ISSUES_URL),
+            "open_feedback_page",
+        ) {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_feedback_failed"));
+        }
     }
 
     fn open_logs_folder(&mut self, hwnd: HWND) {

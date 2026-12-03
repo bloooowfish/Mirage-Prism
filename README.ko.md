@@ -10,6 +10,7 @@ FFXIV 인게임 하우징 표현을 최대한 그대로 재현하는 것을 목�
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/blooowfish)
 
 </div>
 
@@ -124,6 +125,10 @@ Mirage Prism은 아래 오픈소스 라이브러리를 기반으로 작성되었
 
 - **MakePlace / ReMakePlace 및 ReMakePlacePlugin** — FFXIV 하우징 시뮬레이션 생태계를 개척해 주시고, 인게임 배치 연동을 위해 호환 대상으로 삼은 JSON 레이아웃 포맷을 설계하고 유지해 주신 데 감사드립니다.
 - **FFXIVClientStructs** 및 FFXIV 오픈소스 커뮤니티 — 클라이언트 데이터 구조 연구와 포맷 문서화에 감사드립니다.
+
+### 후원
+
+Mirage Prism은 기능 제한 없는 무료 오픈소스 프로젝트입니다. 하우징 작업에 도움이 되었다면 [Ko-fi](https://ko-fi.com/blooowfish)에서 커피 한 잔으로 개발을 응원해 주실 수 있습니다.
 
 ## 라이선스 및 면책 고지
 
