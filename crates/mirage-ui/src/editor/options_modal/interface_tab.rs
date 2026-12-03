@@ -548,6 +548,9 @@ fn draw_scale_and_font_card(
                 .push(SettingsCmd::SetUiScale(scale_pick).into());
         }
 
+        theme::hairline(ui);
+        draw_panel_opacity_control(ui, state, lang);
+
         ui.add_space(sp::M);
         let width_str = args.display.width.to_string();
         let height_str = args.display.height.to_string();
@@ -564,6 +567,26 @@ fn draw_scale_and_font_card(
         );
         ui.add(egui::Label::new(RichText::new(info_text).small().color(GLASS_MUTED)).wrap());
     });
+}
+
+fn draw_panel_opacity_control(ui: &mut egui::Ui, state: &mut EditorUiState, lang: UiLanguage) {
+    let mut pct = (crate::settings::clamp_panel_opacity(state.prefs.panel_opacity) * 100.0).round();
+    let value_text = format!("{pct:.0}%");
+    if draw_stacked_slider(
+        ui,
+        &mut pct,
+        SliderSpec {
+            label: lang.t("options.scale.panel_opacity"),
+            value_text,
+            min: (crate::settings::MIN_PANEL_OPACITY * 100.0).round(),
+            max: (crate::settings::MAX_PANEL_OPACITY * 100.0).round(),
+            step: 1.0,
+            enabled: true,
+            tooltip: lang.t("options.scale.panel_opacity_tip"),
+        },
+    ) {
+        state.set_panel_opacity(pct / 100.0);
+    }
 }
 
 fn sanitize_scale(val: f32) -> f32 {

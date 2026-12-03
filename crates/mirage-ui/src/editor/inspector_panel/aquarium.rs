@@ -1,4 +1,4 @@
-use egui::{PopupCloseBehavior, TextStyle, Vec2};
+use egui::{TextStyle, Vec2};
 
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
@@ -7,13 +7,17 @@ use crate::i18n::UiLanguage;
 use mirage_housing::editor::document::PlacedObject;
 
 use super::super::icons::IconKind;
+use super::super::picker_flyout::{
+    FlyoutAnchor, FlyoutSpec, PickerListRow, draw_flyout_search_box, draw_picker_list_row,
+    show_picker_flyout,
+};
 use super::super::theme::{
     self, GLASS_MUTED, Thumb, dropdown_box_button_with_lead, frameless_icon_button, sp,
     text_style_font,
 };
 use super::super::{AppearanceCmd, EditorUiCommand, EditorUiContext, EditorUiState};
-use super::material_slot::{draw_choice_row, paint_choice_lead};
-use super::stepper::{apply_combo_button_visuals, draw_fixed_label, draw_recessed_text_edit};
+use super::material_slot::paint_choice_lead;
+use super::stepper::{apply_combo_button_visuals, draw_fixed_label};
 use super::vm::matches_item_id_query;
 
 pub(super) fn draw_aquarium_editor(
@@ -216,6 +220,7 @@ fn draw_aquarium_fish_slot(
     let icon_side = theme::thumb(Thumb::Row);
 
     let popup_id = ui.make_persistent_id(("mp_aq_fish", slot));
+    let was_open = ui.memory(|m| m.is_popup_open(popup_id));
     let mut changed = false;
     let btn_resp = ui
         .horizontal(|ui| {
@@ -259,70 +264,129 @@ fn draw_aquarium_fish_slot(
         })
         .inner;
 
-    let search = &mut state.inspector.fish_search;
+    let mut just_opened = false;
     if btn_resp.clicked() {
-        search.clear();
+        if !was_open {
+            state.inspector.fish_search.clear();
+        }
         ui.memory_mut(|m| m.toggle_popup(popup_id));
+        just_opened = !was_open;
     }
 
-    egui::popup_below_widget(
-        ui,
+    let flyout_spec = FlyoutSpec {
         popup_id,
-        &btn_resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(236.0);
-            draw_recessed_text_edit(ui, search, 226.0, lang.t("inspector.fish_search_hint"));
-            ui.add_space(sp::S);
-            let Some(cat) = catalog else {
-                return;
-            };
-            let q = fold_text(search);
-            let list: Vec<&AquariumFishCatalogEntry> = cat
-                .aquarium_fish
-                .iter()
-                .filter(|f| f.size <= tier.max(1))
-                .filter(|f| water_kind == 0 || f.water_kind == water_kind)
-                .filter(|f| {
-                    matches_item_id_query(
-                        &f.name_folded,
-                        &f.alias_folded,
-                        &f.chosung,
-                        f.item_id,
-                        &q,
-                    )
-                })
-                .collect();
+        title: lang.t("inspector.fish_select_tip"),
+        anchor: FlyoutAnchor::InspectorLeft,
+        inner_width: 252.0,
+        font_size_px: state.prefs.font_size_px,
+        lang,
+        just_opened,
+    };
+    show_picker_flyout(ui, &btn_resp, &flyout_spec, |ui, scroll_max_h| {
+        let content_spec = FishFlyoutSpec {
+            slot,
+            tier,
+            water_kind,
+            empty_lbl,
+            row_h,
+            icon_side,
+            scroll_max_h,
+            lang,
+        };
+        changed |= draw_aquarium_fish_flyout_contents(ui, &content_spec, fish_item_id, state, data);
+    });
+    changed
+}
 
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
-                theme::VScroll::new(("mp_aq_fish_scroll", slot))
-                    .max_height(220.0)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, row_h, list.len() + 1, |ui, range| {
-                        for idx in range {
-                            let (item_id, label, icon) = if idx == 0 {
-                                (0, empty_lbl.to_owned(), None)
-                            } else {
-                                let f = list[idx - 1];
-                                (
-                                    f.item_id,
-                                    format!("{} (S{})", f.name, f.size),
-                                    Some(f.icon_id),
-                                )
-                            };
-                            let selected = *fish_item_id == item_id;
-                            if draw_choice_row(ui, data, row_h, icon_side, icon, &label, selected) {
-                                if *fish_item_id != item_id {
-                                    *fish_item_id = item_id;
-                                    changed = true;
-                                }
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                        }
-                    });
-            });
-        },
+struct FishFlyoutSpec<'a> {
+    slot: usize,
+    tier: u8,
+    water_kind: u8,
+    empty_lbl: &'a str,
+    row_h: f32,
+    icon_side: f32,
+    scroll_max_h: f32,
+    lang: UiLanguage,
+}
+
+fn draw_aquarium_fish_flyout_contents(
+    ui: &mut egui::Ui,
+    spec: &FishFlyoutSpec<'_>,
+    fish_item_id: &mut u32,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) -> bool {
+    let mut changed = false;
+    let search = &mut state.inspector.fish_search;
+    draw_flyout_search_box(
+        ui,
+        search,
+        spec.lang.t("inspector.fish_search_hint"),
+        spec.lang.t("dye.clear_search"),
     );
+    if theme::icon_text_full_width_button(
+        ui,
+        *fish_item_id == 0,
+        IconKind::NoDye,
+        spec.empty_lbl,
+        theme::GLASS_MUTED,
+        spec.empty_lbl,
+    )
+    .clicked()
+        && *fish_item_id != 0
+    {
+        *fish_item_id = 0;
+        changed = true;
+    }
+    theme::hairline(ui);
+    let Some(cat) = data.catalog else {
+        return changed;
+    };
+    let q = fold_text(search);
+    let list: Vec<&AquariumFishCatalogEntry> = cat
+        .aquarium_fish
+        .iter()
+        .filter(|f| f.size <= spec.tier.max(1))
+        .filter(|f| spec.water_kind == 0 || f.water_kind == spec.water_kind)
+        .filter(|f| {
+            matches_item_id_query(&f.name_folded, &f.alias_folded, &f.chosung, f.item_id, &q)
+        })
+        .collect();
+
+    if list.is_empty() && !q.is_empty() {
+        ui.colored_label(theme::GLASS_MUTED, spec.lang.t("common.no_search_results"));
+        return changed;
+    }
+
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
+        theme::VScroll::new(("mp_aq_fish_scroll", spec.slot))
+            .max_height(spec.scroll_max_h)
+            .auto_shrink([false, true])
+            .show_rows(ui, spec.row_h, list.len(), |ui, range| {
+                ui.set_min_width(ui.available_width());
+                for fish in &list[range] {
+                    let label = format!("{} (S{})", fish.name, fish.size);
+                    let is_selected =
+                        *fish_item_id == fish.item_id || *fish_item_id == fish.fish_id;
+                    if draw_picker_list_row(
+                        ui,
+                        data,
+                        PickerListRow {
+                            row_h: spec.row_h,
+                            icon_side: spec.icon_side,
+                            icon_id: fish.icon_id,
+                            label: &label,
+                            tooltip: &label,
+                            selected: is_selected,
+                        },
+                    ) && !is_selected
+                    {
+                        *fish_item_id = fish.item_id;
+                        changed = true;
+                    }
+                }
+            });
+    });
     changed
 }

@@ -186,14 +186,7 @@ fn draw_united_active_card(
         let unequip_lbl = lang.t("exterior.united_unequip");
         let avail_w = ui.available_width();
         let type_w = theme::measure_max_label_width(ui, &[type_lbl]) + theme::sp::XS;
-        let unequip_w = theme::measure_max_label_width(ui, &[unequip_lbl]) + theme::sp::L * 2.0;
-        let fixed_inline_w = ctrl_h + gap + type_w + gap + gap + ctrl_h + gap + unequip_w;
-        let inline_unequip = avail_w >= fixed_inline_w + 64.0;
-        let picker_w = if inline_unequip {
-            (avail_w - fixed_inline_w).max(64.0)
-        } else {
-            (avail_w - ctrl_h - gap - type_w - gap - gap - ctrl_h).max(64.0)
-        };
+        let picker_w = (avail_w - ctrl_h - gap - type_w - gap - gap - ctrl_h).max(64.0);
 
         let mut unequip_clicked = false;
         let mut picker_action = None;
@@ -240,18 +233,10 @@ fn draw_united_active_card(
                     *bag.changed = true;
                 }
             }
-            if inline_unequip
-                && theme::toned_button(ui, unequip_lbl, ButtonTone::Secondary, false, true)
-                    .clicked()
-            {
-                unequip_clicked = true;
-            }
         });
-        if !inline_unequip {
-            ui.add_space(theme::sp::S);
-            if theme::toned_button(ui, unequip_lbl, ButtonTone::Secondary, false, true).clicked() {
-                unequip_clicked = true;
-            }
+        ui.add_space(theme::sp::S);
+        if theme::toned_button(ui, unequip_lbl, ButtonTone::Secondary, false, true).clicked() {
+            unequip_clicked = true;
         }
         if let Some(action) = picker_action {
             match action {
@@ -343,21 +328,25 @@ fn draw_plot_and_united_card(
             *bag.changed = true;
         }
 
-        theme::hairline(ui);
-        ui.label(
-            egui::RichText::new(lang.t("exterior.united_preset_label"))
-                .small()
-                .color(GLASS_MUTED),
-        );
-        ui.add_space(theme::sp::XS);
-        if let Some(action) = draw_united_exterior_picker(ui, size, active_united, state, data) {
-            match action {
-                UnitedPickerAction::Apply(part_ids) => bag.fixtures.apply_united_parts(part_ids),
-                UnitedPickerAction::Unequip => {
-                    *bag.fixtures = default_exterior_for_bag(bag, data.catalog);
+        if active_united.is_none() {
+            theme::hairline(ui);
+            ui.label(
+                egui::RichText::new(lang.t("exterior.united_preset_label"))
+                    .small()
+                    .color(GLASS_MUTED),
+            );
+            ui.add_space(theme::sp::XS);
+            if let Some(action) = draw_united_exterior_picker(ui, size, state, data) {
+                match action {
+                    UnitedPickerAction::Apply(part_ids) => {
+                        bag.fixtures.apply_united_parts(part_ids);
+                    }
+                    UnitedPickerAction::Unequip => {
+                        *bag.fixtures = default_exterior_for_bag(bag, data.catalog);
+                    }
                 }
+                *bag.changed = true;
             }
-            *bag.changed = true;
         }
     });
 }

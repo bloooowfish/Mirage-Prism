@@ -26,7 +26,7 @@ pub(super) fn draw_top_left_pill(
     max_outer_w: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
-    let frame = hud_pill_frame();
+    let frame = hud_pill_frame(state.prefs.panel_opacity);
     let pad_x = frame.total_margin().sum().x;
     let max_inner_w = (max_outer_w - pad_x).max(240.0);
     let pos = Pos2::new(
@@ -62,7 +62,7 @@ pub(super) fn draw_category_launcher_rail(
     let roles = CatalogRole::for_scope(scope);
     let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     let btn_size = Vec2::splat(RAIL_BTN_SIDE);
-    let frame = hud_rail_frame();
+    let frame = hud_rail_frame(state.prefs.panel_opacity);
     let pad_y = frame.total_margin().sum().y;
     let spacing_y = 2.0;
     let item_count = (roles.len() + 3) as f32;
@@ -169,7 +169,7 @@ pub(super) fn draw_utility_strip(
     let inner_w = btn_count as f32 * STRIP_BTN_SIDE
         + divider_count as f32 * divider_w
         + (btn_count + divider_count - 1) as f32 * spacing_x;
-    let frame = hud_utility_bar_frame();
+    let frame = hud_utility_bar_frame(state.prefs.panel_opacity);
     let pad_x = frame.total_margin().sum().x;
     let strip_w = inner_w + pad_x;
     let pos = Pos2::new(
@@ -416,14 +416,14 @@ fn draw_strip_vertical_divider(ui: &mut egui::Ui, height: f32) {
     );
 }
 
-fn hud_pill_frame() -> Frame {
-    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::L as i8, 5))
+fn hud_pill_frame(opacity: f32) -> Frame {
+    theme::shell_frame_with_opacity(opacity).inner_margin(Margin::symmetric(theme::sp::L as i8, 5))
 }
 
-fn hud_utility_bar_frame() -> Frame {
-    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
+fn hud_utility_bar_frame(opacity: f32) -> Frame {
+    theme::shell_frame_with_opacity(opacity).inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
 }
 
-fn hud_rail_frame() -> Frame {
-    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
+fn hud_rail_frame(opacity: f32) -> Frame {
+    theme::shell_frame_with_opacity(opacity).inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
 }

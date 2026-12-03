@@ -156,6 +156,8 @@ fn insert_priority_font(
         list.insert(*next_idx, name.to_owned());
     }
     if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+        // Keep the primary UI font (`malgun.ttf` / `YuGothM.ttc[1]`) first so numeric readouts
+        // stay typographically unified; both faces already have tabular (`0`-`9` equal-width) digits.
         list.insert(*next_idx, name.to_owned());
     }
     *next_idx += 1;

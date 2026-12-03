@@ -250,7 +250,7 @@ fn draw_modal_body(
         Stroke::new(1.0, GLASS_HAIRLINE),
     );
 
-    draw_sidebar_nav(ui, sidebar_rect, state, lang);
+    draw_sidebar_nav(ui, sidebar_rect, state, args.actions, lang);
 
     let content_inner = content_rect.shrink2(Vec2::new(10.0, 8.0));
     let mut content_ui = ui.new_child(
@@ -289,8 +289,11 @@ fn compute_sidebar_width(ui: &egui::Ui, modal_w: f32, lang: UiLanguage) -> f32 {
                 .x
         })
         .fold(0.0f32, f32::max);
+    let exit_needed = (theme::measure_toned_btn_width(ui, lang.t("options.footer.exit_app"))
+        + sp::L * 2.0)
+        .ceil();
     let base = (modal_w * 0.24).clamp(132.0, 168.0);
-    let needed = (max_label_w + icon_side + 46.0).ceil();
+    let needed = (max_label_w + icon_side + 46.0).ceil().max(exit_needed);
     let cap = (modal_w * 0.34).min(228.0).max(base);
     needed.clamp(base, cap).round()
 }
@@ -299,6 +302,7 @@ fn draw_sidebar_nav(
     ui: &mut egui::Ui,
     sidebar_rect: Rect,
     state: &mut EditorUiState,
+    actions: &mut UiActions,
     lang: UiLanguage,
 ) {
     let inner = sidebar_rect.shrink2(Vec2::new(sp::L, sp::L));
@@ -318,6 +322,19 @@ fn draw_sidebar_nav(
             state.modals.options_tab = tab;
         }
     }
+
+    sb_ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+        ui.set_width(ui.available_width());
+        let exit_text = lang.t("options.footer.exit_app");
+        if theme::toned_button_full_width(ui, exit_text, ButtonTone::Danger, false, true).clicked()
+        {
+            actions
+                .editor_commands
+                .push(SettingsCmd::RequestExitApp.into());
+        }
+        ui.add_space(sp::S);
+        theme::hairline(ui);
+    });
 }
 
 fn draw_sidebar_tab_button(
@@ -432,7 +449,6 @@ fn draw_modal_footer(
 
     let reset_text = lang.t("options.footer.reset_defaults");
     let autosave_text = lang.t("options.footer.autosave_note");
-    let exit_text = lang.t("options.footer.exit_app");
     let close_text = lang.t("options.footer.close");
 
     let inner = rect.shrink2(Vec2::new(sp::XL, 0.0));
@@ -444,7 +460,6 @@ fn draw_modal_footer(
     footer_ui.set_clip_rect(rect);
 
     let reset_w = theme::measure_toned_btn_width(&footer_ui, reset_text);
-    let exit_w = theme::measure_toned_btn_width(&footer_ui, exit_text);
     let close_w = theme::measure_toned_btn_width(&footer_ui, close_text);
     let small_font = theme::text_style_font(&footer_ui, TextStyle::Small);
     let autosave_galley =
@@ -452,7 +467,7 @@ fn draw_modal_footer(
             .painter()
             .layout_no_wrap(autosave_text.to_owned(), small_font, GLASS_MUTED);
     let autosave_w = 14.0 + sp::S + autosave_galley.size().x;
-    let show_autosave = inner.width() >= reset_w + exit_w + close_w + autosave_w + 40.0;
+    let show_autosave = inner.width() >= reset_w + close_w + autosave_w + 32.0;
 
     if show_autosave {
         let (check_rect, _) = footer_ui.allocate_exact_size(Vec2::new(13.0, 13.0), Sense::hover());
@@ -485,12 +500,6 @@ fn draw_modal_footer(
     footer_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if theme::toned_button(ui, close_text, ButtonTone::Primary, false, true).clicked() {
             state.modals.options_modal_open = false;
-        }
-        ui.add_space(sp::M);
-        if theme::toned_button(ui, exit_text, ButtonTone::Danger, false, true).clicked() {
-            actions
-                .editor_commands
-                .push(SettingsCmd::RequestExitApp.into());
         }
     });
 }

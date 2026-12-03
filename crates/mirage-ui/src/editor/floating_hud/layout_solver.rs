@@ -21,9 +21,9 @@ pub(super) fn compute_right_hud_slots(
     let screen_w = screen.width().max(320.0);
     let screen_h = screen.height().max(320.0);
     let panel_px = panel_font_size_px(state.prefs.font_size_px);
-    let right_w = (246.0 * panel_px / 12.0)
+    let right_w = (272.0 * panel_px / 12.0)
         .round()
-        .clamp(238.0, 320.0)
+        .clamp(256.0, 340.0)
         .min((screen_w - 140.0).max(200.0));
     let right_edge = screen.right() - HUD_EDGE_MARGIN;
     let right_card_left = (right_edge - right_w).max(screen.left() + 60.0);

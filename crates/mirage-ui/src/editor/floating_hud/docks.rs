@@ -7,10 +7,11 @@ use super::super::theme;
 use super::super::{
     BottomDockTab, DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
     GLASS_AMBER, RightDockTab, WorkspaceCmd, apply_panel_compact_style, catalog_drawer,
-    designs_drawer, fixtures_drawer, inspector_panel, outliner_drawer, panel_frame, presets_drawer,
+    designs_drawer, fixtures_drawer, inspector_panel, outliner_drawer, panel_frame_with_opacity,
+    presets_drawer,
 };
 use super::layout_solver::{AutoHeightBottomGeom, RightHudSlots};
-use super::{FloatingHudRects, draw_hud_header_shell, overlay_panel_frame};
+use super::{FloatingHudRects, draw_hud_header_shell, overlay_panel_frame_with_opacity};
 
 pub(super) struct RightAuxDrawers<'a> {
     pub draw_render: Box<dyn FnOnce(&mut egui::Ui) + 'a>,
@@ -26,12 +27,18 @@ pub(super) fn draw_right_scene_cards(
     rects: &mut FloatingHudRects,
 ) {
     let font_size_px = state.prefs.font_size_px;
+    let panel_opacity = state.prefs.panel_opacity;
     if let Some(out_rect) = slots.outliner_rect {
-        let rendered =
-            draw_fixed_glass_card(ctx, "mp_hud_outliner_card", out_rect, panel_frame(), |ui| {
+        let rendered = draw_fixed_glass_card(
+            ctx,
+            "mp_hud_outliner_card",
+            out_rect,
+            panel_frame_with_opacity(panel_opacity),
+            |ui| {
                 apply_panel_compact_style(ui.style_mut(), font_size_px);
                 outliner_drawer::draw_outliner_drawer(ui, state, data, commands);
-            });
+            },
+        );
         rects.outliner_card = Some(rendered);
     }
 
@@ -42,7 +49,7 @@ pub(super) fn draw_right_scene_cards(
             insp_max.min,
             insp_max.width(),
             insp_max.height(),
-            panel_frame(),
+            panel_frame_with_opacity(panel_opacity),
             |ui, _max_inner_h| {
                 apply_panel_compact_style(ui.style_mut(), font_size_px);
                 inspector_panel::draw_inspector_panel(ui, state, data, commands);
@@ -75,7 +82,7 @@ pub(super) fn draw_right_auxiliary_panel(
         panel_rect.min,
         panel_rect.width(),
         panel_rect.height(),
-        overlay_panel_frame(),
+        overlay_panel_frame_with_opacity(state.prefs.panel_opacity),
         |ui, max_inner_h| {
             apply_panel_compact_style(ui.style_mut(), font_size_px);
             let start_y = ui.cursor().top();
@@ -153,7 +160,7 @@ pub(super) fn draw_fixtures_bottom_overlay(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
-    let frame = overlay_panel_frame();
+    let frame = overlay_panel_frame_with_opacity(state.prefs.panel_opacity);
     let margin = frame.total_margin().sum();
     let inner_w = (geom.width - margin.x).max(40.0);
     let max_inner_h = (geom.max_outer_h - margin.y).max(120.0);
@@ -207,30 +214,25 @@ pub(super) fn draw_bottom_overlay(
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
     let font_size_px = state.prefs.font_size_px;
-    draw_fixed_glass_card(
-        ctx,
-        "mp_hud_bottom_overlay",
-        rect,
-        overlay_panel_frame(),
-        |ui| {
-            apply_panel_compact_style(ui.style_mut(), font_size_px);
-            draw_bottom_overlay_header(ui, state, data.session.active_scope());
-            match state.dock.bottom_tab {
-                BottomDockTab::Catalog => {
-                    catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
-                }
-                BottomDockTab::Designs => {
-                    designs_drawer::draw_designs_drawer(ui, state, data, commands);
-                }
-                BottomDockTab::Fixtures => {
-                    fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands);
-                }
-                BottomDockTab::Presets => {
-                    presets_drawer::draw_presets_drawer(ui, state, data, commands);
-                }
+    let overlay_frame = overlay_panel_frame_with_opacity(state.prefs.panel_opacity);
+    draw_fixed_glass_card(ctx, "mp_hud_bottom_overlay", rect, overlay_frame, |ui| {
+        apply_panel_compact_style(ui.style_mut(), font_size_px);
+        draw_bottom_overlay_header(ui, state, data.session.active_scope());
+        match state.dock.bottom_tab {
+            BottomDockTab::Catalog => {
+                catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
             }
-        },
-    )
+            BottomDockTab::Designs => {
+                designs_drawer::draw_designs_drawer(ui, state, data, commands);
+            }
+            BottomDockTab::Fixtures => {
+                fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands);
+            }
+            BottomDockTab::Presets => {
+                presets_drawer::draw_presets_drawer(ui, state, data, commands);
+            }
+        }
+    })
 }
 
 fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {

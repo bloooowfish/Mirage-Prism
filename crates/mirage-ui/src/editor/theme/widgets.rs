@@ -217,6 +217,34 @@ pub fn toned_button(
     selected: bool,
     enabled: bool,
 ) -> Response {
+    toned_button_with_width(ui, label, tone, selected, enabled, None)
+}
+
+pub fn toned_button_full_width(
+    ui: &mut egui::Ui,
+    label: &str,
+    tone: ButtonTone,
+    selected: bool,
+    enabled: bool,
+) -> Response {
+    toned_button_with_width(
+        ui,
+        label,
+        tone,
+        selected,
+        enabled,
+        Some(ui.available_width()),
+    )
+}
+
+fn toned_button_with_width(
+    ui: &mut egui::Ui,
+    label: &str,
+    tone: ButtonTone,
+    selected: bool,
+    enabled: bool,
+    forced_width: Option<f32>,
+) -> Response {
     let actual_enabled = enabled && ui.is_enabled();
     let sense = if actual_enabled {
         Sense::click()
@@ -228,7 +256,8 @@ pub fn toned_button(
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let h = control_h(ui);
-    let w = (galley.size().x + sp::L * 2.0).ceil().max(h);
+    let natural_w = (galley.size().x + sp::L * 2.0).ceil().max(h);
+    let w = forced_width.map_or(natural_w, |fw| fw.max(natural_w));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
 
     let (bg, border, fg) = toned_button_colors(

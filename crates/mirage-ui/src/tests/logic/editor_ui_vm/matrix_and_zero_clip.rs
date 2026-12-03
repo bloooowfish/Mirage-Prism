@@ -418,9 +418,9 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                 assert_floating_hud_disjoint(&hud, screen, BottomDockTab::Fixtures, &tag);
                 let overlay = hud.bottom_overlay.expect("fixtures overlay visible");
                 let default_fixture_label = match lang {
-                    UiLanguage::Ko => "기본값 (0)",
-                    UiLanguage::En | UiLanguage::External(_) => "Default (0)",
-                    UiLanguage::Ja => "初期設定 (0)",
+                    UiLanguage::Ko => "기본값",
+                    UiLanguage::En | UiLanguage::External(_) => "Default",
+                    UiLanguage::Ja => "初期設定",
                 };
                 let no_dye_label = match lang {
                     UiLanguage::Ko => "염색 없음",

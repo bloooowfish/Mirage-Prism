@@ -549,3 +549,131 @@ pub(in crate::tests::logic) fn run_workspace_test_frame(
     );
     (out.shapes, cmds)
 }
+
+pub(in crate::tests::logic) struct HudStepResult {
+    pub(in crate::tests::logic) rects: FloatingHudRects,
+    pub(in crate::tests::logic) shapes: Vec<egui::epaint::ClippedShape>,
+    pub(in crate::tests::logic) texts: Vec<(String, Rect, Rect)>,
+    pub(in crate::tests::logic) cmds: Vec<EditorUiCommand>,
+}
+
+pub(in crate::tests::logic) struct HudCatalogHarness<'a> {
+    pub(in crate::tests::logic) ctx: egui::Context,
+    pub(in crate::tests::logic) screen: Rect,
+    pub(in crate::tests::logic) repo: &'a PresetRepository,
+    pub(in crate::tests::logic) catalog: &'a crate::catalog::HousingCatalog,
+    pub(in crate::tests::logic) catalog_state: CatalogLoadState,
+    pub(in crate::tests::logic) atlas: IconAtlasCache,
+    frame_index: u64,
+}
+
+impl<'a> HudCatalogHarness<'a> {
+    pub(in crate::tests::logic) fn new(
+        repo: &'a PresetRepository,
+        catalog: &'a crate::catalog::HousingCatalog,
+    ) -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_ui_font_definitions());
+        Self {
+            ctx,
+            screen: Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0)),
+            repo,
+            catalog,
+            catalog_state: CatalogLoadState::Idle,
+            atlas: IconAtlasCache::new(),
+            frame_index: 1,
+        }
+    }
+
+    pub(in crate::tests::logic) fn step(
+        &mut self,
+        session: &EditorSession,
+        ui_state: &mut EditorUiState,
+        events: Vec<egui::Event>,
+    ) -> HudStepResult {
+        self.frame_index += 1;
+        let frame_index = self.frame_index;
+        let mut cmds = Vec::new();
+        let mut rects = FloatingHudRects::default();
+        let out = self.ctx.run(
+            RawInput {
+                screen_rect: Some(self.screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                crate::ui::apply_editor_visuals(egui_ctx);
+                apply_font_size_to_context(egui_ctx, ui_state.prefs.font_size_px);
+                let mut data = EditorUiContext {
+                    session,
+                    repo: self.repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: Some(self.catalog),
+                    catalog_state: &self.catalog_state,
+                    icon_atlas: &mut self.atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                rects = draw_floating_hud_measured(
+                    egui_ctx,
+                    ui_state,
+                    &mut data,
+                    &mut cmds,
+                    |_| {},
+                    None,
+                );
+            },
+        );
+        let texts = collect_rendered_texts(&out.shapes);
+        HudStepResult {
+            rects,
+            shapes: out.shapes,
+            texts,
+            cmds,
+        }
+    }
+}
+
+pub(in crate::tests::logic) fn collect_swatch_centers(
+    shapes: &[egui::epaint::ClippedShape],
+) -> Vec<Pos2> {
+    fn visit(shape: &egui::epaint::Shape, out: &mut Vec<Pos2>) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit(s, out);
+                }
+            }
+            egui::epaint::Shape::Rect(r)
+                if r.rect.width() >= 14.0
+                    && r.rect.width() <= 28.0
+                    && (r.rect.width() - r.rect.height()).abs() < 1.5
+                    && r.fill.r() == r.fill.g()
+                    && r.fill.g() == r.fill.b()
+                    && r.fill.r() >= 120 =>
+            {
+                out.push(r.rect.center());
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in shapes {
+        visit(&s.shape, &mut out);
+    }
+    out
+}

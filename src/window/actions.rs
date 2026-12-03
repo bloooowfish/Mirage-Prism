@@ -67,6 +67,14 @@ pub(super) fn apply(
                 return;
             }
             let ui_wants_keyboard = state.ui.wants_keyboard();
+            if down
+                && !repeat
+                && VIRTUAL_KEY(vk) == VK_ESCAPE
+                && !ui_wants_keyboard
+                && (state.editor.ui_state.dismiss_context_menus() || state.ui.close_open_popup())
+            {
+                return;
+            }
             if down && ctrl && !alt && ui_wants_keyboard {
                 synthesize_text_clipboard(state, window.hwnd, vk);
             }
