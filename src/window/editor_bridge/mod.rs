@@ -46,8 +46,7 @@ pub(crate) use crate::editor::fixture_sync::{
 use super::arbitration::{EditTool, GhostState, InputArbitrator, InteractionState, WorkspaceMode};
 use super::autosave::{AutosaveEvent, AutosaveJob, AutosaveTracker, AutosaveWorker};
 use super::recovery_state::SceneRecovery;
-use crate::assets::tex::downscale_box_premul;
-use crate::assets::{GameAssets, SqPackReaderPool};
+use crate::assets::GameAssets;
 use crate::catalog::{CatalogLoadState, CatalogLoader};
 use crate::editor::EditorSession;
 use crate::editor::designs::DesignRepository;
@@ -69,7 +68,7 @@ use crate::ui::editor::EditorUiState;
 #[cfg(test)]
 use crate::ui::editor::PendingUnsavedAction;
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
-use crate::ui::icon_loader::decode_icon_rgba8;
+use crate::ui::icon_loader::AsyncIconDecoder;
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
 const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
@@ -174,7 +173,7 @@ impl EditorRuntime {
                 extra_sqpacks,
                 catalog: None,
                 icon_atlas: IconAtlasCache::new(),
-                icon_reader_pool: SqPackReaderPool::default(),
+                icon_decoder: None,
                 excel_dropped: false,
             },
             live,
@@ -283,6 +282,11 @@ impl EditorRuntime {
 
     pub(super) fn has_pending_async_work(&mut self) -> bool {
         self.assets.icon_atlas.pending_count() > 0
+            || self
+                .assets
+                .icon_decoder
+                .as_ref()
+                .is_some_and(AsyncIconDecoder::has_work)
             || !matches!(
                 self.assets.catalog_loader.poll(),
                 CatalogLoadState::Ready(_)
@@ -392,40 +396,47 @@ impl EditorRuntime {
         ui: &UiOverlay,
         ctx: &ID3D11DeviceContext,
     ) -> Result<()> {
-        if self.assets.icon_atlas.pending_count() == 0 {
+        const MAX_IN_FLIGHT_ICONS: usize = 16;
+        if self.assets.icon_atlas.pending_count() == 0
+            && self
+                .assets
+                .icon_decoder
+                .as_ref()
+                .is_none_or(|d| !d.has_work())
+        {
             return Ok(());
         }
-        let fast = assets.fast_sqpack();
+        let decoder = self
+            .assets
+            .icon_decoder
+            .get_or_insert_with(|| AsyncIconDecoder::new(assets.fast_sqpack()));
         let start = Instant::now();
         let budget = Duration::from_micros(ICON_UPLOAD_BUDGET_US);
         for idx in 0..MAX_ICON_UPLOADS_PER_FRAME {
             if idx > 0 && start.elapsed() >= budget {
                 break;
             }
-            let ops = self.assets.icon_atlas.plan_uploads(1);
-            let Some(op) = ops.into_iter().next() else {
+            let Some(cell) = decoder.pop_ready() else {
                 break;
             };
-            if let Some(decoded) =
-                decode_icon_rgba8(&fast, &mut self.assets.icon_reader_pool, op.icon_id)
-            {
-                let fitted = if decoded.width == ICON_SIZE && decoded.height == ICON_SIZE {
-                    decoded
-                } else {
-                    downscale_box_premul(&decoded, ICON_SIZE, ICON_SIZE)
-                };
-                ui.upload_icon_atlas_cell(
-                    ctx,
-                    op.dst_px,
-                    [ICON_SIZE, ICON_SIZE],
-                    &fitted.premul_rgba,
-                )?;
-                self.assets
-                    .icon_atlas
-                    .mark_uploaded(op.icon_id, op.slot, self.frame_index);
+            if let Some(rgba) = cell.premul_rgba {
+                ui.upload_icon_atlas_cell(ctx, cell.op.dst_px, [ICON_SIZE, ICON_SIZE], &rgba)?;
+                self.assets.icon_atlas.mark_uploaded(
+                    cell.op.icon_id,
+                    cell.op.slot,
+                    self.frame_index,
+                );
             } else {
-                self.assets.icon_atlas.mark_missing(op.icon_id);
+                self.assets.icon_atlas.mark_missing(cell.op.icon_id);
             }
+        }
+        let queued = decoder.in_flight_count();
+        if queued < MAX_IN_FLIGHT_ICONS && self.assets.icon_atlas.pending_count() > 0 {
+            let ops = self
+                .assets
+                .icon_atlas
+                .plan_uploads(MAX_IN_FLIGHT_ICONS - queued);
+            decoder.submit(&ops);
         }
         Ok(())
     }

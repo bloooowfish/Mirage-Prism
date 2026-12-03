@@ -35,18 +35,42 @@ pub fn draw_designs_drawer(
     ui.add_space(theme::sp::M);
 
     let lang = state.prefs.ui_lang;
-    let query = fold_text(&state.designs.search);
-    let filtered: Vec<&DesignSummary> = data
-        .designs
-        .iter()
-        .filter(|d| {
-            query.is_empty()
-                || fold_text(&d.name).contains(&query)
-                || d.id.as_str().contains(&query)
-        })
-        .collect();
+    let mut fp = data.designs.len() as u64;
+    for d in data.designs {
+        fp = fp.rotate_left(7) ^ d.updated_at_unix ^ (d.name.len() as u64);
+    }
+    if !state.designs.cached_valid
+        || state.designs.cached_fingerprint != fp
+        || state.designs.cached_folded_names.len() != data.designs.len()
+    {
+        state.designs.cached_folded_names =
+            data.designs.iter().map(|d| fold_text(&d.name)).collect();
+        state.designs.cached_fingerprint = fp;
+        state.designs.cached_valid = false;
+    }
+    if !state.designs.cached_valid || state.designs.cached_search != state.designs.search {
+        let query = fold_text(&state.designs.search);
+        state.designs.cached_filtered = data
+            .designs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, d)| {
+                let folded = state
+                    .designs
+                    .cached_folded_names
+                    .get(idx)
+                    .map_or("", String::as_str);
+                (query.is_empty() || folded.contains(&query) || d.id.as_str().contains(&query))
+                    .then_some(idx)
+            })
+            .collect();
+        state.designs.cached_search = state.designs.search.clone();
+        state.designs.cached_valid = true;
+    }
+    let filtered = std::mem::take(&mut state.designs.cached_filtered);
 
     if data.designs.is_empty() {
+        state.designs.cached_filtered = filtered;
         theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -56,6 +80,7 @@ pub fn draw_designs_drawer(
     }
 
     if filtered.is_empty() {
+        state.designs.cached_filtered = filtered;
         theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -112,7 +137,8 @@ pub fn draw_designs_drawer(
                     let end = (start + cols).min(filtered.len());
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = CARD_GRID_GAP;
-                        for &summary in &filtered[start..end] {
+                        for &design_idx in &filtered[start..end] {
+                            let summary = &data.designs[design_idx];
                             ui.allocate_ui_with_layout(
                                 Vec2::new(card_w, card_h),
                                 egui::Layout::top_down(egui::Align::Min),
@@ -129,6 +155,7 @@ pub fn draw_designs_drawer(
                 }
             });
     });
+    state.designs.cached_filtered = filtered;
 }
 
 fn draw_designs_toolbar(

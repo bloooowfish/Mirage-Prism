@@ -562,9 +562,13 @@ fn draw_object_toggle_btn(
             ("outliner.show_item_tip", "outliner.hide_item_tip"),
         ),
     };
-    let tip = batch_or_single_tip(target.batch_count, active, batch_keys, single_keys, lang);
+    let batch_count = target.batch_count;
     let icon = if active { icons.0 } else { icons.1 };
-    if !theme::icon_btn(ui, icon, ButtonTone::Ghost, true, &tip).clicked() {
+    if !theme::icon_btn_lazy_tip(ui, icon, ButtonTone::Ghost, true, move || {
+        batch_or_single_tip(batch_count, active, batch_keys, single_keys, lang)
+    })
+    .clicked()
+    {
         return;
     }
     let next = !active;

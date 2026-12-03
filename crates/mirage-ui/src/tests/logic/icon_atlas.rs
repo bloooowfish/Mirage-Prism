@@ -5,13 +5,13 @@ use crate::ui::icon_atlas::{
 
 #[test]
 fn atlas_geometry_and_half_texel_uv_insets_prevent_bleeding() {
-    assert_eq!(ATLAS_W, 2048);
-    assert_eq!(ATLAS_H, 1024);
+    assert_eq!(ATLAS_W, 4096);
+    assert_eq!(ATLAS_H, 2048);
     assert_eq!(ICON_SIZE, 80);
     assert_eq!(CELL_STRIDE, 82);
-    assert_eq!(COLS, 24);
-    assert_eq!(ROWS, 12);
-    assert_eq!(CAPACITY, 288);
+    assert_eq!(COLS, 49);
+    assert_eq!(ROWS, 24);
+    assert_eq!(CAPACITY, 1176);
     assert_eq!(ICON_ATLAS_USER_ID, 1);
 
     let first_px = IconAtlasCache::slot_origin_px(0);

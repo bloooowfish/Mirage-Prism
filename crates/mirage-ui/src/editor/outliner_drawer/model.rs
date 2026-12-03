@@ -97,7 +97,7 @@ pub(crate) fn compute_row_action_target(
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OutlinerFilterCounts {
+pub(crate) struct OutlinerFilterCounts {
     pub(super) total: usize,
     pub(super) hidden: usize,
     pub(super) locked: usize,

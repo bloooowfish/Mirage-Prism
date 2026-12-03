@@ -148,6 +148,7 @@ impl PresetRepository {
             proposed.meta.id.clone(),
             PresetSummary::from_doc(proposed, rel, len, mtime),
         );
+        self.revision = self.revision.wrapping_add(1);
         Ok(target)
     }
 
@@ -283,6 +284,7 @@ impl PresetRepository {
         self.save_body_owned(doc, &prev_id, catalog, now_unix)?;
         if let Err(err) = self.write_index() {
             if self.entries.remove(&doc.meta.id).is_some() {
+                self.revision = self.revision.wrapping_add(1);
                 fs::remove_file(&target).with_context(|| {
                     format!("Rolling back import {} after {err:#}", target.display())
                 })?;

@@ -16,6 +16,7 @@ use egui::{Rect, Sense, TextStyle, Vec2};
 
 use crate::i18n::UiLanguage;
 
+pub(crate) use self::model::OutlinerFilterCounts;
 use self::model::{collect_filter_counts, refresh_visible_rows_cache};
 use self::render::{draw_outliner_footer, draw_outliner_header, draw_outliner_search_and_filter};
 use super::icons::IconKind;
@@ -78,7 +79,22 @@ fn draw_outliner_drawer_impl(
     let objects = data.session.document.scope_objects(scope);
     let groups = data.session.document.scope_groups(scope);
     let selected_count = data.session.selection.len();
-    let counts = collect_filter_counts(objects, data.validation);
+    let counts_key = (
+        data.session.history.current_revision(),
+        scope,
+        objects.len(),
+        data.validation.map_or(0, |v| v.error_object_count),
+    );
+    let counts = if state.outliner.cached_counts_key == Some(counts_key)
+        && let Some(cached) = state.outliner.cached_counts
+    {
+        cached
+    } else {
+        let computed = collect_filter_counts(objects, data.validation);
+        state.outliner.cached_counts_key = Some(counts_key);
+        state.outliner.cached_counts = Some(computed);
+        computed
+    };
     let font_size = active_outliner_font_size(ui, state.prefs.font_size_px);
     let ctrl_h = theme::control_h(ui);
     let lang = state.prefs.ui_lang;

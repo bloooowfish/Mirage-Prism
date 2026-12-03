@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKin
 
 use crate::housing_scene::ids::HouseSize;
 use crate::i18n::UiLanguage;
-use mirage_housing::editor::repo::{PresetQuery, PresetSort, PresetSummary};
+use mirage_housing::editor::repo::{PresetQuery, PresetSort};
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{self, ButtonTone};
@@ -47,15 +47,25 @@ pub fn draw_presets_drawer(
         state.presets.trash_needs_refresh = false;
     }
 
-    let query = PresetQuery {
-        text: state.presets.search.clone(),
-        size: state.presets.size_filter,
-        district: None,
-        tag: None,
-        scope: None,
+    let query_key = super::state::PresetsQueryKey {
+        repo_revision: data.repo.revision(),
+        search: state.presets.search.clone(),
+        size_filter: state.presets.size_filter,
         sort: state.presets.sort,
     };
-    let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
+    if state.presets.cached_query_key.as_ref() != Some(&query_key) {
+        let query = PresetQuery {
+            text: query_key.search.clone(),
+            size: query_key.size_filter,
+            district: None,
+            tag: None,
+            scope: None,
+            sort: query_key.sort,
+        };
+        state.presets.cached_summaries = data.repo.list(&query).into_iter().cloned().collect();
+        state.presets.cached_query_key = Some(query_key);
+    }
+    let summaries = std::mem::take(&mut state.presets.cached_summaries);
 
     let panel_px = super::panel_font_size_px(state.prefs.font_size_px);
     let trash_cache_id = egui::Id::new("mp_presets_trash_measured_h");
@@ -72,21 +82,65 @@ pub fn draw_presets_drawer(
     if summaries.is_empty() {
         draw_presets_empty_state(ui, state, list_max_h, lang);
     } else {
-        theme::VScroll::new("mp_presets_list_scroll")
-            .max_height(list_max_h)
-            .auto_shrink([false, false])
-            .hover_gate(true)
-            .show(ui, |ui| {
-                if wide {
-                    list::draw_preset_cards_grid(ui, state, data, &summaries, commands);
-                } else {
-                    for summary in &summaries {
-                        list::draw_preset_card(ui, state, data, summary, commands);
-                        ui.add_space(theme::sp::S);
+        let card_h_id = egui::Id::new(("mp_presets_card_h", panel_px.to_bits(), wide));
+        let cached_card_h = ui
+            .data(|d| d.get_temp::<f32>(card_h_id))
+            .filter(|&h| h.is_finite() && h > 16.0);
+        let uniform_rows =
+            state.presets.renaming_id.is_none() && state.presets.confirm_delete_id.is_none();
+        if uniform_rows && let Some(card_h) = cached_card_h {
+            if wide {
+                list::draw_preset_cards_grid_virtual(
+                    ui,
+                    state,
+                    data,
+                    &summaries,
+                    list::PresetVirtualGridSpec {
+                        list_max_h,
+                        card_h,
+                        card_h_id,
+                    },
+                    commands,
+                );
+            } else {
+                let row_h = card_h + theme::sp::S;
+                theme::VScroll::new("mp_presets_list_scroll")
+                    .max_height(list_max_h)
+                    .auto_shrink([false, false])
+                    .hover_gate(true)
+                    .show_rows(ui, row_h, summaries.len(), |ui, row_range| {
+                        for summary in &summaries[row_range] {
+                            let h = list::draw_preset_card(ui, state, data, summary, commands);
+                            ui.add_space(theme::sp::S);
+                            if (h - card_h).abs() > 0.5 && h > 16.0 {
+                                ui.data_mut(|d| d.insert_temp(card_h_id, h));
+                            }
+                        }
+                    });
+            }
+        } else {
+            let mut max_h = 0.0f32;
+            theme::VScroll::new("mp_presets_list_scroll")
+                .max_height(list_max_h)
+                .auto_shrink([false, false])
+                .hover_gate(true)
+                .show(ui, |ui| {
+                    if wide {
+                        max_h = list::draw_preset_cards_grid(ui, state, data, &summaries, commands);
+                    } else {
+                        for summary in &summaries {
+                            max_h = max_h
+                                .max(list::draw_preset_card(ui, state, data, summary, commands));
+                            ui.add_space(theme::sp::S);
+                        }
                     }
-                }
-            });
+                });
+            if uniform_rows && max_h > 16.0 {
+                ui.data_mut(|d| d.insert_temp(card_h_id, max_h));
+            }
+        }
     }
+    state.presets.cached_summaries = summaries;
 
     let y_before = ui.cursor().top();
     theme::hairline(ui);

@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Vec2};
 
 use crate::catalog::HousingCatalog;
@@ -55,13 +53,11 @@ pub(crate) fn draw_catalog_grid_entries(
     let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
     let row_count = total.div_ceil(cols);
-    let fav_set: HashSet<_> = state
-        .prefs
-        .favorite_furniture
-        .entries
-        .iter()
-        .copied()
-        .collect();
+    if state.catalog.cached_fav_entries != state.prefs.favorite_furniture.entries {
+        state.catalog.cached_fav_entries = state.prefs.favorite_furniture.entries.clone();
+        state.catalog.cached_fav_set = state.catalog.cached_fav_entries.iter().copied().collect();
+    }
+    let fav_set = std::mem::take(&mut state.catalog.cached_fav_set);
     let mut right_clicked = None;
     let mut armed_click = false;
 
@@ -110,6 +106,7 @@ pub(crate) fn draw_catalog_grid_entries(
                 }
             });
     });
+    state.catalog.cached_fav_set = fav_set;
     if armed_click {
         state.dock.bottom_dock_open = false;
         state.modals.catalog_fav_menu = None;

@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use egui::{Rect, pos2};
 
-pub const ATLAS_W: u32 = 2048;
-pub const ATLAS_H: u32 = 1024;
+pub const ATLAS_W: u32 = 4096;
+pub const ATLAS_H: u32 = 2048;
 pub const ICON_SIZE: u32 = 80;
 pub const CELL_STRIDE: u32 = 82;
-pub const COLS: u32 = 24;
-pub const ROWS: u32 = 12;
+pub const COLS: u32 = 49;
+pub const ROWS: u32 = 24;
 pub const CAPACITY: usize = (COLS * ROWS) as usize;
 pub const ICON_ATLAS_USER_ID: u64 = 1;
 
@@ -25,14 +25,15 @@ struct SlotEntry {
     seq: u64,
 }
 
-/// Pure-CPU paged LRU cache planner for the single `2048x1024` catalog icon atlas.
+/// Pure-CPU paged LRU cache planner for the single `4096x2048` catalog icon atlas (`1,176` slots).
 #[derive(Debug)]
 pub struct IconAtlasCache {
     slots: Vec<Option<SlotEntry>>,
     resident: HashMap<u32, u16>,
     in_flight: HashMap<u32, u16>,
-    pending_lifo: Vec<u32>,
-    pending_set: HashSet<u32>,
+    pending_stack: Vec<(u32, u64)>,
+    pending_gen: HashMap<u32, u64>,
+    pending_seq: u64,
     missing_icons: HashSet<u32>,
     access_seq: u64,
 }
@@ -49,8 +50,9 @@ impl IconAtlasCache {
             slots: vec![None; CAPACITY],
             resident: HashMap::new(),
             in_flight: HashMap::new(),
-            pending_lifo: Vec::new(),
-            pending_set: HashSet::new(),
+            pending_stack: Vec::new(),
+            pending_gen: HashMap::new(),
+            pending_seq: 0,
             missing_icons: HashSet::new(),
             access_seq: 0,
         }
@@ -90,14 +92,14 @@ impl IconAtlasCache {
         if self.in_flight.contains_key(&icon_id) {
             return None;
         }
-        if self.pending_set.contains(&icon_id) {
-            if let Some(pos) = self.pending_lifo.iter().position(|&id| id == icon_id) {
-                self.pending_lifo.remove(pos);
-            }
-            self.pending_lifo.push(icon_id);
-        } else {
-            self.pending_set.insert(icon_id);
-            self.pending_lifo.push(icon_id);
+        self.pending_seq = self.pending_seq.wrapping_add(1);
+        let stamp = self.pending_seq;
+        self.pending_gen.insert(icon_id, stamp);
+        self.pending_stack.push((icon_id, stamp));
+        if self.pending_stack.len() > self.pending_gen.len().saturating_mul(4) + 256 {
+            let pending_gen = &self.pending_gen;
+            self.pending_stack
+                .retain(|&(id, s)| pending_gen.get(&id).copied() == Some(s));
         }
         None
     }
@@ -106,10 +108,13 @@ impl IconAtlasCache {
     pub fn plan_uploads(&mut self, max_per_frame: usize) -> Vec<IconUploadOp> {
         let mut ops = Vec::new();
         while ops.len() < max_per_frame {
-            let Some(icon_id) = self.pending_lifo.pop() else {
+            let Some((icon_id, stamp)) = self.pending_stack.pop() else {
                 break;
             };
-            self.pending_set.remove(&icon_id);
+            if self.pending_gen.get(&icon_id).copied() != Some(stamp) {
+                continue;
+            }
+            self.pending_gen.remove(&icon_id);
             if self.missing_icons.contains(&icon_id)
                 || self.resident.contains_key(&icon_id)
                 || self.in_flight.contains_key(&icon_id)
@@ -117,8 +122,8 @@ impl IconAtlasCache {
                 continue;
             }
             let Some(slot) = self.allocate_slot() else {
-                self.pending_set.insert(icon_id);
-                self.pending_lifo.push(icon_id);
+                self.pending_gen.insert(icon_id, stamp);
+                self.pending_stack.push((icon_id, stamp));
                 break;
             };
             self.in_flight.insert(icon_id, slot);
@@ -178,7 +183,7 @@ impl IconAtlasCache {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.pending_lifo.len()
+        self.pending_gen.len()
     }
 
     fn next_seq(&mut self) -> u64 {
@@ -187,11 +192,7 @@ impl IconAtlasCache {
     }
 
     fn remove_pending(&mut self, icon_id: u32) {
-        if self.pending_set.remove(&icon_id)
-            && let Some(pos) = self.pending_lifo.iter().position(|&id| id == icon_id)
-        {
-            self.pending_lifo.remove(pos);
-        }
+        self.pending_gen.remove(&icon_id);
     }
 
     fn slot_in_flight(&self, slot: u16) -> bool {

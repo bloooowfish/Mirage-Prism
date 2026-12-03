@@ -36,6 +36,7 @@ impl PresetRepository {
             tracing::warn!(target: "mirage_prism::editor::io", operation = "recovery_cleanup", error_kind = crate::logging::error_kind(&err), "Recovery cleanup failed");
         }
         self.entries.remove(id);
+        self.revision = self.revision.wrapping_add(1);
         self.write_index()?;
         Ok(TrashEntry {
             file_name: dst

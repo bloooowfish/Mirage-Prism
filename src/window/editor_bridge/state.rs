@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::assets::SqPackReaderPool;
 use crate::catalog::{CatalogLoader, HousingCatalog};
 use crate::editor::designs::{DesignRepository, DesignSummary, PlacementTarget};
 use crate::editor::document::Transform3D;
@@ -12,6 +11,7 @@ use crate::editor::repo::PresetRepository;
 use crate::editor::transforms::{CoordSpace, SnapToggleMemory};
 use crate::housing_scene::ids::{ObjectId, SceneOwner};
 use crate::ui::icon_atlas::IconAtlasCache;
+use crate::ui::icon_loader::AsyncIconDecoder;
 use crate::window::arbitration::{GizmoHandle, InputArbitrator};
 use crate::window::autosave::{AutosaveTracker, AutosaveWorker};
 
@@ -58,7 +58,7 @@ pub(in crate::window) struct CatalogAssetState {
     pub extra_sqpacks: Vec<(std::path::PathBuf, Arc<crate::assets::FastSqPack>)>,
     pub catalog: Option<Arc<HousingCatalog>>,
     pub icon_atlas: IconAtlasCache,
-    pub(super) icon_reader_pool: SqPackReaderPool,
+    pub(in crate::window) icon_decoder: Option<AsyncIconDecoder>,
     pub(super) excel_dropped: bool,
 }
 
