@@ -1,7 +1,7 @@
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, TextStyle, Vec2};
 
 use crate::i18n::UiLanguage;
-use mirage_housing::editor::transforms::{CoordSpace, RotationPivot};
+use mirage_housing::editor::transforms::RotationPivot;
 
 use super::super::icons::{IconKind, paint_icon};
 use super::super::theme::{
@@ -98,39 +98,6 @@ pub(super) fn draw_axis_prefixed_label(
     ui.painter()
         .with_clip_rect(rect)
         .galley(pos, galley, prefix_col);
-}
-
-fn draw_step_char_button(ui: &mut egui::Ui, ch: &str, tip: &str) -> Response {
-    let enabled = ui.is_enabled();
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let side = theme::control_h(ui);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), sense);
-    let (bg, fg) = if !enabled {
-        (GLASS_FILL_SUBTLE.gamma_multiply(0.6), GLASS_DISABLED)
-    } else if resp.is_pointer_button_down_on() {
-        (GLASS_FILL_PRESSED, Color32::WHITE)
-    } else if resp.hovered() {
-        (GLASS_FILL_HOVER, Color32::WHITE)
-    } else {
-        (GLASS_FILL_SUBTLE, GLASS_TEXT)
-    };
-    let cr = CornerRadius::same(radius::CTRL);
-    let painter = ui.painter();
-    painter.rect_filled(rect, cr, bg);
-    paint_focus_ring(painter, rect, cr, &resp);
-
-    let font_id = text_style_font(ui, TextStyle::Button);
-    let galley = painter.layout_no_wrap(ch.to_owned(), font_id, fg);
-    let pos = Pos2::new(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    painter.galley(pos, galley, fg);
-    attach_tip(resp, enabled, tip)
 }
 
 fn draw_axis_letter_cell(ui: &mut egui::Ui, size: Vec2, letter: &str, color: Color32, tip: &str) {
@@ -300,16 +267,9 @@ pub(super) fn draw_transform_stepper_table(
     let lang = spec.lang;
     let avail_w = ui.available_width();
     let ctrl_h = theme::control_h(ui);
-    let label_w = 14.0f32;
-    let step_w = ctrl_h;
-    let drag_w = (avail_w - label_w - step_w * 2.0 - sp::S * 3.0).max(52.0);
 
-    let step = data.snap.grid_step.unwrap_or(0.1);
     let ang = data.snap.angle_step_deg.unwrap_or(15.0);
-    let step_str = format_step(step);
     let ang_str = format_step(ang);
-    let minus_step_tip = lang.tf("inspector.step_move_minus_tip", &[("step", &step_str)]);
-    let plus_step_tip = lang.tf("inspector.step_move_plus_tip", &[("step", &step_str)]);
     let minus_ang_tip = lang.tf("inspector.step_rotate_minus_tip", &[("angle", &ang_str)]);
     let plus_ang_tip = lang.tf("inspector.step_rotate_plus_tip", &[("angle", &ang_str)]);
     let rot_tip = if spec.is_relative {
@@ -321,68 +281,50 @@ pub(super) fn draw_transform_stepper_table(
     let mut flags = TransformDragFlags::default();
     let axis_labels = ["X", "Y", "Z"];
     let axis_tips = if spec.is_relative {
-        ["ΔX", "ΔY", "ΔZ"]
+        ["ΔX (m)", "ΔY (m)", "ΔZ (m)"]
     } else {
-        ["X", "Y", "Z"]
+        ["X (m)", "Y (m)", "Z (m)"]
     };
     let axis_colors = [AXIS_X, AXIS_Y, AXIS_Z];
 
-    let step_space = if spec.is_relative {
-        data.coord_space
-    } else {
-        CoordSpace::World
-    };
-
     theme::apply_recessed_input_visuals(ui);
-    egui::Grid::new(spec.grid_id)
-        .num_columns(4)
-        .min_col_width(label_w)
-        .spacing([sp::S, sp::XS + 1.0])
-        .show(ui, |ui| {
+    ui.push_id(spec.grid_id, |ui| {
+        let col_gap = sp::S;
+        let axis_w = 11.0f32;
+        let inner_gap = sp::XS;
+        let col_w = ((avail_w - col_gap * 2.0) / 3.0).floor().max(52.0);
+        let axis_drag_w = (col_w - axis_w - inner_gap).max(38.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             for idx in 0..3 {
+                if idx > 0 {
+                    ui.add_space(col_gap);
+                }
                 draw_axis_letter_cell(
                     ui,
-                    Vec2::new(label_w, ctrl_h),
+                    Vec2::new(axis_w, ctrl_h),
                     axis_labels[idx],
                     axis_colors[idx],
                     axis_tips[idx],
                 );
-                if draw_step_char_button(ui, "-", &minus_step_tip).clicked() {
-                    let mut delta = [0.0f32; 3];
-                    delta[idx] = -step;
-                    commands.push(
-                        TransformCmd::TranslateSelected {
-                            delta,
-                            space: step_space,
-                            merge: true,
-                        }
-                        .into(),
-                    );
-                }
+                ui.add_space(inner_gap);
                 let resp = ui.add_sized(
-                    Vec2::new(drag_w, ctrl_h),
+                    Vec2::new(axis_drag_w, ctrl_h),
                     egui::DragValue::new(&mut pos[idx])
                         .speed(0.02)
-                        .fixed_decimals(3)
-                        .suffix(" m"),
+                        .fixed_decimals(3),
                 );
                 flags.record(&resp);
-                if draw_step_char_button(ui, "+", &plus_step_tip).clicked() {
-                    let mut delta = [0.0f32; 3];
-                    delta[idx] = step;
-                    commands.push(
-                        TransformCmd::TranslateSelected {
-                            delta,
-                            space: step_space,
-                            merge: true,
-                        }
-                        .into(),
-                    );
-                }
-                ui.end_row();
             }
+        });
 
-            draw_rot_label_cell(ui, Vec2::new(label_w, ctrl_h), rot_tip);
+        ui.add_space(sp::S);
+        let rot_label_w = 14.0f32;
+        let step_w = ctrl_h;
+        let rot_drag_w = (avail_w - rot_label_w - step_w * 2.0 - sp::S * 3.0).max(52.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = sp::S;
+            draw_rot_label_cell(ui, Vec2::new(rot_label_w, ctrl_h), rot_tip);
             if theme::icon_btn(
                 ui,
                 IconKind::RotateLeft,
@@ -401,7 +343,7 @@ pub(super) fn draw_transform_stepper_table(
                 );
             }
             let rot_resp = ui.add_sized(
-                Vec2::new(drag_w, ctrl_h),
+                Vec2::new(rot_drag_w, ctrl_h),
                 egui::DragValue::new(yaw_deg)
                     .speed(0.5)
                     .fixed_decimals(1)
@@ -425,8 +367,8 @@ pub(super) fn draw_transform_stepper_table(
                     .into(),
                 );
             }
-            ui.end_row();
         });
+    });
 
     flags
 }

@@ -679,3 +679,39 @@ fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
         texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn single_selection_omits_save_design_button_while_multi_selection_keeps_it() {
+    let (_tmp, repo, mut session) = setup_test_session("save_design_vis");
+    let (id1, _) = session
+        .spawn_object(1, 10_001, Transform3D::default(), 0)
+        .unwrap();
+    let (id2, _) = session
+        .spawn_object(2, 10_002, Transform3D::default(), 0)
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    session.select(&[id1], SelectionMode::Replace, true);
+    let (_, single_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    assert!(
+        !single_texts.iter().any(|(t, _, _)| t == "디자인 저장"),
+        "single-selection inspector must omit Save Design button"
+    );
+    assert!(
+        single_texts.iter().any(|(t, _, _)| t == "위치 · 회전"),
+        "single-selection inspector must keep transform section"
+    );
+
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+    let (_, multi_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    assert!(
+        multi_texts.iter().any(|(t, _, _)| t == "디자인 저장"),
+        "multi-selection inspector must keep Save Design button"
+    );
+}

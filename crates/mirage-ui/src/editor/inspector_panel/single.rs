@@ -200,16 +200,6 @@ fn draw_single_header_card(
             let missing_msg = lang.t("inspector.missing_client_item");
             ui.colored_label(GLASS_WARN_TEXT, RichText::new(missing_msg).small());
         }
-
-        ui.add_space(sp::S);
-        let save_lbl = lang.t("inspector.save_design");
-        let save_tip = lang.t("inspector.save_design_single_tip");
-        if theme::toned_button(ui, save_lbl, ButtonTone::Secondary, false, true)
-            .on_hover_text(save_tip)
-            .clicked()
-        {
-            state.open_save_design_prompt();
-        }
     });
 }
 

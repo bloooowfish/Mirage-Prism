@@ -627,9 +627,10 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     let (popup_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
     let popup_texts = collect_rendered_texts(&popup_shapes);
     assert!(
-        popup_texts
-            .iter()
-            .any(|(t, _, _)| t.contains("염색 없음 (0)")),
+        popup_texts.iter().any(|(t, _, _)| t == "염색 없음")
+            && !popup_texts
+                .iter()
+                .any(|(t, _, _)| t.contains("염색 없음 (0)")),
         "left-clicking inline dye square must open dye palette popover"
     );
 
@@ -704,5 +705,288 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
                 fixtures: Box::new(expected_int),
             }
         )]
+    );
+}
+
+#[test]
+fn stain_zero_uses_ui_language_label_even_when_catalog_has_english_no_color() {
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(Vec::new(), Vec::new());
+    catalog.add_test_stain(StainEntry {
+        id: 0,
+        shade: 0,
+        sub_order: 0,
+        item_id: 0,
+        srgb: [72, 78, 92],
+        linear_rgb: [0.06, 0.07, 0.1],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "No Color".to_owned(),
+        alias_name: "No Color".to_owned(),
+        name_folded: fold_text("No Color"),
+        alias_folded: fold_text("No Color"),
+        chosung: String::new(),
+    });
+    assert_eq!(
+        stain_display_name_for(UiLanguage::Ko, 0, Some(&catalog)),
+        "염색 없음"
+    );
+    assert_eq!(
+        stain_display_name_for(UiLanguage::En, 0, Some(&catalog)),
+        "No Dye"
+    );
+    assert_eq!(
+        stain_display_name_for(UiLanguage::Ja, 0, Some(&catalog)),
+        "染色なし"
+    );
+}
+
+struct HudDyeFrameOut {
+    rects: FloatingHudRects,
+    texts: Vec<(String, Rect, Rect)>,
+    pure_white_swatches: Vec<Pos2>,
+    cmds: Vec<EditorUiCommand>,
+}
+
+fn run_hud_dye_frame(
+    ctx: &egui::Context,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    catalog: &HousingCatalog,
+    ui_state: &mut EditorUiState,
+    atlas: &mut IconAtlasCache,
+    events: Vec<egui::Event>,
+) -> HudDyeFrameOut {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let mut cmds = Vec::new();
+    let mut rects = FloatingHudRects::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |egui_ctx| {
+            crate::ui::apply_editor_visuals(egui_ctx);
+            apply_font_size_to_context(egui_ctx, ui_state.prefs.font_size_px);
+            let mut data = EditorUiContext {
+                session,
+                repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: Some(catalog),
+                catalog_state: &catalog_state,
+                icon_atlas: atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 2,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Move,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            rects =
+                draw_floating_hud_measured(egui_ctx, ui_state, &mut data, &mut cmds, |_| {}, None);
+        },
+    );
+    let texts = collect_rendered_texts(&out.shapes);
+    let mut pure_white_swatches = Vec::new();
+    fn visit_swatches(shape: &egui::epaint::Shape, out: &mut Vec<Pos2>) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit_swatches(s, out);
+                }
+            }
+            egui::epaint::Shape::Rect(r)
+                if r.rect.width() >= 14.0
+                    && r.rect.width() <= 28.0
+                    && (r.rect.width() - r.rect.height()).abs() < 1.5
+                    && r.fill.r() == r.fill.g()
+                    && r.fill.g() == r.fill.b()
+                    && r.fill.r() >= 120 =>
+            {
+                out.push(r.rect.center());
+            }
+            _ => {}
+        }
+    }
+    for s in &out.shapes {
+        visit_swatches(&s.shape, &mut pure_white_swatches);
+    }
+    HudDyeFrameOut {
+        rects,
+        texts,
+        pure_white_swatches,
+        cmds,
+    }
+}
+
+#[test]
+fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![mock_furniture_entry(1, "Dyeable Lamp")],
+        Vec::new(),
+    );
+    catalog.add_test_stain(StainEntry {
+        id: 1,
+        shade: 2,
+        sub_order: 1,
+        item_id: 5729,
+        srgb: [235, 235, 235],
+        linear_rgb: [0.83, 0.83, 0.83],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "순백색".to_owned(),
+        alias_name: "Pure White".to_owned(),
+        name_folded: fold_text("순백색"),
+        alias_folded: fold_text("Pure White"),
+        chosung: String::new(),
+    });
+    let (_tmp, repo, mut session) = setup_test_session("insp_dye_flyout");
+    let (obj_id, _) = session
+        .spawn_object(1, 10_001, Transform3D::default(), 0)
+        .unwrap();
+    session.select(&[obj_id], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    let mut atlas = IconAtlasCache::new();
+
+    let _ = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let f0 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let insp_rect = f0.rects.inspector_card.expect("inspector visible");
+    let trigger_pos = f0
+        .texts
+        .iter()
+        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .map(|(_, r, _)| r.center())
+        .expect("inspector dye trigger");
+
+    // Frame N: open flyout by clicking trigger.
+    let _ = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(trigger_pos),
+    );
+    let f2 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let search_rect = f2
+        .texts
+        .iter()
+        .find(|(t, _, _)| t == "염료 검색")
+        .map(|(_, r, _)| *r)
+        .expect("simplified dye search hint inside flyout");
+    assert!(
+        search_rect.right() <= insp_rect.left() + 2.0,
+        "flyout should appear to the left of inspector: search={search_rect:?}, insp={insp_rect:?}"
+    );
+    assert!(
+        !f2.texts.iter().any(|(t, _, _)| t.contains("염색 없음 (0)")),
+        "reset button should not show (0)"
+    );
+
+    // Click Pure White swatch in the flyout; flyout should remain open.
+    let swatch_pos = f2
+        .pure_white_swatches
+        .iter()
+        .copied()
+        .find(|p| p.x < insp_rect.left())
+        .expect("stain swatch in left flyout");
+    let f3 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(swatch_pos),
+    );
+    assert_eq!(
+        f3.cmds,
+        vec![EditorUiCommand::Appearance(AppearanceCmd::DyeSelected {
+            stain: 1
+        })]
+    );
+    let f4 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(
+        f4.texts.iter().any(|(t, _, _)| t == "염료 검색"),
+        "inspector dye flyout must stay open after picking a swatch for comparison"
+    );
+
+    // Pressing Escape closes the flyout.
+    let esc_events = vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    let _ = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        esc_events,
+    );
+    let f6 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(
+        !f6.texts.iter().any(|(t, _, _)| t == "염료 검색"),
+        "Escape should close the inspector dye flyout"
     );
 }

@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::{
-    Color32, CornerRadius, FontId, Frame, Margin, PopupCloseBehavior, Pos2, Rect, RichText, Stroke,
-    TextStyle, Vec2,
+    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Stroke, TextStyle,
+    Vec2,
 };
 
 use crate::catalog::HousingCatalog;
@@ -101,9 +101,6 @@ fn stain_display_name_cow(
     catalog: Option<&HousingCatalog>,
 ) -> Cow<'_, str> {
     if stain_id == 0 {
-        if let Some(entry) = catalog.and_then(|c| c.stain_by_id(0)) {
-            return Cow::Borrowed(&entry.name);
-        }
         return Cow::Borrowed(lang.t("dye.no_dye"));
     }
     if let Some(entry) = catalog.and_then(|c| c.stain_by_id(stain_id)) {
@@ -214,6 +211,120 @@ pub fn draw_stain_swatch_square_popover(
     )
 }
 
+struct DyePopoverPlacement {
+    pos: Pos2,
+    pivot: Align2,
+    popup_w: f32,
+    scroll_max_h: f32,
+    is_inspector_flyout: bool,
+}
+
+struct DyePaletteViewSpec {
+    current_stain: u8,
+    suppress_instant_tip: bool,
+    lang: UiLanguage,
+    scroll_max_h: f32,
+}
+
+fn compute_dye_popover_placement(
+    ui: &egui::Ui,
+    btn_resp: &egui::Response,
+    search_slot: DyeSearchSlot,
+) -> DyePopoverPlacement {
+    let swatch_size = dye_swatch_size(ui);
+    let popup_w = (SWATCH_COLS as f32 * (swatch_size + theme::sp::S) + 30.0).max(224.0);
+    let outer_w = popup_w + theme::sp::L * 2.0;
+    let screen = ui.ctx().screen_rect();
+    let edge = 8.0_f32;
+    let gap = 8.0_f32;
+
+    if search_slot == DyeSearchSlot::Inspector {
+        let anchor = ui
+            .ctx()
+            .memory(|m| m.area_rect(egui::Id::new("mp_hud_inspector_card")))
+            .unwrap_or(btn_resp.rect);
+        let min_top = screen.top() + 48.0;
+        let max_bottom = (screen.bottom() - edge).max(min_top + 180.0);
+        let flyout_right =
+            (anchor.left() - gap).max((screen.left() + edge + outer_w).min(screen.right() - edge));
+        let flyout_bottom = anchor.bottom().max(min_top + 320.0).min(max_bottom);
+        let avail_h = (flyout_bottom - min_top).max(180.0);
+        let scroll_max_h = (avail_h - 116.0).clamp(140.0, 360.0);
+        return DyePopoverPlacement {
+            pos: Pos2::new(flyout_right, flyout_bottom),
+            pivot: Align2::RIGHT_BOTTOM,
+            popup_w,
+            scroll_max_h,
+            is_inspector_flyout: true,
+        };
+    }
+
+    let space_below = (screen.bottom() - edge - btn_resp.rect.bottom()).max(0.0);
+    let space_above = (btn_resp.rect.top() - (screen.top() + edge)).max(0.0);
+    let x = btn_resp.rect.left().clamp(
+        screen.left() + edge,
+        (screen.right() - outer_w - edge).max(screen.left() + edge),
+    );
+    if space_below < 260.0 && space_above > space_below {
+        let scroll_max_h = (space_above - 104.0).clamp(120.0, 300.0);
+        DyePopoverPlacement {
+            pos: Pos2::new(x, btn_resp.rect.top() - 4.0),
+            pivot: Align2::LEFT_BOTTOM,
+            popup_w,
+            scroll_max_h,
+            is_inspector_flyout: false,
+        }
+    } else {
+        let scroll_max_h = (space_below - 104.0).clamp(120.0, 300.0);
+        DyePopoverPlacement {
+            pos: Pos2::new(x, btn_resp.rect.bottom() + 4.0),
+            pivot: Align2::LEFT_TOP,
+            popup_w,
+            scroll_max_h,
+            is_inspector_flyout: false,
+        }
+    }
+}
+
+fn draw_flyout_header(ui: &mut egui::Ui, lang: UiLanguage) -> bool {
+    let mut close = false;
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            ui.label(
+                RichText::new(lang.t("inspector.dye"))
+                    .small()
+                    .strong()
+                    .color(theme::GLASS_TEXT),
+            );
+        },
+        |ui| {
+            if theme::icon_btn(
+                ui,
+                IconKind::Close,
+                ButtonTone::Ghost,
+                true,
+                lang.t("hud.close_esc"),
+            )
+            .clicked()
+            {
+                close = true;
+            }
+        },
+    );
+    ui.add_space(theme::sp::XS);
+    close
+}
+
+fn search_text_for_slot(state: &mut EditorUiState, slot: DyeSearchSlot) -> &mut String {
+    match slot {
+        DyeSearchSlot::Inspector => &mut state.inspector.dye_search,
+        DyeSearchSlot::FixtureWindow => &mut state.fixtures.window_stain_search,
+        DyeSearchSlot::FixtureDoor => &mut state.fixtures.door_stain_search,
+        DyeSearchSlot::FixtureExterior(kind) => state.fixtures.exterior_stain_search_mut(kind),
+    }
+}
+
 fn handle_stain_popover(
     ui: &mut egui::Ui,
     spec: StainPopoverSpec<'_>,
@@ -228,17 +339,20 @@ fn handle_stain_popover(
     } = spec;
     let lang = state.prefs.ui_lang;
     let popup_id = ui.make_persistent_id(id_salt);
+    let was_open = ui.memory(|m| m.is_popup_open(popup_id));
 
     if btn_resp.secondary_clicked() {
-        if ui.memory(|m| m.is_popup_open(popup_id)) {
+        if was_open {
             ui.memory_mut(|m| m.close_popup());
         }
         state.modals.dye_fav_menu = None;
         return Some(0);
     }
 
+    let mut just_opened = false;
     if btn_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
+        just_opened = !was_open;
     }
 
     if !ui.memory(|m| m.is_popup_open(popup_id)) {
@@ -247,54 +361,82 @@ fn handle_stain_popover(
     }
 
     let mut fav_menu_open = is_fav_menu_for(&state.modals.dye_fav_menu, id_salt);
-    if fav_menu_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        state.modals.dye_fav_menu = None;
-        fav_menu_open = false;
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if fav_menu_open {
+            state.modals.dye_fav_menu = None;
+            fav_menu_open = false;
+        } else {
+            ui.memory_mut(|m| m.close_popup());
+            clear_stale_fav_menu(&mut state.modals.dye_fav_menu, id_salt);
+            return None;
+        }
     }
 
-    let close_behavior = if fav_menu_open {
-        PopupCloseBehavior::IgnoreClicks
-    } else {
-        PopupCloseBehavior::CloseOnClickOutside
-    };
-
-    let swatch_size = dye_swatch_size(ui);
-    let popup_w = (SWATCH_COLS as f32 * (swatch_size + theme::sp::S) + 26.0).max(216.0);
+    let placement = compute_dye_popover_placement(ui, btn_resp, search_slot);
+    let font_size_px = state.prefs.font_size_px;
     let mut picked = None;
     let mut just_opened_fav_menu = false;
+    let mut close_requested = false;
 
-    egui::popup_below_widget(ui, popup_id, btn_resp, close_behavior, |ui| {
-        ui.set_min_width(popup_w);
-        ui.set_max_width(popup_w + 16.0);
-        let suppress_instant_tip = state.modals.dye_fav_menu.is_some();
-        let search = match search_slot {
-            DyeSearchSlot::Inspector => &mut state.inspector.dye_search,
-            DyeSearchSlot::FixtureWindow => &mut state.fixtures.window_stain_search,
-            DyeSearchSlot::FixtureDoor => &mut state.fixtures.door_stain_search,
-            DyeSearchSlot::FixtureExterior(kind) => state.fixtures.exterior_stain_search_mut(kind),
-        };
-        let outcome = draw_dye_palette_contents(
-            ui,
-            current_stain,
-            env.catalog,
-            search,
-            &state.prefs.favorite_stains,
-            suppress_instant_tip,
-            lang,
-        );
-        if let Some(new_stain) = outcome.picked {
-            picked = Some(new_stain);
-            state.modals.dye_fav_menu = None;
-            ui.memory_mut(|m| m.close_popup());
-        } else if let Some((stain_id, pos)) = outcome.right_clicked {
-            state.modals.dye_fav_menu = Some(DyeFavMenuState {
-                popup_salt: id_salt.to_owned(),
-                stain_id,
-                pos,
-            });
-            just_opened_fav_menu = true;
-        }
-    });
+    let area_resp = egui::Area::new(popup_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(placement.pos)
+        .pivot(placement.pivot)
+        .constrain(true)
+        .interactable(true)
+        .show(ui.ctx(), |area_ui| {
+            egui::Frame::popup(area_ui.style())
+                .inner_margin(Margin::same(theme::sp::L as i8))
+                .show(area_ui, |ui| {
+                    super::apply_panel_compact_style(ui.style_mut(), font_size_px);
+                    ui.set_min_width(placement.popup_w);
+                    ui.set_max_width(placement.popup_w + 16.0);
+                    if placement.is_inspector_flyout && draw_flyout_header(ui, lang) {
+                        close_requested = true;
+                    }
+                    let view_spec = DyePaletteViewSpec {
+                        current_stain,
+                        suppress_instant_tip: state.modals.dye_fav_menu.is_some(),
+                        lang,
+                        scroll_max_h: placement.scroll_max_h,
+                    };
+                    let favorite_stains = state.prefs.favorite_stains.clone();
+                    let search = search_text_for_slot(state, search_slot);
+                    let outcome = draw_dye_palette_contents(
+                        ui,
+                        env.catalog,
+                        search,
+                        &favorite_stains,
+                        &view_spec,
+                    );
+                    if let Some(new_stain) = outcome.picked {
+                        picked = Some(new_stain);
+                        state.modals.dye_fav_menu = None;
+                        if !placement.is_inspector_flyout {
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    } else if let Some((stain_id, pos)) = outcome.right_clicked {
+                        state.modals.dye_fav_menu = Some(DyeFavMenuState {
+                            popup_salt: id_salt.to_owned(),
+                            stain_id,
+                            pos,
+                        });
+                        just_opened_fav_menu = true;
+                    }
+                });
+        });
+
+    if close_requested
+        || (!just_opened
+            && !fav_menu_open
+            && !just_opened_fav_menu
+            && area_resp.response.clicked_elsewhere()
+            && btn_resp.clicked_elsewhere())
+    {
+        ui.memory_mut(|m| m.close_popup());
+        clear_stale_fav_menu(&mut state.modals.dye_fav_menu, id_salt);
+        return picked;
+    }
 
     if !ui.memory(|m| m.is_popup_open(popup_id)) {
         clear_stale_fav_menu(&mut state.modals.dye_fav_menu, id_salt);
@@ -501,13 +643,12 @@ fn draw_stain_square_button(
 
 fn draw_dye_palette_contents(
     ui: &mut egui::Ui,
-    current_stain: u8,
     catalog: Option<&HousingCatalog>,
     search: &mut String,
     favorite_stains: &[u8],
-    suppress_instant_tip: bool,
-    lang: UiLanguage,
+    view: &DyePaletteViewSpec,
 ) -> PaletteOutcome {
+    let lang = view.lang;
     let mut outcome = PaletteOutcome::default();
     let clear_side = theme::control_h(ui);
     ui.horizontal(|ui| {
@@ -545,16 +686,15 @@ fn draw_dye_palette_contents(
     let no_color_name = stain_display_name_cow(lang, 0, catalog);
     if theme::icon_text_full_width_button(
         ui,
-        current_stain == 0,
+        view.current_stain == 0,
         IconKind::NoDye,
-        &format!("{no_color_name} (0)"),
+        no_color_name.as_ref(),
         theme::GLASS_MUTED,
         lang.t("dye.reset_no_dye_tip"),
     )
     .clicked()
     {
         outcome.picked = Some(0);
-        return outcome;
     }
 
     let Some(cat) = catalog else {
@@ -567,13 +707,13 @@ fn draw_dye_palette_contents(
     let query_folded = fold_text(search);
     let groups = cached_dye_palette_groups(ui, cat, &query_folded, favorite_stains);
     let grid_ctx = SwatchGridCtx {
-        current_stain,
+        current_stain: view.current_stain,
         favorite_stains,
-        suppress_instant_tip,
+        suppress_instant_tip: view.suppress_instant_tip,
         lang,
     };
     theme::VScroll::new("mp_dye_palette_scroll")
-        .max_height(300.0)
+        .max_height(view.scroll_max_h)
         .show(ui, |ui| {
             outcome.merge(draw_palette_scroll_body(ui, cat, &groups, &grid_ctx));
         });

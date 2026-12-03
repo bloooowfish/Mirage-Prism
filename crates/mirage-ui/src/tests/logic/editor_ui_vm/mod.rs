@@ -54,7 +54,7 @@ pub(super) use crate::ui::editor::catalog_drawer::{
 pub(super) use crate::ui::editor::designs_drawer::draw_designs_drawer;
 pub(super) use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
-    shade_group_label, stain_color32, stain_display_name,
+    shade_group_label, stain_color32, stain_display_name, stain_display_name_for,
 };
 pub(super) use crate::ui::editor::fixtures_drawer::{draw_fixtures_drawer, floors_for_size};
 pub(super) use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measured};

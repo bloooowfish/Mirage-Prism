@@ -297,51 +297,73 @@ fn top_bar_shows_rotate_and_axis_labels_and_single_stepper_stays_world() {
     let edit_texts = collect_rendered_texts(&edit_shapes);
     assert!(edit_texts.iter().any(|(t, _, _)| t == "회전 기즈모"));
     assert!(edit_texts.iter().any(|(t, _, _)| t == "가구 축"));
-    let plus_pos = edit_texts
-        .iter()
-        .find(|(t, rect, _)| t == "+" && rect.left() > screen.width() * 0.7)
-        .expect("single-object inspector X + button")
-        .1
-        .center();
-    let (_, step_cmds) = run_workspace_test_frame(
-        &egui_ctx,
-        WorkspaceTestFrame {
-            screen,
-            events: vec![
-                egui::Event::PointerMoved(plus_pos),
-                egui::Event::PointerButton {
-                    pos: plus_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos: plus_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            frame_index: 3,
-            mode: WorkspaceMode::Edit,
-            tool: EditTool::Rotate,
-            coord_space: CoordSpace::Local,
-            status_toast: None,
-            session: &session,
-            repo: &repo,
-            catalog_state: &catalog_state,
-        },
-        &mut atlas,
-        &mut ui_state,
+    let axis_rect = |axis: &str| {
+        edit_texts
+            .iter()
+            .find(|(t, rect, _)| t == axis && rect.left() > screen.width() * 0.7)
+            .unwrap_or_else(|| panic!("inspector {axis} axis label"))
+            .1
+    };
+    let rx = axis_rect("X");
+    let ry = axis_rect("Y");
+    let rz = axis_rect("Z");
+    assert!(
+        (ry.center().y - rx.center().y).abs() < 4.0 && (rz.center().y - rx.center().y).abs() < 4.0,
+        "X/Y/Z axis cells should share one compact row: X={rx:?}, Y={ry:?}, Z={rz:?}"
     );
     assert!(
-        step_cmds.iter().any(|c| matches!(
-            c,
-            EditorUiCommand::Transform(TransformCmd::TranslateSelected {
-                space: CoordSpace::World,
-                ..
-            })
-        )),
-        "single-object +/- stepper must use CoordSpace::World even in Item Axis mode: {step_cmds:?}"
+        !edit_texts
+            .iter()
+            .any(|(t, rect, _)| t == "+" && rect.left() > screen.width() * 0.7),
+        "single-object X/Y/Z move +/- stepper buttons should be removed"
+    );
+
+    let rot_rect = edit_texts
+        .iter()
+        .find(|(t, rect, _)| t.contains("45.0") && rect.left() > screen.width() * 0.7)
+        .expect("single-object rotation yaw readout")
+        .1;
+    let mut emitted_rotate = false;
+    for step_idx in 1..20 {
+        let rot_plus_pos = Pos2::new(
+            rot_rect.right() + (step_idx as f32) * 8.0,
+            rot_rect.center().y,
+        );
+        if rot_plus_pos.x >= screen.right() - 6.0 {
+            break;
+        }
+        let (_, rot_cmds) = run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events: click_events_at(rot_plus_pos),
+                frame_index: 2 + step_idx,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Rotate,
+                coord_space: CoordSpace::Local,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        );
+        if rot_cmds.iter().any(|c| {
+            matches!(
+                c,
+                EditorUiCommand::Transform(TransformCmd::RotateSelected {
+                    pivot: mirage_housing::editor::transforms::RotationPivot::IndividualOrigins,
+                    ..
+                })
+            )
+        }) {
+            emitted_rotate = true;
+            break;
+        }
+    }
+    assert!(
+        emitted_rotate,
+        "single-object rotation + stepper must emit RotateSelected with IndividualOrigins pivot"
     );
 }
