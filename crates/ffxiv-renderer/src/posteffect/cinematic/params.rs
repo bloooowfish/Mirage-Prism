@@ -1,8 +1,8 @@
 use bytemuck::cast_slice;
 use glam::Mat4;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11BlendState, ID3D11Buffer, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11VertexShader,
+    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 
 use super::DOF_COC_LUT_RANGE;
@@ -11,6 +11,8 @@ use crate::renderer::camera::write_mat4_rows;
 
 pub(in crate::posteffect) struct DofCocLutCall<'a> {
     pub post_vs: &'a ID3D11VertexShader,
+    pub ds_disabled: &'a ID3D11DepthStencilState,
+    pub rs_cull_none: &'a ID3D11RasterizerState,
     pub bs_opaque: &'a ID3D11BlendState,
     pub cam_near: f32,
     pub cam_far: f32,

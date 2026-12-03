@@ -8,9 +8,9 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    ApricotBindArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
-    build_apricot_request, pick_nearest_vfx_lights, sync_document_spfr,
-    update_apricot_common_instance_cbs, update_cb,
+    ApricotBindArgs, ApricotInstanceCbArgs, VfxBindCache, bind_apricot_shader_and_resources,
+    build_apricot_request, pick_nearest_vfx_lights_prepared, prepare_vfx_lights,
+    sync_document_spfr, update_apricot_common_instance_cbs,
 };
 use crate::renderer::vfx::{VfxModelDraw, VfxRenderer};
 use anyhow::{Result, anyhow};
@@ -64,9 +64,10 @@ impl VfxRenderer {
         } = *pass;
         let mut draws = 0;
         if !self.scratch.model_evals_scratch.is_empty() {
+            prepare_vfx_lights(pass.scene_lights, &mut self.scratch.prepared_lights);
             let ambient_sqrt = to_sqrt_rgb3(ambient_lin);
             let dir_col_sqrt_base = to_sqrt_rgb3(dir_col_lin);
-            let mut last_spfr: Option<f32> = None;
+            let mut bind_cache = VfxBindCache::default();
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
                 ctx.IASetInputLayout(&self.native_apricot.model_layout);
@@ -80,57 +81,70 @@ impl VfxRenderer {
                     dist_power,
                 } = self.scratch.model_evals_scratch[i];
                 let vb = self.resolve_model_vb(device, ctx, md_idx, frame)?;
-                let md = &self.scene_state.model_draws[md_idx];
-                self.bind_model_geometry(pass, md, &vb);
-                sync_document_spfr(
-                    pass,
-                    &self.native_apricot,
-                    md.desc.render.soft_particle_fade_range,
-                    &mut last_spfr,
-                )?;
-                update_apricot_common_instance_cbs(
-                    &self.native_apricot,
-                    &ApricotInstanceCbArgs {
-                        ctx,
-                        desc: &md.desc,
-                        world: world_mat,
-                        frame,
-                        color_sqrt,
-                        dist_power,
-                        width,
-                        height,
-                        cam_near,
-                        cam_far,
-                        decal_centered: false,
-                    },
-                )?;
+                {
+                    let md = &self.scene_state.model_draws[md_idx];
+                    self.bind_model_geometry(pass, md, &vb, &mut bind_cache);
+                    sync_document_spfr(
+                        pass,
+                        &self.native_apricot,
+                        &mut self.scratch.cb_cache,
+                        md.desc.render.soft_particle_fade_range,
+                    )?;
+                    update_apricot_common_instance_cbs(
+                        &self.native_apricot,
+                        &mut self.scratch.cb_cache,
+                        &ApricotInstanceCbArgs {
+                            ctx,
+                            desc: &md.desc,
+                            world: world_mat,
+                            frame,
+                            color_sqrt,
+                            dist_power,
+                            width,
+                            height,
+                            cam_near,
+                            cam_far,
+                            decal_centered: false,
+                        },
+                    )?;
+                }
                 let world_origin = (world_mat * Vec4::W).truncate();
-                self.upload_model_specific(pass, md, frame, world_origin)?;
-                let kind = if md.is_light_model {
+                self.upload_model_specific(pass, md_idx, frame, world_origin)?;
+                let kind = if self.scene_state.model_draws[md_idx].is_light_model {
                     ApricotShpkKind::LightModel
                 } else {
                     ApricotShpkKind::Model
                 };
                 let pt_cnt = self.upload_model_lighting(
                     pass,
-                    md,
+                    md_idx,
                     world_origin,
                     ambient_sqrt,
                     dir_col_sqrt_base,
                 )?;
 
-                let req = build_apricot_request(
-                    &md.desc,
-                    &md.extra,
-                    md.desc.render.dir_light_enabled,
-                    pt_cnt,
-                    false,
-                );
-                let Some((vs_idx, ps_idx)) =
-                    self.native_apricot.variant_for_draw(device, kind, req)
-                else {
-                    continue;
+                let slot = usize::from(pt_cnt.min(2));
+                let (vs_idx, ps_idx) = {
+                    let md = &mut self.scene_state.model_draws[md_idx];
+                    if let Some(pair) = md.cached_variants[slot] {
+                        pair
+                    } else {
+                        let req = build_apricot_request(
+                            &md.desc,
+                            &md.extra,
+                            md.desc.render.dir_light_enabled,
+                            pt_cnt,
+                            false,
+                        );
+                        let Some(pair) = self.native_apricot.variant_for_draw(device, kind, req)
+                        else {
+                            continue;
+                        };
+                        md.cached_variants[slot] = Some(pair);
+                        pair
+                    }
                 };
+                let md = &self.scene_state.model_draws[md_idx];
                 let (vs, ps) = self
                     .native_apricot
                     .package(kind)?
@@ -156,6 +170,7 @@ impl VfxRenderer {
                         point_clamp,
                         linear_clamp,
                     },
+                    &mut bind_cache,
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -168,16 +183,17 @@ impl VfxRenderer {
     }
 
     fn upload_model_lighting(
-        &self,
+        &mut self,
         pass: &VfxFrame,
-        md: &VfxModelDraw,
+        md_idx: usize,
         world_origin: Vec3,
         ambient_sqrt: [f32; 3],
         dir_col_sqrt_base: [f32; 3],
     ) -> Result<u8> {
+        let md = &self.scene_state.model_draws[md_idx];
         let max_pts = max_model_point_lights(&md.desc);
         let (pt0, pt1, pt_cnt) = if !md.is_light_model && max_pts > 0 {
-            pick_nearest_vfx_lights(pass.scene_lights, world_origin, max_pts)
+            pick_nearest_vfx_lights_prepared(&self.scratch.prepared_lights, world_origin, max_pts)
         } else {
             (None, None, 0)
         };
@@ -192,7 +208,7 @@ impl VfxRenderer {
             } else {
                 [0.0; 3]
             };
-            update_cb(
+            self.scratch.cb_cache.ps_shading.update(
                 pass.ctx,
                 &self.native_apricot.cb_ps_shading,
                 &pack_apricot_shading_params(amb, dcol, pass.dir_toward_surface),
@@ -205,7 +221,7 @@ impl VfxRenderer {
             } else {
                 [0.0; 3]
             };
-            update_cb(
+            self.scratch.cb_cache.ps_model_light.update(
                 pass.ctx,
                 &self.native_apricot.cb_ps_model_light,
                 &pack_apricot_model_light_params(
@@ -220,12 +236,13 @@ impl VfxRenderer {
         Ok(pt_cnt)
     }
     fn upload_model_specific(
-        &self,
+        &mut self,
         pass: &VfxFrame,
-        md: &VfxModelDraw,
+        md_idx: usize,
         frame: f32,
         world_origin: Vec3,
     ) -> Result<()> {
+        let md = &self.scene_state.model_draws[md_idx];
         let VfxFrame {
             ctx,
             camera_pos,
@@ -264,7 +281,7 @@ impl VfxRenderer {
         } else {
             [1.0; 4]
         };
-        update_cb(
+        self.scratch.cb_cache.ps_model_specific.update(
             ctx,
             &self.native_apricot.cb_ps_model_specific,
             &pack_apricot_model_specific(
@@ -337,7 +354,13 @@ impl VfxRenderer {
         Ok(vb)
     }
 
-    fn bind_model_geometry(&self, pass: &VfxFrame, md: &VfxModelDraw, vb: &ID3D11Buffer) {
+    fn bind_model_geometry(
+        &self,
+        pass: &VfxFrame,
+        md: &VfxModelDraw,
+        vb: &ID3D11Buffer,
+        bind_cache: &mut VfxBindCache,
+    ) {
         let VfxFrame {
             ctx,
             rs_cull_front,
@@ -351,16 +374,11 @@ impl VfxRenderer {
             _ => rs_cull_none,
         };
         let bs = self.gpu_res.blend_states.get(&md.desc, false);
-        // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
-        unsafe {
-            ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &md.desc), 0);
-            ctx.RSSetState(rs);
-            ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            let stride = 36u32;
-            let offset = 0u32;
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
-            ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
-        }
+        bind_cache.set_depth_stencil(ctx, self.geometry_depth_state(pass, &md.desc), 0);
+        bind_cache.set_rasterizer(ctx, rs);
+        bind_cache.set_blend(ctx, bs);
+        bind_cache.set_vertex_buffer(ctx, vb, 36, 0);
+        bind_cache.set_index_buffer(ctx, &md.mesh.ib, DXGI_FORMAT_R16_UINT);
     }
 }
 

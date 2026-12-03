@@ -189,7 +189,7 @@ pub(super) fn apply_set_transform(
             scene_gpu.last_sgb_anim_eval = None;
         }
         scene_gpu.hiz.invalidate();
-        scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+        scene_gpu.bump_motion_epoch(true);
         renderer.history.reset_convergence();
         (character_handle, has_instances)
     };
@@ -271,7 +271,7 @@ pub(super) fn apply_set_hidden(renderer: &mut Renderer, owner: OwnerTag, hidden:
             scene_gpu.last_sgb_anim_eval = None;
         }
         scene_gpu.hiz.invalidate();
-        scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+        scene_gpu.bump_motion_epoch(true);
         character_handle
     };
     if let Some(ch) = character_handle {

@@ -109,7 +109,7 @@ fn remove_owner_inner(
     }
     renderer.scene_gpu.last_sgb_anim_eval = None;
     renderer.scene_gpu.hiz.invalidate();
-    renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
+    renderer.scene_gpu.bump_motion_epoch(true);
     renderer.post.reset_history();
     renderer.gtao.reset_history();
     refresh_stats(renderer);
@@ -491,7 +491,7 @@ pub(super) fn publish_owner_patch(
     }
     renderer.scene_gpu.last_sgb_anim_eval = None;
     renderer.scene_gpu.hiz.invalidate();
-    renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
+    renderer.scene_gpu.bump_motion_epoch(true);
     renderer.post.reset_history();
     renderer.gtao.reset_history();
 }

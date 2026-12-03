@@ -286,12 +286,14 @@ impl GtaoPass {
             .take()
             .filter(|frame| params.enable_taa && frame.index.wrapping_add(1) == params.frame_index)
             .map(|frame| frame.depth);
-        self.dispatch_velocity(
-            ctx,
-            params.cb_camera,
-            params.depth_copy_srv,
-            params.gbuf3_vel_srv,
-        )?;
+        if params.enable_taa {
+            self.dispatch_velocity(
+                ctx,
+                params.cb_camera,
+                params.depth_copy_srv,
+                params.gbuf3_vel_srv,
+            )?;
+        }
 
         let prev_idx = self.curr_idx;
         let next_idx = 1 - self.curr_idx;

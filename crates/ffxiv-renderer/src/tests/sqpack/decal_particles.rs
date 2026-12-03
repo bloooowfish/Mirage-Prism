@@ -70,6 +70,7 @@ fn decal(vfx: &VfxRenderer, count: u8, gbuffer: bool, persistent: bool) -> VfxDe
         seed: 123,
         pool,
         desc,
+        cached_variant: None,
     }
 }
 

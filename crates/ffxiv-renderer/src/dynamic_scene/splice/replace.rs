@@ -213,7 +213,7 @@ fn commit_rebuilt_scene(
     renderer.scene_gpu.cached_dir_shadow = None;
     renderer.scene_gpu.last_sgb_anim_eval = None;
     renderer.scene_gpu.shadow_changes.clear();
-    renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
+    renderer.scene_gpu.bump_motion_epoch(true);
 
     sync_rebuilt_dynamic_index(
         renderer,

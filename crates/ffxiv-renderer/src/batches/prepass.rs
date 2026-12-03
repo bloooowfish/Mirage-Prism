@@ -3,10 +3,12 @@ use bytemuck::cast_slice;
 use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE};
 
+use windows::core::Interface;
+
 use super::VisibleBatchSpan;
 use super::bind_cache::{
-    InstancingRange, PipelineBindCache, PsResourceBindings, bind_instancing_slot_cached,
-    find_cb_slot,
+    InstancingBindings, InstancingRange, PipelineBindCache, PsResourceBindings,
+    bind_instancing_slot_cached, find_cb_slot,
 };
 use super::instance_pack::{
     InstancePackCtx, PrevInstancePackCtx, fill_prev_instance_chunk, pack_instance_record,
@@ -17,7 +19,9 @@ use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::gpu_cache::CbRole;
-use crate::renderer::scratch::{INSTANCE_RING_MAX_CONSTANTS, PackedInstanceChunk};
+use crate::renderer::scratch::{
+    INSTANCE_RING_MAX_CONSTANTS, PREV_INSTANCE_RING_MAX_CONSTANTS, PackedInstanceChunk,
+};
 use crate::renderer::types::PreparedBatch;
 
 fn span_ring_constants(spans: &[VisibleBatchSpan]) -> u32 {
@@ -68,6 +72,8 @@ fn pack_spans_into_mapped(
             out_chunks.push(PackedInstanceChunk {
                 first_const,
                 num_consts,
+                prev_first_const: 0,
+                prev_num_consts: 0,
                 inst_start: span.start + off,
                 inst_count: count as u32,
             });
@@ -103,6 +109,8 @@ fn pack_spans_into_cpu(
             out_chunks.push(PackedInstanceChunk {
                 first_const: float_off,
                 num_consts: (count * 24) as u32,
+                prev_first_const: 0,
+                prev_num_consts: 0,
                 inst_start: span.start + off,
                 inst_count: count as u32,
             });
@@ -169,6 +177,11 @@ impl Renderer {
         self.scratch.visible_discard_spans.clear();
         self.scratch.opaque_ring_packed = false;
         self.scratch.opaque_ring_valid = false;
+        self.scratch.prev_ring_packed = false;
+        self.scratch.prev_ring_valid = false;
+        self.scratch.visible_decal_cached = false;
+        self.scratch.visible_transparent_cached = false;
+        self.scratch.visible_lightshaft_cached = false;
 
         let buckets = self.scratch.batch_buckets.get_or_init(|| {
             crate::renderer::scene_gpu::BatchBuckets::from_batches(&self.scene_gpu.batches)
@@ -362,7 +375,16 @@ impl Renderer {
                     first_const: first_chunk.first_const,
                     num_consts: first_chunk.num_consts,
                 });
-                self.prepare_batch_pipeline_cached(batch, options, false, inst_range, &mut cache);
+                self.prepare_batch_pipeline_cached(
+                    batch,
+                    options,
+                    false,
+                    InstancingBindings {
+                        curr: inst_range,
+                        prev: None,
+                    },
+                    &mut cache,
+                );
                 (
                     batch.mesh_index_count,
                     batch.mesh_start_index,
@@ -418,6 +440,102 @@ impl Renderer {
         Ok(draws)
     }
 
+    fn ensure_prev_opaque_chunks_packed(&mut self, prev_ctx: &PrevInstancePackCtx) -> Result<()> {
+        if self.scratch.prev_ring_packed {
+            return Ok(());
+        }
+        let mut needed_consts = 0u32;
+        for (spans, chunks) in [
+            (
+                &self.scratch.visible_prepass_spans,
+                &self.scratch.packed_prepass_chunks,
+            ),
+            (
+                &self.scratch.visible_discard_spans,
+                &self.scratch.packed_discard_chunks,
+            ),
+        ] {
+            for span in spans {
+                if !self.scene_gpu.batches[span.batch_idx].uses_prev_instancing {
+                    continue;
+                }
+                let start = span.chunk_start as usize;
+                let end = start + span.chunk_count as usize;
+                for chunk in &chunks[start..end] {
+                    needed_consts =
+                        needed_consts.saturating_add((chunk.inst_count * 4).div_ceil(16) * 16);
+                }
+            }
+        }
+        self.scratch.prev_ring_packed = true;
+        if needed_consts == 0
+            || needed_consts > PREV_INSTANCE_RING_MAX_CONSTANTS
+            || self.scratch.cb_prev_instancing_ring.is_none()
+            || self.scratch.device_context1(&self.gpu.ctx).is_none()
+        {
+            self.scratch.prev_ring_valid = false;
+            return Ok(());
+        }
+
+        let ring_buf = self.scratch.cb_prev_instancing_ring.as_ref().unwrap();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: `ring_buf` is a dynamic CB of `PREV_INSTANCE_RING_MAX_CONSTANTS * 16` bytes;
+        // `needed_consts` fits inside and mapping stays valid until `Unmap` below.
+        unsafe {
+            self.gpu
+                .ctx
+                .Map(ring_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        }
+        let mapped_f32 = mapped.pData.cast::<f32>();
+        let mut cursor = 0u32;
+        for (spans, chunks) in [
+            (
+                &self.scratch.visible_prepass_spans,
+                &mut self.scratch.packed_prepass_chunks,
+            ),
+            (
+                &self.scratch.visible_discard_spans,
+                &mut self.scratch.packed_discard_chunks,
+            ),
+        ] {
+            for span in spans {
+                let batch = &self.scene_gpu.batches[span.batch_idx];
+                if !batch.uses_prev_instancing {
+                    continue;
+                }
+                let start = span.chunk_start as usize;
+                let end = start + span.chunk_count as usize;
+                for chunk in &mut chunks[start..end] {
+                    let num_consts = (chunk.inst_count * 4).div_ceil(16) * 16;
+                    let first_const = cursor;
+                    // SAFETY: Caller verified `needed_consts` fits inside the mapped buffer.
+                    let dst = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            mapped_f32.add((first_const as usize) * 4),
+                            chunk.inst_count as usize * 16,
+                        )
+                    };
+                    fill_prev_instance_chunk(
+                        &self.scratch.visible_inst_pool
+                            [chunk.inst_start..chunk.inst_start + chunk.inst_count as usize],
+                        &batch.instances,
+                        dst,
+                        prev_ctx,
+                    );
+                    chunk.prev_first_const = first_const;
+                    chunk.prev_num_consts = num_consts;
+                    cursor += num_consts;
+                }
+            }
+        }
+        // SAFETY: Matches the successful `Map` on `ring_buf` immediately above.
+        unsafe {
+            self.gpu.ctx.Unmap(ring_buf, 0);
+        }
+        self.scratch.prev_ring_valid = true;
+        Ok(())
+    }
+
     fn upload_gbuffer_chunk_buffers(
         &mut self,
         batch_idx: usize,
@@ -434,7 +552,7 @@ impl Renderer {
                 cast_slice(&self.scratch.packed_cpu_fallback[f0..f1]),
             )?;
         }
-        if uses_prev {
+        if uses_prev && (!self.scratch.prev_ring_valid || chunk.prev_num_consts == 0) {
             let count = chunk.inst_count as usize;
             let prev_floats = fill_prev_instance_chunk(
                 &self.scratch.visible_inst_pool[chunk.inst_start..chunk.inst_start + count],
@@ -449,6 +567,70 @@ impl Renderer {
             )?;
         }
         Ok(())
+    }
+
+    fn rebind_chunk_rings(
+        &self,
+        chunk: PackedInstanceChunk,
+        vs_inst_slot: Option<u32>,
+        ps_inst_slot: Option<u32>,
+        vs_prev_slot: Option<u32>,
+        ps_prev_slot: Option<u32>,
+        cache: &mut PipelineBindCache,
+    ) {
+        let Some(c1) = self.scratch.device_context1(&self.gpu.ctx) else {
+            return;
+        };
+        if self.scratch.opaque_ring_valid
+            && let Some(ring) = self.scratch.cb_instancing_ring.as_ref()
+        {
+            let range = InstancingRange {
+                buf: ring,
+                first_const: chunk.first_const,
+                num_consts: chunk.num_consts,
+            };
+            if let Some(slot) = vs_inst_slot {
+                bind_instancing_slot_cached(c1, true, slot, range, &mut cache.vs_cbs);
+            }
+            if let Some(slot) = ps_inst_slot {
+                bind_instancing_slot_cached(c1, false, slot, range, &mut cache.ps_cbs);
+            }
+        }
+        if self.scratch.prev_ring_valid
+            && chunk.prev_num_consts > 0
+            && let Some(prev_ring) = self.scratch.cb_prev_instancing_ring.as_ref()
+        {
+            let range = InstancingRange {
+                buf: prev_ring,
+                first_const: chunk.prev_first_const,
+                num_consts: chunk.prev_num_consts,
+            };
+            if let Some(slot) = vs_prev_slot {
+                bind_instancing_slot_cached(c1, true, slot, range, &mut cache.vs_cbs);
+            }
+            if let Some(slot) = ps_prev_slot {
+                bind_instancing_slot_cached(c1, false, slot, range, &mut cache.ps_cbs);
+            }
+        }
+    }
+
+    fn sort_prepass_spans_for_gbuffer(&mut self) {
+        let batches = &self.scene_gpu.batches;
+        self.scratch
+            .visible_prepass_spans
+            .sort_unstable_by_key(|s| {
+                let b = &batches[s.batch_idx];
+                (
+                    b.vs.as_raw() as usize,
+                    b.ps.as_raw() as usize,
+                    b.layout.as_raw() as usize,
+                    b.two_sided,
+                    b.ps_srvs[0]
+                        .as_ref()
+                        .map_or(0usize, |v| v.as_raw() as usize),
+                    s.batch_idx,
+                )
+            });
     }
 
     pub(crate) fn draw_gbuffer_span_list(
@@ -492,10 +674,16 @@ impl Renderer {
             prev_elapsed_sec,
         };
         self.ensure_opaque_chunks_packed(&pack_ctx)?;
+        self.ensure_prev_opaque_chunks_packed(&prev_ctx)?;
+
+        if prepass_list && options.scene.debug_mode != 7 && span_count > 1 {
+            self.sort_prepass_spans_for_gbuffer();
+        }
 
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
         let use_ring = self.scratch.opaque_ring_valid;
+        let use_prev_ring = self.scratch.prev_ring_valid;
         for span_i in 0..span_count {
             let span = if prepass_list {
                 self.scratch.visible_prepass_spans[span_i]
@@ -510,14 +698,37 @@ impl Renderer {
             } else {
                 self.scratch.packed_discard_chunks[span.chunk_start as usize]
             };
-            let (mesh_index_count, mesh_start_index, uses_prev, vs_inst_slot, ps_inst_slot) = {
+            let (
+                mesh_index_count,
+                mesh_start_index,
+                uses_prev,
+                vs_inst_slot,
+                ps_inst_slot,
+                vs_prev_slot,
+                ps_prev_slot,
+            ) = {
                 let batch = &self.scene_gpu.batches[span.batch_idx];
                 let inst_range = use_ring.then(|| InstancingRange {
                     buf: self.scratch.cb_instancing_ring.as_ref().unwrap(),
                     first_const: first_chunk.first_const,
                     num_consts: first_chunk.num_consts,
                 });
-                self.prepare_batch_pipeline_cached(batch, options, true, inst_range, &mut cache);
+                let prev_range =
+                    (use_prev_ring && first_chunk.prev_num_consts > 0).then(|| InstancingRange {
+                        buf: self.scratch.cb_prev_instancing_ring.as_ref().unwrap(),
+                        first_const: first_chunk.prev_first_const,
+                        num_consts: first_chunk.prev_num_consts,
+                    });
+                self.prepare_batch_pipeline_cached(
+                    batch,
+                    options,
+                    true,
+                    InstancingBindings {
+                        curr: inst_range,
+                        prev: prev_range,
+                    },
+                    &mut cache,
+                );
                 self.bind_ps_resources_cached(
                     &PsResourceBindings {
                         base_srvs: &batch.ps_srvs,
@@ -535,6 +746,8 @@ impl Renderer {
                     batch.uses_prev_instancing,
                     find_cb_slot(&batch.vs_cbs, CbRole::Instancing),
                     find_cb_slot(&batch.ps_cbs, CbRole::Instancing),
+                    find_cb_slot(&batch.vs_cbs, CbRole::PrevInstancing),
+                    find_cb_slot(&batch.ps_cbs, CbRole::PrevInstancing),
                 )
             };
 
@@ -544,24 +757,15 @@ impl Renderer {
                 } else {
                     self.scratch.packed_discard_chunks[span.chunk_start as usize + ci]
                 };
-                if use_ring
-                    && ci > 0
-                    && let (Some(c1), Some(ring)) = (
-                        self.scratch.device_context1(&self.gpu.ctx),
-                        self.scratch.cb_instancing_ring.as_ref(),
-                    )
-                {
-                    let range = InstancingRange {
-                        buf: ring,
-                        first_const: chunk.first_const,
-                        num_consts: chunk.num_consts,
-                    };
-                    if let Some(slot) = vs_inst_slot {
-                        bind_instancing_slot_cached(c1, true, slot, range, &mut cache.vs_cbs);
-                    }
-                    if let Some(slot) = ps_inst_slot {
-                        bind_instancing_slot_cached(c1, false, slot, range, &mut cache.ps_cbs);
-                    }
+                if ci > 0 && (use_ring || (use_prev_ring && chunk.prev_num_consts > 0)) {
+                    self.rebind_chunk_rings(
+                        chunk,
+                        vs_inst_slot,
+                        ps_inst_slot,
+                        vs_prev_slot,
+                        ps_prev_slot,
+                        &mut cache,
+                    );
                 }
                 self.upload_gbuffer_chunk_buffers(span.batch_idx, chunk, uses_prev, &prev_ctx)?;
                 // SAFETY: The bound mesh supplies this index range; the active chunk corresponds

@@ -393,6 +393,7 @@ impl Renderer {
                 shadow_changes: ShadowChanges::default(),
                 last_sgb_anim_eval: None,
                 anim_motion_epoch: 0,
+                dir_shadow_anim_epoch: 0,
                 batches,
                 scene_lights: scene.point_lights.clone(),
                 light_alive,

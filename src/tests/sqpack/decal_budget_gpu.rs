@@ -71,8 +71,8 @@ fn stage4_actual_hdr_buckets_share_two_draws_and_gbuffer_has_its_own_two() -> an
     );
     assert_eq!(
         trace.maps,
-        [14, 14],
-        "one immutable parameter buffer avoids a Map for each submitted decal"
+        [8, 8],
+        "immutable cb_ps_decal_specific plus VfxCbCache deduplication cut two-decal maps to 5 + 3"
     );
     for (i, pass) in [stats.hdr, stats.gbuffer].into_iter().enumerate() {
         assert_eq!((pass.submitted, pass.cb_maps), (counts[i], trace.maps[i]));

@@ -66,6 +66,7 @@ impl SceneGpuData {
         let first_eval = self.last_sgb_anim_eval.is_none();
         self.last_sgb_anim_eval = Some((options.scene.enable_sgb_anim, t, eorzea_hour, weather));
         let mut any_motion = false;
+        let mut any_dir_shadow_motion = false;
 
         for &(bi, ii) in &self.animated_batch_instances {
             let is_lightshaft = self.batches[bi].is_lightshaft;
@@ -103,6 +104,9 @@ impl SceneGpuData {
             let moved = old_vis != inst.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
             if moved {
                 any_motion = true;
+                if !is_transparent && inst.cast_dir_shadow {
+                    any_dir_shadow_motion = true;
+                }
             }
             if let Some((lmin, lmax)) = inst.local_bounds {
                 let (mut bmin, mut bmax) = transform_aabb(lmin, lmax, ev.world, 0.15);
@@ -145,7 +149,7 @@ impl SceneGpuData {
 
         let lights_moved = self.update_animated_lights(t, eorzea_hour);
         if any_motion || lights_moved {
-            self.anim_motion_epoch = self.anim_motion_epoch.wrapping_add(1);
+            self.bump_motion_epoch(any_dir_shadow_motion);
         }
     }
 

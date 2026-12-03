@@ -61,6 +61,7 @@ pub enum PostOutputSlot {
     PostA,
     PostB,
     PostLdr,
+    Taa(usize),
 }
 
 /// Native FFXIV 7.58 post-processing chain:
@@ -80,6 +81,8 @@ pub struct PostEffectPipeline {
     eye: EyeAdaptationState,
     history: TemporalHistoryState,
     cinematic: Option<CinematicPasses>,
+    last_fog_lut_key: Option<[u32; 5]>,
+    fog_drs_written: bool,
     targets: PostTargets,
 }
 
@@ -150,19 +153,14 @@ impl PostEffectPipeline {
         ctx: &ID3D11DeviceContext,
         rs_cull_none: &ID3D11RasterizerState,
         params: DofCocLutParams,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.ensure_cinematic()?;
-        // SAFETY: The depth/stencil state belongs to the context device and remains borrowed through binding.
-        unsafe {
-            ctx.OMSetDepthStencilState(&self.states.ds_disabled, 0);
-            ctx.RSSetState(rs_cull_none);
-            ctx.IASetInputLayout(None);
-            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        }
-        self.cinematic.as_ref().unwrap().update_dof_coc_lut(
+        self.cinematic.as_mut().unwrap().update_dof_coc_lut(
             ctx,
             DofCocLutCall {
                 post_vs: &self.shaders.post_vs,
+                ds_disabled: &self.states.ds_disabled,
+                rs_cull_none,
                 bs_opaque: &self.states.bs_opaque,
                 cam_near: params.cam_near,
                 cam_far: params.cam_far,
@@ -189,6 +187,7 @@ impl PostEffectPipeline {
             PostOutputSlot::PostA => &self.targets.post_a_rtv,
             PostOutputSlot::PostB => &self.targets.post_b_rtv,
             PostOutputSlot::PostLdr => &self.targets.post_ldr_rtv,
+            PostOutputSlot::Taa(idx) => &self.targets.taa_rtv[idx],
         }
     }
 
@@ -197,6 +196,7 @@ impl PostEffectPipeline {
             PostOutputSlot::PostA => &self.targets.post_a_srv,
             PostOutputSlot::PostB => &self.targets.post_b_srv,
             PostOutputSlot::PostLdr => &self.targets.post_ldr_srv,
+            PostOutputSlot::Taa(idx) => &self.targets.taa_srv[idx],
         }
     }
 
@@ -263,7 +263,11 @@ impl PostEffectPipeline {
         self.execute_tone_adjust_impl(ctx, frame)
     }
 
-    pub fn run_fog_pass(&self, ctx: &ID3D11DeviceContext, frame: FogPassFrame<'_>) -> Result<()> {
+    pub fn run_fog_pass(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        frame: FogPassFrame<'_>,
+    ) -> Result<()> {
         self.run_fog_pass_impl(ctx, frame)
     }
 }

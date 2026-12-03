@@ -497,10 +497,45 @@ impl Renderer {
         if !options.scene.enable_point_lights || self.scene_gpu.scene_lights.is_empty() {
             return Ok(());
         }
-        let visible = self.collect_visible_local_lights(frame, use_bank1_filter);
-        if visible.is_empty() {
+        self.collect_visible_local_lights(frame, use_bank1_filter);
+        if self.scratch.local_lights_scratch.is_empty() {
             return Ok(());
         }
+        let lights = &self.scene_gpu.scene_lights;
+        let gobos = &self.scene_gpu.light_gobo_srvs;
+        let omni = &self.omni_shadows;
+        let omni_en = options.shadow.omni_enabled;
+        self.scratch
+            .local_lights_scratch
+            .sort_unstable_by_key(|item| {
+                let l = &lights[item.light_idx];
+                let shadow = if omni_en {
+                    omni.get_for_light(item.light_idx)
+                } else {
+                    None
+                };
+                let noao = shadow.is_some_and(|e| e.kind == BakedShadowKind::Spot);
+                let hard_spot = l.shape == SceneLightShape::Spot && l.spot_cone_falloff_deg <= 1.0;
+                let depth_key = match item.depth_mode {
+                    DepthSideMode::Front => 0u8,
+                    DepthSideMode::Back => 1,
+                    DepthSideMode::Quad => 2,
+                };
+                let has_gobo = gobos
+                    .get(item.light_idx)
+                    .and_then(|g| g.as_ref())
+                    .map_or(0usize, |s| s.as_raw() as usize);
+                (
+                    noao,
+                    shadow.is_some(),
+                    l.shape as u8,
+                    l.falloff_type as u8,
+                    hard_spot,
+                    depth_key,
+                    item.vol_mesh,
+                    has_gobo,
+                )
+            });
 
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
@@ -531,7 +566,8 @@ impl Renderer {
         let vp_mat = proj * view;
         let mut cache = LocalLightBindCache::default();
 
-        for item in &visible {
+        for idx in 0..self.scratch.local_lights_scratch.len() {
+            let item = self.scratch.local_lights_scratch[idx];
             let l = &self.scene_gpu.scene_lights[item.light_idx];
             let shadow_entry = if options.shadow.omni_enabled {
                 self.omni_shadows.get_for_light(item.light_idx)
@@ -574,7 +610,7 @@ impl Renderer {
                 shadow_entry,
                 gobo_srv,
             );
-            self.bind_local_light_state(bank, item, pipe, &mut cache);
+            self.bind_local_light_state(bank, &item, pipe, &mut cache);
 
             let idx_count = match item.vol_mesh {
                 VolMeshKind::Quad => 6,

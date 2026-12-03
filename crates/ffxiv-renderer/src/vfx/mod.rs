@@ -103,6 +103,7 @@ struct VfxModelDraw {
     phase: f32,
     seed: u32,
     pool: EmitterPoolState,
+    cached_variants: [Option<(u32, u32)>; 3],
 }
 
 pub(crate) struct VfxQuadEmitter {
@@ -131,6 +132,8 @@ pub(crate) struct VfxQuadEmitter {
     phase: f32,
     seed: u32,
     pub(crate) pool: EmitterPoolState,
+    cached_powder_variant: Option<(u32, u32)>,
+    cached_shape_variant: Option<(u32, u32)>,
 }
 
 pub(crate) struct VfxDecalDraw {
@@ -158,6 +161,7 @@ pub(crate) struct VfxDecalDraw {
     pub(crate) phase: f32,
     pub(crate) seed: u32,
     pub(crate) pool: EmitterPoolState,
+    pub(crate) cached_variant: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -237,6 +241,8 @@ struct VfxScratchBuffers {
     shape_ranges_scratch: Vec<NativeQuadRange>,
     morph_vb: Option<(ID3D11Buffer, usize)>,
     morph_scratch: Vec<u8>,
+    cb_cache: submit_native::VfxCbCache,
+    prepared_lights: Vec<submit_native::PreparedVfxLight>,
 }
 
 impl Default for VfxScratchBuffers {
@@ -253,6 +259,8 @@ impl Default for VfxScratchBuffers {
             shape_ranges_scratch: Vec::with_capacity(128),
             morph_vb: None,
             morph_scratch: Vec::new(),
+            cb_cache: submit_native::VfxCbCache::default(),
+            prepared_lights: Vec::with_capacity(32),
         }
     }
 }

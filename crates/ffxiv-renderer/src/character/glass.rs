@@ -45,16 +45,7 @@ impl Renderer {
             return Ok(0);
         }
 
-        // Snapshot HDR output into `hdr_copy_tex` so `characterglass.shpk` can refract
-        // `g_SamplerFinalColor` even when SSR/Fog are disabled.
-        unbind_ps_srvs(&self.gpu.ctx);
-        // SAFETY: PS SRVs and OM targets are unbound before copying identical-format HDR textures.
-        unsafe {
-            self.gpu.ctx.OMSetRenderTargets(None, None);
-            self.gpu
-                .ctx
-                .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-        }
+        self.ensure_hdr_copy_synced();
 
         let env_loc_idx = self
             .scene_gpu

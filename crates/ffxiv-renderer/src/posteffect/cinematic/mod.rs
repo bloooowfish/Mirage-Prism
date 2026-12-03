@@ -93,6 +93,7 @@ pub(super) struct CinematicPasses {
 
     dof_curr: usize,
     dof_history_valid: bool,
+    last_coc_lut_key: Option<[u32; 6]>,
     targets: CinematicTargets,
 }
 
@@ -195,6 +196,7 @@ impl CinematicPasses {
             bs_add_rgb,
             dof_curr: 0,
             dof_history_valid: false,
+            last_coc_lut_key: None,
             targets,
         })
     }
@@ -206,6 +208,7 @@ impl CinematicPasses {
         self.targets = CinematicTargets::new(device, width, height)?;
         self.dof_curr = 0;
         self.dof_history_valid = false;
+        self.last_coc_lut_key = None;
         Ok(())
     }
 

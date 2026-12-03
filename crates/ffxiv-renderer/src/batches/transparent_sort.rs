@@ -2,7 +2,7 @@ use anyhow::Result;
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3};
 
-use super::bind_cache::{PipelineBindCache, PsResourceBindings};
+use super::bind_cache::{InstancingBindings, PipelineBindCache, PsResourceBindings};
 use super::instance_pack::{
     InstancePackCtx, PrevInstancePackCtx, collect_filtered_indices, fill_instance_chunk,
     fill_prev_instance_chunk,
@@ -74,7 +74,13 @@ impl Renderer {
         let batch_idx = run[0].batch_idx;
         let (mesh_index_count, mesh_start_index, uses_prev) = {
             let batch = &self.scene_gpu.batches[batch_idx];
-            self.prepare_batch_pipeline_cached(batch, options, true, None, cache);
+            self.prepare_batch_pipeline_cached(
+                batch,
+                options,
+                true,
+                InstancingBindings::default(),
+                cache,
+            );
             self.bind_ps_resources_cached(
                 &PsResourceBindings {
                     base_srvs: &batch.ps_srvs,
@@ -158,10 +164,21 @@ impl Renderer {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
         self.scratch.visible_material_scratch.visible.clear();
-        let buckets = self.scratch.batch_buckets.get_or_init(|| {
-            crate::renderer::scene_gpu::BatchBuckets::from_batches(&self.scene_gpu.batches)
-        });
-        for &batch_idx in &buckets.transparent {
+        let use_cached = self.scratch.visible_transparent_cached;
+        let list_len = if use_cached {
+            self.scratch.visible_transparent_batches.len()
+        } else {
+            self.scratch
+                .buckets(&self.scene_gpu.batches)
+                .transparent
+                .len()
+        };
+        for bi in 0..list_len {
+            let batch_idx = if use_cached {
+                self.scratch.visible_transparent_batches[bi]
+            } else {
+                self.scratch.buckets(&self.scene_gpu.batches).transparent[bi]
+            };
             let batch = &self.scene_gpu.batches[batch_idx];
             collect_filtered_indices(
                 batch,

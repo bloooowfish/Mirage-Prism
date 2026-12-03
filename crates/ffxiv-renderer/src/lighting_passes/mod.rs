@@ -35,7 +35,7 @@ struct LightBankTargets {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum VolMeshKind {
+pub(in crate::renderer) enum VolMeshKind {
     Quad,
     Sphere,
     Cone,
@@ -43,11 +43,11 @@ enum VolMeshKind {
 }
 
 #[derive(Clone, Copy)]
-struct PreparedLocalLight {
-    light_idx: usize,
-    l_scale: f32,
-    vol_mesh: VolMeshKind,
-    depth_mode: DepthSideMode,
-    vol_world: Mat4,
-    scissor: ScissorRect,
+pub(in crate::renderer) struct PreparedLocalLight {
+    pub(super) light_idx: usize,
+    pub(super) l_scale: f32,
+    pub(super) vol_mesh: VolMeshKind,
+    pub(super) depth_mode: DepthSideMode,
+    pub(super) vol_world: Mat4,
+    pub(super) scissor: ScissorRect,
 }

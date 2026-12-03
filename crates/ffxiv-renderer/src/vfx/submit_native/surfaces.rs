@@ -4,8 +4,8 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    ApricotBindArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
-    build_apricot_request, sync_document_spfr, update_apricot_common_instance_cbs, update_cb,
+    ApricotBindArgs, ApricotInstanceCbArgs, VfxBindCache, bind_apricot_shader_and_resources,
+    build_apricot_request, sync_document_spfr, update_apricot_common_instance_cbs,
 };
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
@@ -56,24 +56,39 @@ impl VfxRenderer {
                 );
                 ctx.RSSetState(rs_cull_none);
             }
-            let mut last_spfr: Option<f32> = None;
+            let mut bind_cache = VfxBindCache::default();
             for i in 0..self.scratch.powder_ranges_scratch.len() {
                 let range = self.scratch.powder_ranges_scratch[i];
+                let (vs_idx, ps_idx) = {
+                    let em = &mut self.quad_emitters[range.em_idx];
+                    if let Some(pair) = em.cached_powder_variant {
+                        pair
+                    } else {
+                        let req = build_apricot_request(&em.desc, &em.extra, false, 0, false);
+                        let Some(pair) = self.native_apricot.variant_for_draw(
+                            device,
+                            ApricotShpkKind::Powder,
+                            req,
+                        ) else {
+                            continue;
+                        };
+                        em.cached_powder_variant = Some(pair);
+                        pair
+                    }
+                };
                 let em = &self.quad_emitters[range.em_idx];
                 let bs = self.gpu_res.blend_states.get(&em.desc, false);
-                // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
-                unsafe {
-                    ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
-                    ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                }
+                bind_cache.set_depth_stencil(ctx, self.geometry_depth_state(pass, &em.desc), 0);
+                bind_cache.set_blend(ctx, bs);
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
+                    &mut self.scratch.cb_cache,
                     em.desc.render.soft_particle_fade_range,
-                    &mut last_spfr,
                 )?;
                 update_apricot_common_instance_cbs(
                     &self.native_apricot,
+                    &mut self.scratch.cb_cache,
                     &ApricotInstanceCbArgs {
                         ctx,
                         desc: &em.desc,
@@ -88,13 +103,6 @@ impl VfxRenderer {
                         decal_centered: false,
                     },
                 )?;
-                let req = build_apricot_request(&em.desc, &em.extra, false, 0, false);
-                let Some((vs_idx, ps_idx)) =
-                    self.native_apricot
-                        .variant_for_draw(device, ApricotShpkKind::Powder, req)
-                else {
-                    continue;
-                };
                 let (vs, ps) = self
                     .native_apricot
                     .package(ApricotShpkKind::Powder)?
@@ -120,6 +128,7 @@ impl VfxRenderer {
                         point_clamp,
                         linear_clamp,
                     },
+                    &mut bind_cache,
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -164,24 +173,39 @@ impl VfxRenderer {
                 );
                 ctx.RSSetState(rs_cull_none);
             }
-            let mut last_spfr: Option<f32> = None;
+            let mut bind_cache = VfxBindCache::default();
             for i in 0..self.scratch.shape_ranges_scratch.len() {
                 let range = self.scratch.shape_ranges_scratch[i];
+                let (vs_idx, ps_idx) = {
+                    let em = &mut self.quad_emitters[range.em_idx];
+                    if let Some(pair) = em.cached_shape_variant {
+                        pair
+                    } else {
+                        let req = build_apricot_request(&em.desc, &em.extra, false, 0, true);
+                        let Some(pair) = self.native_apricot.variant_for_draw(
+                            device,
+                            ApricotShpkKind::Shape,
+                            req,
+                        ) else {
+                            continue;
+                        };
+                        em.cached_shape_variant = Some(pair);
+                        pair
+                    }
+                };
                 let em = &self.quad_emitters[range.em_idx];
                 let bs = self.gpu_res.blend_states.get(&em.desc, false);
-                // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
-                unsafe {
-                    ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
-                    ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                }
+                bind_cache.set_depth_stencil(ctx, self.geometry_depth_state(pass, &em.desc), 0);
+                bind_cache.set_blend(ctx, bs);
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
+                    &mut self.scratch.cb_cache,
                     em.desc.render.soft_particle_fade_range,
-                    &mut last_spfr,
                 )?;
                 update_apricot_common_instance_cbs(
                     &self.native_apricot,
+                    &mut self.scratch.cb_cache,
                     &ApricotInstanceCbArgs {
                         ctx,
                         desc: &em.desc,
@@ -196,13 +220,6 @@ impl VfxRenderer {
                         decal_centered: false,
                     },
                 )?;
-                let req = build_apricot_request(&em.desc, &em.extra, false, 0, true);
-                let Some((vs_idx, ps_idx)) =
-                    self.native_apricot
-                        .variant_for_draw(device, ApricotShpkKind::Shape, req)
-                else {
-                    continue;
-                };
                 let (vs, ps) = self
                     .native_apricot
                     .package(ApricotShpkKind::Shape)?
@@ -228,6 +245,7 @@ impl VfxRenderer {
                         point_clamp,
                         linear_clamp,
                     },
+                    &mut bind_cache,
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {
@@ -278,16 +296,11 @@ impl VfxRenderer {
                 ctx.RSSetState(rs_cull_front);
                 ctx.OMSetDepthStencilState(ds_disabled, 0);
             }
+            let mut bind_cache = VfxBindCache::default();
             for i in 0..self.decal_cmd_scratch.len() {
                 let cmd = self.decal_cmd_scratch[i];
                 #[cfg(any(test, feature = "test-hooks"))]
                 let _trace = super::super::decal_trace::enter_command(false);
-                let dd = &self.decal_draws[cmd.dd_idx];
-                let bs = self.gpu_res.blend_states.get(&dd.desc, false);
-                // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
-                unsafe {
-                    ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                }
                 let Some((decal_mvp, inverse)) =
                     super::decals::decal_projection(vp_mat, cmd.world_mat)
                 else {
@@ -295,26 +308,41 @@ impl VfxRenderer {
                     self.decal_frame.stats.hdr.excluded += 1;
                     continue;
                 };
-                let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-                let Some((vs_idx, ps_idx)) =
-                    self.native_apricot
-                        .variant_for_draw(device, ApricotShpkKind::Decal, req)
-                else {
-                    self.decal_frame.stats.hdr.excluded += 1;
-                    continue;
+                let (vs_idx, ps_idx) = {
+                    let dd = &mut self.decal_draws[cmd.dd_idx];
+                    if let Some(pair) = dd.cached_variant {
+                        pair
+                    } else {
+                        let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
+                        let Some(pair) = self.native_apricot.variant_for_draw(
+                            device,
+                            ApricotShpkKind::Decal,
+                            req,
+                        ) else {
+                            self.decal_frame.stats.hdr.excluded += 1;
+                            continue;
+                        };
+                        dd.cached_variant = Some(pair);
+                        pair
+                    }
                 };
-                self.decal_frame.stats.hdr.cb_maps += update_cb(
+                let dd = &self.decal_draws[cmd.dd_idx];
+                let bs = self.gpu_res.blend_states.get(&dd.desc, false);
+                bind_cache.set_blend(ctx, bs);
+                self.decal_frame.stats.hdr.cb_maps += self.scratch.cb_cache.vs_view_proj.update(
                     ctx,
                     &self.native_apricot.cb_vs_view_proj,
                     &pack_apricot_mat4(decal_mvp),
                 )?;
-                self.decal_frame.stats.hdr.cb_maps += update_cb(
-                    ctx,
-                    &self.native_apricot.cb_ps_view_proj_inv,
-                    &pack_apricot_mat4(inverse),
-                )?;
+                self.decal_frame.stats.hdr.cb_maps +=
+                    self.scratch.cb_cache.ps_view_proj_inv.update(
+                        ctx,
+                        &self.native_apricot.cb_ps_view_proj_inv,
+                        &pack_apricot_mat4(inverse),
+                    )?;
                 self.decal_frame.stats.hdr.cb_maps += update_apricot_common_instance_cbs(
                     &self.native_apricot,
+                    &mut self.scratch.cb_cache,
                     &ApricotInstanceCbArgs {
                         ctx,
                         desc: &dd.desc,
@@ -354,6 +382,7 @@ impl VfxRenderer {
                         point_clamp,
                         linear_clamp,
                     },
+                    &mut bind_cache,
                 );
                 // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
                 unsafe {

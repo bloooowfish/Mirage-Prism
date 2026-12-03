@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 mod bindings;
 pub(super) use bindings::build_apricot_request;
+pub(super) use bindings::{PreparedVfxLight, VfxCbCache};
 mod decals;
 #[cfg(test)]
 pub(crate) use decals::DecalPass;
@@ -177,9 +178,10 @@ impl VfxRenderer {
             );
         }
     }
-    pub(super) fn upload_native_frame(&self, pass: &VfxFrame) -> Result<()> {
+    pub(super) fn upload_native_frame(&mut self, pass: &VfxFrame) -> Result<()> {
         upload_apricot_per_frame_cbs(
             &self.native_apricot,
+            &mut self.scratch.cb_cache,
             &ApricotFrameCbArgs::from_vfx_frame(pass),
         )?;
         if !self.scratch.powder_verts_scratch.is_empty() {

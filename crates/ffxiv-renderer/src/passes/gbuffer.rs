@@ -15,6 +15,38 @@ use crate::renderer::types::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::renderer::vfx::VfxDecalFrame;
 
 impl Renderer {
+    pub(crate) fn ensure_depth_copy_synced(&mut self) {
+        if !self.scratch.depth_copy_dirty {
+            return;
+        }
+        unbind_ps_srvs(&self.gpu.ctx);
+        // SAFETY: The frame depth output is detached before copying to its distinct sampling texture
+        // with the same size and typeless format.
+        unsafe {
+            self.gpu.ctx.OMSetRenderTargets(None, None);
+            self.gpu.ctx.CopyResource(
+                &self.gpu.targets.depth_copy_tex,
+                &self.gpu.targets.depth_tex,
+            );
+        }
+        self.scratch.depth_copy_dirty = false;
+    }
+
+    pub(crate) fn ensure_hdr_copy_synced(&mut self) {
+        if !self.scratch.hdr_copy_dirty {
+            return;
+        }
+        unbind_ps_srvs(&self.gpu.ctx);
+        // SAFETY: Detaching HDR output and PS input views precedes copying to the distinct matched HDR copy texture.
+        unsafe {
+            self.gpu.ctx.OMSetRenderTargets(None, None);
+            self.gpu
+                .ctx
+                .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
+        }
+        self.scratch.hdr_copy_dirty = false;
+    }
+
     fn clear_gbuffer_and_depth(
         &mut self,
         frame: &FrameInputs<'_>,
@@ -135,17 +167,8 @@ impl Renderer {
             frame_draws += self.render_character_gbuffer_passes(frame, rtvs)?;
         }
         self.scratch.last_draw_calls = frame_draws;
-
-        unbind_ps_srvs(&self.gpu.ctx);
-        // SAFETY: The frame depth output is detached before copying to its distinct sampling texture
-        // with the same size and typeless format.
-        unsafe {
-            self.gpu.ctx.OMSetRenderTargets(None, None);
-            self.gpu.ctx.CopyResource(
-                &self.gpu.targets.depth_copy_tex,
-                &self.gpu.targets.depth_tex,
-            );
-        }
+        self.scratch.depth_copy_dirty = true;
+        self.ensure_depth_copy_synced();
         self.profile_end(ProfilePass::GBuffer);
         Ok(())
     }

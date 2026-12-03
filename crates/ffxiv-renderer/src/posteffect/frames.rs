@@ -59,6 +59,7 @@ pub struct PostTonemapFrame<'a> {
     pub enable_vignette: bool,
     pub enable_motion_blur: bool,
     pub motion_blur_strength: f32,
+    pub has_overlay_vfx: bool,
 }
 
 pub struct ToneAdjustFrame<'a> {

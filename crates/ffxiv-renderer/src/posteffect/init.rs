@@ -55,6 +55,8 @@ impl PostEffectPipeline {
             eye: EyeAdaptationState::default(),
             history: TemporalHistoryState::default(),
             cinematic: None,
+            last_fog_lut_key: None,
+            fog_drs_written: false,
             targets,
         })
     }

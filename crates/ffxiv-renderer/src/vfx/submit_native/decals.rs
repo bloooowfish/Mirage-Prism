@@ -2,8 +2,8 @@ use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::vfx::native_apricot::{ApricotShpkKind, pack_apricot_mat4};
 use crate::renderer::vfx::submit_native::bindings::{
-    ApricotBindArgs, ApricotFrameCbArgs, ApricotInstanceCbArgs, bind_apricot_shader_and_resources,
-    build_apricot_request, update_apricot_common_instance_cbs, update_cb,
+    ApricotBindArgs, ApricotFrameCbArgs, ApricotInstanceCbArgs, VfxBindCache,
+    bind_apricot_shader_and_resources, build_apricot_request, update_apricot_common_instance_cbs,
     upload_apricot_per_frame_cbs,
 };
 use crate::renderer::vfx::{VfxDecalFrame, VfxRenderer};
@@ -51,6 +51,7 @@ impl VfxRenderer {
 
         upload_apricot_per_frame_cbs(
             &self.native_apricot,
+            &mut self.scratch.cb_cache,
             &ApricotFrameCbArgs::from_decal_frame(frame),
         )?;
         // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
@@ -72,36 +73,49 @@ impl VfxRenderer {
         }
 
         let mut draws = 0usize;
+        let mut bind_cache = VfxBindCache::default();
         for idx in 0..self.decal_frame.gbuffer.len() {
             let cmd = self.decal_frame.gbuffer[idx];
             #[cfg(any(test, feature = "test-hooks"))]
             let _trace = super::super::decal_trace::enter_command(true);
-            let dd = &self.decal_draws[cmd.dd_idx];
             let Some((decal_mvp, inverse)) = decal_projection(vp_mat, cmd.world_mat) else {
                 self.decal_frame.stats.gbuffer.invalid_transform += 1;
                 self.decal_frame.stats.gbuffer.excluded += 1;
                 continue;
             };
-            let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-            let Some((vs_idx, ps_idx)) =
-                self.native_apricot
-                    .variant_for_draw(device, ApricotShpkKind::GBufferDecal, req)
-            else {
-                self.decal_frame.stats.gbuffer.excluded += 1;
-                continue;
+            let (vs_idx, ps_idx) = {
+                let dd = &mut self.decal_draws[cmd.dd_idx];
+                if let Some(pair) = dd.cached_variant {
+                    pair
+                } else {
+                    let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
+                    let Some(pair) = self.native_apricot.variant_for_draw(
+                        device,
+                        ApricotShpkKind::GBufferDecal,
+                        req,
+                    ) else {
+                        self.decal_frame.stats.gbuffer.excluded += 1;
+                        continue;
+                    };
+                    dd.cached_variant = Some(pair);
+                    pair
+                }
             };
-            self.decal_frame.stats.gbuffer.cb_maps += update_cb(
+            let dd = &self.decal_draws[cmd.dd_idx];
+            self.decal_frame.stats.gbuffer.cb_maps += self.scratch.cb_cache.vs_view_proj.update(
                 ctx,
                 &self.native_apricot.cb_vs_view_proj,
                 &pack_apricot_mat4(decal_mvp),
             )?;
-            self.decal_frame.stats.gbuffer.cb_maps += update_cb(
-                ctx,
-                &self.native_apricot.cb_ps_view_proj_inv,
-                &pack_apricot_mat4(inverse),
-            )?;
+            self.decal_frame.stats.gbuffer.cb_maps +=
+                self.scratch.cb_cache.ps_view_proj_inv.update(
+                    ctx,
+                    &self.native_apricot.cb_ps_view_proj_inv,
+                    &pack_apricot_mat4(inverse),
+                )?;
             self.decal_frame.stats.gbuffer.cb_maps += update_apricot_common_instance_cbs(
                 &self.native_apricot,
+                &mut self.scratch.cb_cache,
                 &ApricotInstanceCbArgs {
                     ctx,
                     desc: &dd.desc,
@@ -141,14 +155,11 @@ impl VfxRenderer {
                     point_clamp,
                     linear_clamp,
                 },
+                &mut bind_cache,
             );
+            bind_cache.set_blend(ctx, self.gpu_res.blend_states.get(&dd.desc, true));
             // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
             unsafe {
-                ctx.OMSetBlendState(
-                    self.gpu_res.blend_states.get(&dd.desc, true),
-                    Some(&[0.0; 4]),
-                    0xFFFF_FFFF,
-                );
                 ctx.DrawIndexed(36, 0, 0);
             }
             #[cfg(any(test, feature = "test-hooks"))]

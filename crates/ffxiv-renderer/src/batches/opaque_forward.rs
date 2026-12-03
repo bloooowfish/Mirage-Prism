@@ -1,7 +1,7 @@
 use anyhow::Result;
 use glam::{Mat4, Vec3};
 
-use super::bind_cache::{PipelineBindCache, PsResourceBindings};
+use super::bind_cache::{InstancingBindings, PipelineBindCache, PsResourceBindings};
 use super::instance_pack::{collect_filtered_indices, instance_dither_alpha};
 use crate::renderer::Renderer;
 use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
@@ -103,29 +103,19 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn has_visible_forward_batches(
+    pub(crate) fn has_visible_water_batches(
         &self,
         frustum: &Frustum,
         cam_pos: Vec3,
         use_hiz: bool,
         show_furniture: bool,
-        kind: &str,
     ) -> bool {
         let buckets = self.scratch.buckets(&self.scene_gpu.batches);
-        let list: &[usize] = match kind {
-            "water" => &buckets.water,
-            "transparent" => &buckets.transparent,
-            "lightshaft" => &buckets.lightshaft,
-            "decal" => &buckets.decal,
-            _ => return false,
-        };
-        if list.is_empty() {
+        if buckets.water.is_empty() {
             return false;
         }
-        let is_water = kind == "water";
         let mut any_visible = false;
-
-        for &batch_idx in list {
+        for &batch_idx in &buckets.water {
             let batch = &self.scene_gpu.batches[batch_idx];
             match self.check_forward_batch_visibility(
                 batch,
@@ -133,7 +123,7 @@ impl Renderer {
                 cam_pos,
                 use_hiz,
                 show_furniture,
-                is_water,
+                true,
             ) {
                 ForwardBatchVis::None => {}
                 ForwardBatchVis::NeedsWaterOccCheck => any_visible = true,
@@ -143,8 +133,7 @@ impl Renderer {
         if !any_visible {
             return false;
         }
-        if is_water
-            && use_hiz
+        if use_hiz
             && self
                 .scratch
                 .water_occ
@@ -153,6 +142,91 @@ impl Renderer {
             return false;
         }
         true
+    }
+
+    pub(crate) fn has_visible_forward_batches(
+        &mut self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        show_furniture: bool,
+        kind: &str,
+    ) -> bool {
+        if kind == "water" {
+            return self.has_visible_water_batches(frustum, cam_pos, use_hiz, show_furniture);
+        }
+
+        let _ = self.scratch.buckets(&self.scene_gpu.batches);
+        let (list_len, dst, cached_flag) = match kind {
+            "decal" => {
+                let n = self.scratch.buckets(&self.scene_gpu.batches).decal.len();
+                self.scratch.visible_decal_batches.clear();
+                (
+                    n,
+                    &mut self.scratch.visible_decal_batches,
+                    &mut self.scratch.visible_decal_cached,
+                )
+            }
+            "transparent" => {
+                let n = self
+                    .scratch
+                    .buckets(&self.scene_gpu.batches)
+                    .transparent
+                    .len();
+                self.scratch.visible_transparent_batches.clear();
+                (
+                    n,
+                    &mut self.scratch.visible_transparent_batches,
+                    &mut self.scratch.visible_transparent_cached,
+                )
+            }
+            "lightshaft" => {
+                let n = self
+                    .scratch
+                    .buckets(&self.scene_gpu.batches)
+                    .lightshaft
+                    .len();
+                self.scratch.visible_lightshaft_batches.clear();
+                (
+                    n,
+                    &mut self.scratch.visible_lightshaft_batches,
+                    &mut self.scratch.visible_lightshaft_cached,
+                )
+            }
+            _ => return false,
+        };
+        *cached_flag = true;
+        let _ = dst;
+        for bi in 0..list_len {
+            let batch_idx = {
+                let buckets = self.scratch.buckets(&self.scene_gpu.batches);
+                match kind {
+                    "decal" => buckets.decal[bi],
+                    "transparent" => buckets.transparent[bi],
+                    _ => buckets.lightshaft[bi],
+                }
+            };
+            let vis = self.check_forward_batch_visibility(
+                &self.scene_gpu.batches[batch_idx],
+                frustum,
+                cam_pos,
+                use_hiz,
+                show_furniture,
+                false,
+            );
+            if vis == ForwardBatchVis::Visible {
+                match kind {
+                    "decal" => self.scratch.visible_decal_batches.push(batch_idx),
+                    "transparent" => self.scratch.visible_transparent_batches.push(batch_idx),
+                    _ => self.scratch.visible_lightshaft_batches.push(batch_idx),
+                }
+            }
+        }
+        match kind {
+            "decal" => !self.scratch.visible_decal_batches.is_empty(),
+            "transparent" => !self.scratch.visible_transparent_batches.is_empty(),
+            _ => !self.scratch.visible_lightshaft_batches.is_empty(),
+        }
     }
 
     pub(crate) fn draw_decal_batches(
@@ -166,9 +240,18 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        let bucket_len = self.scratch.buckets(&self.scene_gpu.batches).decal.len();
+        let use_cached = self.scratch.visible_decal_cached;
+        let bucket_len = if use_cached {
+            self.scratch.visible_decal_batches.len()
+        } else {
+            self.scratch.buckets(&self.scene_gpu.batches).decal.len()
+        };
         for bi in 0..bucket_len {
-            let batch_idx = self.scratch.buckets(&self.scene_gpu.batches).decal[bi];
+            let batch_idx = if use_cached {
+                self.scratch.visible_decal_batches[bi]
+            } else {
+                self.scratch.buckets(&self.scene_gpu.batches).decal[bi]
+            };
             {
                 let batch = &self.scene_gpu.batches[batch_idx];
                 collect_filtered_indices(
@@ -187,7 +270,13 @@ impl Renderer {
             }
             let (mesh_index_count, mesh_start_index, decal_param, decal_mat0, decal_mat1) = {
                 let batch = &self.scene_gpu.batches[batch_idx];
-                self.prepare_batch_pipeline_cached(batch, options, true, None, &mut cache);
+                self.prepare_batch_pipeline_cached(
+                    batch,
+                    options,
+                    true,
+                    InstancingBindings::default(),
+                    &mut cache,
+                );
                 self.bind_ps_resources_cached(
                     &PsResourceBindings {
                         base_srvs: &batch.ps_srvs,
