@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use egui::{PopupCloseBehavior, RichText, Vec2};
+use egui::{RichText, Vec2};
 
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::HousingCatalog;
@@ -9,6 +9,11 @@ use crate::catalog::types::FixtureSlotKind;
 use crate::i18n::UiLanguage;
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_square_popover};
+use super::icons::IconKind;
+use super::picker_flyout::{
+    FlyoutAnchor, FlyoutSpec, PickerListRow, draw_flyout_search_box, draw_picker_list_row,
+    show_picker_flyout,
+};
 use super::theme::{self, Thumb};
 use super::{EditorUiContext, EditorUiState, GLASS_MUTED, draw_icon_tile, matches_folded_query};
 
@@ -174,6 +179,7 @@ pub(super) struct FixturePopupCtx<'a> {
     pub default_lbl: &'a str,
     pub row_h: f32,
     pub icon_side: f32,
+    pub scroll_max_h: f32,
 }
 
 pub(super) fn draw_fixture_slot_row(
@@ -197,6 +203,7 @@ pub(super) fn draw_fixture_slot_row(
         lang,
     } = picker;
     let popup_id = ui.make_persistent_id(id_salt);
+    let was_open = ui.memory(|m| m.is_popup_open(popup_id));
     let default_lbl = lang.t("fixtures.default_zero");
     let (current_name, current_icon) =
         resolve_current_fixture(data.catalog, kind, *current_id, default_lbl, lang);
@@ -276,37 +283,45 @@ pub(super) fn draw_fixture_slot_row(
         })
         .inner;
 
+    let mut just_opened = false;
     if trigger_clicked {
-        state.fixtures.picker_search.clear();
+        if !was_open {
+            state.fixtures.picker_search.clear();
+        }
         ui.memory_mut(|m| m.toggle_popup(popup_id));
+        just_opened = !was_open;
     }
 
     let mut changed = false;
-    let popup_ctx = FixturePopupCtx {
-        id_salt,
+    let flyout_spec = FlyoutSpec {
         popup_id,
-        kind,
-        plot_size_filter,
+        title: label,
+        anchor: FlyoutAnchor::AboveBottomOverlay,
+        inner_width: 268.0,
+        font_size_px: state.prefs.font_size_px,
         lang,
-        default_lbl,
-        row_h,
-        icon_side,
+        just_opened,
     };
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &trigger_resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            changed = draw_fixture_picker_popup_contents(
-                ui,
-                popup_ctx,
-                current_id,
-                &mut state.fixtures.picker_search,
-                data,
-            );
-        },
-    );
+    show_picker_flyout(ui, &trigger_resp, &flyout_spec, |ui, scroll_max_h| {
+        let popup_ctx = FixturePopupCtx {
+            id_salt,
+            popup_id,
+            kind,
+            plot_size_filter,
+            lang,
+            default_lbl,
+            row_h,
+            icon_side,
+            scroll_max_h,
+        };
+        changed = draw_fixture_picker_popup_contents(
+            ui,
+            popup_ctx,
+            current_id,
+            &mut state.fixtures.picker_search,
+            data,
+        );
+    });
     changed || dye_changed
 }
 
@@ -349,22 +364,34 @@ pub(super) fn draw_fixture_picker_popup_contents(
         default_lbl,
         row_h,
         icon_side,
+        scroll_max_h,
     } = ctx;
-    ui.set_min_width(250.0);
-    ui.add(
-        egui::TextEdit::singleline(search)
-            .desired_width(240.0)
-            .hint_text(lang.t("fixtures.search_hint")),
+    draw_flyout_search_box(
+        ui,
+        search,
+        lang.t("fixtures.search_hint"),
+        lang.t("dye.clear_search"),
     );
-    ui.add_space(theme::sp::S);
-    if ui.selectable_label(*current_id == 0, default_lbl).clicked() {
+    let mut changed = false;
+    if theme::icon_text_full_width_button(
+        ui,
+        *current_id == 0,
+        IconKind::NoDye,
+        default_lbl,
+        theme::GLASS_MUTED,
+        default_lbl,
+    )
+    .clicked()
+        && *current_id != 0
+    {
         *current_id = 0;
-        ui.memory_mut(|m| m.close_popup());
-        return true;
+        changed = true;
     }
+    theme::hairline(ui);
+
     let Some(cat) = data.catalog else {
         ui.colored_label(GLASS_MUTED, lang.t("fixtures.loading_catalog"));
-        return false;
+        return changed;
     };
     let filtered = cached_filtered_fixture_indices(
         ui,
@@ -375,41 +402,32 @@ pub(super) fn draw_fixture_picker_popup_contents(
         search,
     );
 
-    let mut changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = theme::sp::XS + 1.0;
         theme::VScroll::new((id_salt, "scroll"))
-            .max_height(260.0)
-            .auto_shrink([false, false])
+            .max_height(scroll_max_h)
+            .auto_shrink([false, true])
             .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                ui.set_min_width(ui.available_width());
                 for &idx in &filtered[range] {
                     let entry = &cat.fixtures[idx];
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), row_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().interact_size.y = theme::control_h(ui);
-                            draw_icon_tile(
-                                ui,
-                                data.icon_atlas,
-                                data.icon_atlas_texture_id,
-                                data.frame_index,
-                                entry.icon_id,
-                                Vec2::splat(icon_side),
-                            );
-                            if ui
-                                .selectable_label(
-                                    *current_id == entry.fixture_id,
-                                    format!("{} (#{})", entry.name, entry.fixture_id),
-                                )
-                                .clicked()
-                            {
-                                *current_id = entry.fixture_id;
-                                changed = true;
-                                ui.memory_mut(|m| m.close_popup());
-                            }
+                    let tip = format!("{} (#{})", entry.name, entry.fixture_id);
+                    if draw_picker_list_row(
+                        ui,
+                        data,
+                        PickerListRow {
+                            row_h,
+                            icon_side,
+                            icon: Some(entry.icon_id),
+                            label: &entry.name,
+                            tooltip: &tip,
+                            selected: *current_id == entry.fixture_id,
                         },
-                    );
+                    ) && *current_id != entry.fixture_id
+                    {
+                        *current_id = entry.fixture_id;
+                        changed = true;
+                    }
                 }
             });
     });

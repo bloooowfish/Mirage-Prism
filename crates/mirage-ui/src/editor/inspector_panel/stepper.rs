@@ -44,23 +44,6 @@ fn format_step(val: f32) -> String {
     }
 }
 
-pub(super) fn draw_recessed_text_edit(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    width: f32,
-    hint: &str,
-) -> Response {
-    ui.scope(|ui| {
-        theme::apply_recessed_input_visuals(ui);
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(width)
-                .hint_text(hint),
-        )
-    })
-    .inner
-}
-
 pub(super) fn draw_fixed_label(ui: &mut egui::Ui, size: Vec2, text: &str, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let fg = if ui.is_enabled() {

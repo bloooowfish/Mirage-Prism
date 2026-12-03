@@ -14,6 +14,7 @@ pub mod inspector_panel;
 pub mod options_modal;
 pub mod outliner_drawer;
 mod overlays;
+mod picker_flyout;
 pub mod presets_drawer;
 mod shared;
 mod state;

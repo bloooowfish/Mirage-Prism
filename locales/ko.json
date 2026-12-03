@@ -281,7 +281,7 @@
   "exterior.united_unequip": "해제 / 개별 외장 사용",
   "exterior.ward_entrance_hint": "실제 주거 구역 모드에서는 선택 번지의 고유 입구가 적용됩니다.",
   "exterior.ward_plot_number": "{plot}번지",
-  "fixtures.default_zero": "기본값 (0)",
+  "fixtures.default_zero": "기본값",
   "fixtures.district_label": "구역",
   "fixtures.fixture_fallback": "부품 #{id}",
   "fixtures.floor_section_title": "층별 벽지 · 바닥 · 조명",

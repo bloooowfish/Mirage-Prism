@@ -872,3 +872,334 @@ fn interior_window_door_locks_when_united_exterior_is_active() {
         "editable interior window dropdown must not render while united exterior is active"
     );
 }
+
+struct HudFlyoutStep {
+    rects: FloatingHudRects,
+    texts: Vec<(String, Rect, Rect)>,
+    cmds: Vec<EditorUiCommand>,
+}
+
+fn run_hud_flyout_step(
+    ctx: &egui::Context,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    catalog: &HousingCatalog,
+    ui_state: &mut EditorUiState,
+    atlas: &mut IconAtlasCache,
+    events: Vec<egui::Event>,
+) -> HudFlyoutStep {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let mut cmds = Vec::new();
+    let mut rects = FloatingHudRects::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |egui_ctx| {
+            crate::ui::apply_editor_visuals(egui_ctx);
+            apply_font_size_to_context(egui_ctx, ui_state.prefs.font_size_px);
+            let mut data = EditorUiContext {
+                session,
+                repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: Some(catalog),
+                catalog_state: &catalog_state,
+                icon_atlas: atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 4,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Move,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            rects =
+                draw_floating_hud_measured(egui_ctx, ui_state, &mut data, &mut cmds, |_| {}, None);
+        },
+    );
+    HudFlyoutStep {
+        rects,
+        texts: collect_rendered_texts(&out.shapes),
+        cmds,
+    }
+}
+
+#[test]
+fn partition_wallpaper_picker_opens_left_flyout_and_stays_open_on_pick() {
+    use crate::catalog::types::MaterialChoiceEntry;
+
+    let mut entry = mock_furniture_entry(1, "Blank Partition");
+    entry.special = SpecialBehavior::MaterialSlot { vase_kind: 3 };
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(vec![entry], Vec::new());
+    catalog.add_test_vase_material(
+        3,
+        (2001, 2067),
+        MaterialChoiceEntry {
+            vase_flower_row_id: 2001,
+            sub_id: 2001,
+            flower_kind: 1,
+            color_idx: 0,
+            item_id: 20_001,
+            icon_id: 0,
+            preview_picture_icon_id: None,
+            name: "Riviera Interior Wall".to_owned(),
+            alias_name: "Riviera Interior Wall".to_owned(),
+            name_folded: fold_text("Riviera Interior Wall"),
+            alias_folded: fold_text("Riviera Interior Wall"),
+            chosung: String::new(),
+        },
+    );
+
+    let (_tmp, repo, mut session) = setup_test_session("part_wall_flyout");
+    let (obj_id, _) = session
+        .spawn_object(1, 10_001, Transform3D::default(), 0)
+        .unwrap();
+    session.select(&[obj_id], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    let mut atlas = IconAtlasCache::new();
+
+    for _ in 0..2 {
+        let _ = run_hud_flyout_step(
+            &ctx,
+            &session,
+            &repo,
+            &catalog,
+            &mut ui_state,
+            &mut atlas,
+            Vec::new(),
+        );
+    }
+    let f0 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let insp = f0.rects.inspector_card.expect("inspector visible");
+    let trigger_pos = f0
+        .texts
+        .iter()
+        .find(|(t, r, _)| t == "비어 있음" && insp.contains(r.center()))
+        .map(|(_, r, _)| r.center())
+        .expect("partition wallpaper dropdown");
+
+    let _ = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(trigger_pos),
+    );
+    let f2 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let item_rect = f2
+        .texts
+        .iter()
+        .find(|(t, r, _)| t == "Riviera Interior Wall" && r.right() <= insp.left() + 2.0)
+        .map(|(_, r, _)| *r)
+        .expect("partition wallpaper option rendered in left flyout");
+
+    let f3 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(item_rect.center()),
+    );
+    assert!(
+        f3.cmds.iter().any(|c| matches!(
+            c,
+            EditorUiCommand::Appearance(AppearanceCmd::SetObjectCustomData {
+                id,
+                material_item_key: 2001,
+                ..
+            }) if *id == obj_id
+        )),
+        "picking partition wallpaper must emit SetObjectCustomData: {:?}",
+        f3.cmds
+    );
+    let f4 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(
+        f4.texts
+            .iter()
+            .any(|(t, r, _)| t == "Riviera Interior Wall" && r.right() <= insp.left() + 2.0),
+        "partition wallpaper flyout should stay open on pick for live comparison"
+    );
+}
+
+#[test]
+fn interior_wall_picker_opens_above_bottom_overlay_without_inline_ids() {
+    use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+
+    let mut catalog = mock_united_catalog();
+    catalog.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Interior,
+        kind: FixtureSlotKind::InteriorWall,
+        fixture_id: 66_054,
+        item_id: 66_054,
+        plot_size: None,
+        united_part_ids: None,
+        dye_count: 0,
+        icon_id: 0,
+        name: "Storm Interior Wall".to_owned(),
+        alias_name: "Storm Interior Wall".to_owned(),
+        name_folded: fold_text("Storm Interior Wall"),
+        alias_folded: fold_text("Storm Interior Wall"),
+        chosung: String::new(),
+    });
+
+    let (_tmp, repo, mut session) = setup_test_session("int_wall_flyout");
+    session.document.shell.active_scope = ZoneScope::Interior;
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    ui_state.dock.bottom_dock_open = true;
+    ui_state.dock.bottom_tab = BottomDockTab::Fixtures;
+    let mut atlas = IconAtlasCache::new();
+
+    for _ in 0..2 {
+        let _ = run_hud_flyout_step(
+            &ctx,
+            &session,
+            &repo,
+            &catalog,
+            &mut ui_state,
+            &mut atlas,
+            Vec::new(),
+        );
+    }
+    let f0 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(!f0.texts.iter().any(|(t, _, _)| t.contains("기본값 (0)")));
+    let overlay = f0.rects.bottom_overlay.expect("fixtures overlay visible");
+    let wall_lbl = f0
+        .texts
+        .iter()
+        .find(|(t, r, _)| t == "내벽" && overlay.contains(r.center()))
+        .map(|(_, r, _)| *r)
+        .expect("interior wall slot label");
+    let wall_btn_pos = f0
+        .texts
+        .iter()
+        .find(|(t, r, _)| {
+            t == "기본값"
+                && overlay.contains(r.center())
+                && (r.center().y - wall_lbl.center().y).abs() < 8.0
+        })
+        .map(|(_, r, _)| r.center())
+        .expect("interior wall dropdown trigger");
+
+    let _ = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(wall_btn_pos),
+    );
+    let f2 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(
+        !f2.texts.iter().any(|(t, _, _)| t.contains("(#66054)")),
+        "fixture picker list should omit inline (#id) suffix"
+    );
+    let wall_opt_rect = f2
+        .texts
+        .iter()
+        .find(|(t, _, _)| t == "Storm Interior Wall")
+        .map(|(_, r, _)| *r)
+        .expect("clean Storm Interior Wall option");
+    assert!(
+        wall_opt_rect.bottom() <= overlay.top() + 2.0,
+        "interior wall picker should float cleanly above fixtures overlay: opt={wall_opt_rect:?}, overlay={overlay:?}"
+    );
+
+    let f3 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(wall_opt_rect.center()),
+    );
+    assert!(
+        f3.cmds.iter().any(|c| matches!(
+            c,
+            EditorUiCommand::Appearance(AppearanceCmd::SetInteriorFixtures { fixtures })
+                if fixtures.ground_walls == 66_054
+        )),
+        "picking interior wall must emit SetInteriorFixtures(ground_walls = 66_054): {:?}",
+        f3.cmds
+    );
+    let f4 = run_hud_flyout_step(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    assert!(
+        f4.texts
+            .iter()
+            .any(|(t, r, _)| t == "Storm Interior Wall" && r.bottom() <= overlay.top() + 2.0),
+        "interior wall flyout should stay open on pick for live comparison"
+    );
+}

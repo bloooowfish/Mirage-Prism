@@ -281,7 +281,7 @@
   "exterior.united_unequip": "Unequip United Exterior",
   "exterior.ward_entrance_hint": "In Residential Ward mode, the chosen plot's native entrance is used.",
   "exterior.ward_plot_number": "Plot #{plot}",
-  "fixtures.default_zero": "Default (0)",
+  "fixtures.default_zero": "Default",
   "fixtures.district_label": "District",
   "fixtures.fixture_fallback": "Fixture #{id}",
   "fixtures.floor_section_title": "Floor Walls, Flooring & Lighting",

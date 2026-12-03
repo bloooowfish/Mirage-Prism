@@ -404,6 +404,17 @@ impl HousingCatalog {
         self.stain_index[id] = Some(idx);
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn add_test_vase_material(
+        &mut self,
+        vase_kind: u8,
+        range: (u16, u16),
+        entry: MaterialChoiceEntry,
+    ) {
+        self.vase_ranges.insert(vase_kind, range);
+        self.material_choices.push(entry);
+    }
+
     pub fn trim_id_for_item(&self, item_id: u32) -> Option<u8> {
         self.aquarium_trims
             .iter()
