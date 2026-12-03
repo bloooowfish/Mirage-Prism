@@ -1,3 +1,4 @@
+use windows::Win32::Graphics::Direct3D11::ID3D11ComputeShader;
 use windows::core::Interface;
 
 use super::*;
@@ -116,12 +117,20 @@ pub(crate) fn load_scene_cubemaps(
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     cube_paths: &[String],
+    cached_copy_cs: Option<&ID3D11ComputeShader>,
 ) -> Result<(
     ID3D11ShaderResourceView,
     ID3D11ShaderResourceView,
     gpu_cache::EnvSlicePlan,
 )> {
-    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
+    match gpu_cache::load_multi_cubemap_array_srv_with_cs(
+        device,
+        ctx,
+        assets,
+        linear_clamp,
+        cube_paths,
+        cached_copy_cs,
+    ) {
         Ok(result) => Ok(result),
         Err(err) => {
             tracing::warn!(target: "mirage_prism::renderer::d3d11",

@@ -3,7 +3,9 @@ mod d3d_upload;
 mod decode;
 
 pub use cubemap::load_cubemap_array_srv;
+#[cfg(test)]
 pub(crate) use cubemap::load_multi_cubemap_array_srv;
+pub(crate) use cubemap::load_multi_cubemap_array_srv_with_cs;
 #[cfg(test)]
 pub use cubemap::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
 pub(super) use d3d_upload::create_2d_tex_from_bytes;

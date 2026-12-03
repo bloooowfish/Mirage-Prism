@@ -487,9 +487,42 @@ pub(super) fn load_meadow_surroundings(
     builder: &mut SceneBuilder<'_>,
     size: HouseSize,
 ) -> Result<()> {
+    use std::sync::{Mutex, OnceLock};
+
+    type MeadowCacheEntry = ([u32; 4], String, RawMdl);
+    static MEADOW_CACHE: OnceLock<Mutex<Vec<MeadowCacheEntry>>> = OnceLock::new();
+
     let clearing = ClearingRect::from_builder(builder, size);
     if let Some(grass_mtrl) = resolve_grass_mtrl(builder) {
-        let terrain_mdl = build_meadow_terrain_mdl(clearing, grass_mtrl.clone());
+        let key_bits = [
+            clearing.min_x.to_bits(),
+            clearing.max_x.to_bits(),
+            clearing.min_z.to_bits(),
+            clearing.max_z.to_bits(),
+        ];
+        let cache = MEADOW_CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        let cached_mdl = cache.lock().ok().and_then(|mut list| {
+            let pos = list
+                .iter()
+                .position(|(b, m, _)| *b == key_bits && *m == grass_mtrl)?;
+            let entry = list.remove(pos);
+            let mdl = entry.2.clone();
+            list.push(entry);
+            Some(mdl)
+        });
+        let terrain_mdl = match cached_mdl {
+            Some(mdl) => mdl,
+            None => {
+                let mdl = build_meadow_terrain_mdl(clearing, grass_mtrl.clone());
+                if let Ok(mut list) = cache.lock() {
+                    if list.len() >= 8 {
+                        list.remove(0);
+                    }
+                    list.push((key_bits, grass_mtrl.clone(), mdl.clone()));
+                }
+                mdl
+            }
+        };
         builder.add_procedural_mesh(
             MEADOW_TERRAIN_MDL_PATH.to_owned(),
             terrain_mdl,

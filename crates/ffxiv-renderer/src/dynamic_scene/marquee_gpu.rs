@@ -123,11 +123,29 @@ pub(crate) struct MarqueeGpuPicker {
 
 impl MarqueeGpuPicker {
     pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
-        let vs_solid_bc = compile_hlsl(MARQUEE_VIS_HLSL, "VSSolid", "vs_5_0")?;
-        let ps_solid_bc = compile_hlsl(MARQUEE_VIS_HLSL, "PSSolid", "ps_5_0")?;
-        let vs_cutout_bc = compile_hlsl(MARQUEE_VIS_HLSL, "VSCutout", "vs_5_0")?;
-        let ps_cutout_bc = compile_hlsl(MARQUEE_VIS_HLSL, "PSCutout", "ps_5_0")?;
-        let ps_chara_bc = compile_hlsl(MARQUEE_VIS_HLSL, "PSChara", "ps_5_0")?;
+        let jobs = [
+            ("VSSolid", "vs_5_0"),
+            ("PSSolid", "ps_5_0"),
+            ("VSCutout", "vs_5_0"),
+            ("PSCutout", "ps_5_0"),
+            ("PSChara", "ps_5_0"),
+        ];
+        let tasks: Vec<_> = jobs
+            .into_iter()
+            .map(|(entry, target)| {
+                move |_: &mut crate::assets::SqPackReaderPool| {
+                    compile_hlsl(MARQUEE_VIS_HLSL, entry, target)
+                }
+            })
+            .collect();
+        let mut compiled = crate::assets::global_worker_pool()
+            .run_all(tasks)
+            .into_iter();
+        let vs_solid_bc = compiled.next().expect("slot 0")?;
+        let ps_solid_bc = compiled.next().expect("slot 1")?;
+        let vs_cutout_bc = compiled.next().expect("slot 2")?;
+        let ps_cutout_bc = compiled.next().expect("slot 3")?;
+        let ps_chara_bc = compiled.next().expect("slot 4")?;
 
         let (mut vs_solid, mut ps_solid, mut vs_cutout, mut ps_cutout, mut ps_chara) =
             (None, None, None, None, None);

@@ -140,6 +140,19 @@ pub(crate) fn load_shcd_ps_fast(
     create_ps_from_bc(device, &prog.bytecode, path)
 }
 
+pub(crate) fn load_shcd_cs_fast(
+    device: &ID3D11Device,
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    path: &str,
+) -> Result<ID3D11ComputeShader> {
+    let bytes = fast
+        .read_with_pool(path, pool)
+        .with_context(|| format!("Reading ShCd CS {path}"))?;
+    let prog = ShcdProgram::parse(path, &bytes)?;
+    create_cs_from_bc(device, &prog.bytecode, path)
+}
+
 pub(crate) fn compile_vs(
     device: &ID3D11Device,
     src: &str,

@@ -227,10 +227,25 @@ pub(super) struct CharaShadowShaders {
 
 impl CharaShadowShaders {
     pub(super) fn new(device: &ID3D11Device) -> Result<Self> {
-        let skinned_vs_bc = compile_hlsl(CHARA_SHADOW_SKINNED_VS_HLSL, "VSMain", "vs_5_0")?;
-        let rigid_vs_bc = compile_hlsl(CHARA_SHADOW_RIGID_VS_HLSL, "VSMain", "vs_5_0")?;
-        let alpha_ps_bc = compile_hlsl(CHARA_SHADOW_CUTOUT_PS_HLSL, "PSMainAlpha", "ps_5_0")?;
-        let blue_ps_bc = compile_hlsl(CHARA_SHADOW_CUTOUT_PS_HLSL, "PSMainBlue", "ps_5_0")?;
+        let jobs = [
+            (CHARA_SHADOW_SKINNED_VS_HLSL, "VSMain", "vs_5_0"),
+            (CHARA_SHADOW_RIGID_VS_HLSL, "VSMain", "vs_5_0"),
+            (CHARA_SHADOW_CUTOUT_PS_HLSL, "PSMainAlpha", "ps_5_0"),
+            (CHARA_SHADOW_CUTOUT_PS_HLSL, "PSMainBlue", "ps_5_0"),
+        ];
+        let tasks: Vec<_> = jobs
+            .into_iter()
+            .map(|(src, entry, target)| {
+                move |_: &mut crate::assets::SqPackReaderPool| compile_hlsl(src, entry, target)
+            })
+            .collect();
+        let mut compiled = crate::assets::global_worker_pool()
+            .run_all(tasks)
+            .into_iter();
+        let skinned_vs_bc = compiled.next().expect("slot 0")?;
+        let rigid_vs_bc = compiled.next().expect("slot 1")?;
+        let alpha_ps_bc = compiled.next().expect("slot 2")?;
+        let blue_ps_bc = compiled.next().expect("slot 3")?;
 
         let (mut skinned_vs, mut rigid_vs, mut cutout_alpha_ps, mut cutout_blue_ps) =
             (None, None, None, None);

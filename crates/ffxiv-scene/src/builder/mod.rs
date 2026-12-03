@@ -158,6 +158,40 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
+    pub fn with_mdl_meta_cache(
+        assets: &'a mut GameAssets,
+        mdl_meta_cache: &'a mut HashMap<String, MdlQuickMeta>,
+    ) -> Self {
+        Self {
+            started: Instant::now(),
+            skipped_groups: 0,
+            missing_models: 0,
+            missing_items: 0,
+            invalid_transforms: 0,
+            assets,
+            draw_items: Vec::new(),
+            characters: Vec::new(),
+            point_lights: Vec::new(),
+            vfx_instances: Vec::new(),
+            mounts: Vec::new(),
+            owner_worlds: HashMap::new(),
+            vfx_disabled_owners: HashSet::new(),
+            missing_owners: HashSet::new(),
+            missing_hidden_owners: HashSet::new(),
+            missing_placeholder_bounds: HashMap::new(),
+            behavior_cache: Default::default(),
+            mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            mdl_mesh_materials: HashMap::new(),
+            procedural_models: HashMap::new(),
+            sgb_cache: HashMap::new(),
+            bounds_min: Vec3::splat(f32::INFINITY),
+            bounds_max: Vec3::splat(f32::NEG_INFINITY),
+            shell_collision: ShellCollisionData::default(),
+            invisible_bg_parts: 0,
+            light_clips: LightClipsRef::Owned(LightClipTable::default()),
+        }
+    }
+
     pub fn new_borrowed(
         assets: &'a mut GameAssets,
         light_clips: &'a LightClipTable,
@@ -712,7 +746,7 @@ impl<'a> SceneBuilder<'a> {
         if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
             return Ok(Some(m.clone()));
         }
-        let Some(bytes) = self.assets.try_read_uncached(mdl_path) else {
+        let Some(bytes) = self.assets.read_and_stage_mdl(mdl_path) else {
             return Ok(None);
         };
         let raw =

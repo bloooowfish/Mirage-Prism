@@ -21,11 +21,11 @@ use super::targets::{
     create_1x1x1_r8_3d_srv, create_dynamic_a8_lut_ring, create_dynamic_fog_lut,
     create_dynamic_rgba16f_tex, create_identity_3d_lut_16, load_output_lut_3d_srv,
 };
-use crate::assets::GameAssets;
 use crate::assets::env::ZoneEnvironment;
+use crate::assets::{GameAssets, SqPackReaderPool, global_worker_pool};
 use crate::renderer::d3d_helpers::{
     BlendSeparateSpec, compile_ps, compile_vs, create_blend_separate, create_disabled_ds,
-    create_dynamic_cb, create_rt_target, load_shcd_ps,
+    create_dynamic_cb, create_rt_target, load_shcd_ps_fast,
 };
 
 impl PostEffectPipeline {
@@ -95,87 +95,118 @@ pub(super) struct PostShaders {
     pub(super) ps_tone_adjust: ID3D11PixelShader,
 }
 
+enum PostShaderStage {
+    Vs(ID3D11VertexShader),
+    Ps(ID3D11PixelShader),
+}
+
+enum PostShaderJob {
+    HlslVs(&'static str, &'static str),
+    HlslPs(&'static str, &'static str),
+    ShcdPs(&'static str),
+}
+
 impl PostShaders {
     fn create(device: &ID3D11Device, assets: &mut GameAssets) -> Result<Self> {
+        let fast = assets.fast_sqpack();
+        let jobs = [
+            PostShaderJob::HlslVs(POST_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslVs(BLOOM_BLUR_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslVs(GAUSS_5X5_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslVs(LUM_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslVs(GLARE_DOWNSAMPLE_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslVs(VIGNETTE_VS_HLSL, "VSMain"),
+            PostShaderJob::HlslPs(TAA_RESOLVE_PS_HLSL, "PSMain"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ViewDepth.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/GlareSource.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/GaussBlur5x5_Linear.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/DownScale2x2_Linear.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/MergeTextures1.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/GlareMerge.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/SoftFocus.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/MeasureLumInitial.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/MeasureLumIterative.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/MeasureLumFinal.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/AdaptLum.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ToneMapLut.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ToneMapping.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/BrightPassFilterUpdate.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/BloomBlur_Linear.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/GlareComposite.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ColorFilter_DarkBlend.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/Fog_GU.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/FXAALuma.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/FXAA.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/Vignetting.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ChromaticAberration.shcd"),
+            PostShaderJob::ShcdPs("shader/sm5/posteffect/ToneAdjust.shcd"),
+        ];
+        let tasks: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let dev = device.clone();
+                let fast_ref = fast.clone();
+                move |pool: &mut SqPackReaderPool| -> Result<PostShaderStage> {
+                    match job {
+                        PostShaderJob::HlslVs(src, entry) => {
+                            compile_vs(&dev, src, entry).map(PostShaderStage::Vs)
+                        }
+                        PostShaderJob::HlslPs(src, entry) => {
+                            compile_ps(&dev, src, entry).map(PostShaderStage::Ps)
+                        }
+                        PostShaderJob::ShcdPs(path) => {
+                            load_shcd_ps_fast(&dev, &fast_ref, pool, path).map(PostShaderStage::Ps)
+                        }
+                    }
+                }
+            })
+            .collect();
+        let mut results = global_worker_pool().run_all(tasks).into_iter();
+        let next_vs =
+            |it: &mut std::vec::IntoIter<Result<PostShaderStage>>| -> Result<ID3D11VertexShader> {
+                match it.next().expect("post shader slot")? {
+                    PostShaderStage::Vs(vs) => Ok(vs),
+                    PostShaderStage::Ps(_) => unreachable!(),
+                }
+            };
+        let next_ps =
+            |it: &mut std::vec::IntoIter<Result<PostShaderStage>>| -> Result<ID3D11PixelShader> {
+                match it.next().expect("post shader slot")? {
+                    PostShaderStage::Ps(ps) => Ok(ps),
+                    PostShaderStage::Vs(_) => unreachable!(),
+                }
+            };
         Ok(Self {
-            post_vs: compile_vs(device, POST_VS_HLSL, "VSMain")?,
-            bloom_vs: compile_vs(device, BLOOM_BLUR_VS_HLSL, "VSMain")?,
-            gauss5x5_vs: compile_vs(device, GAUSS_5X5_VS_HLSL, "VSMain")?,
-            lum_vs: compile_vs(device, LUM_VS_HLSL, "VSMain")?,
-            glare_vs: compile_vs(device, GLARE_DOWNSAMPLE_VS_HLSL, "VSMain")?,
-            vignette_vs: compile_vs(device, VIGNETTE_VS_HLSL, "VSMain")?,
-            taa_ps: compile_ps(device, TAA_RESOLVE_PS_HLSL, "PSMain")?,
-            view_depth_ps: load_shcd_ps(device, assets, "shader/sm5/posteffect/ViewDepth.shcd")?,
-            ps_glare_source: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/GlareSource.shcd",
-            )?,
-            ps_gauss5x5: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/GaussBlur5x5_Linear.shcd",
-            )?,
-            ps_downscale2x2: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
-            )?,
-            ps_merge_tex1: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/MergeTextures1.shcd",
-            )?,
-            ps_glare_merge: load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareMerge.shcd")?,
-            ps_soft_focus: load_shcd_ps(device, assets, "shader/sm5/posteffect/SoftFocus.shcd")?,
-            ps_measure_lum_init: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/MeasureLumInitial.shcd",
-            )?,
-            ps_measure_lum_iter: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/MeasureLumIterative.shcd",
-            )?,
-            ps_measure_lum_final: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/MeasureLumFinal.shcd",
-            )?,
-            ps_adapt_lum: load_shcd_ps(device, assets, "shader/sm5/posteffect/AdaptLum.shcd")?,
-            ps_tonemap_lut: load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapLut.shcd")?,
-            ps_tonemapping: load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapping.shcd")?,
-            ps_brightpass: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/BrightPassFilterUpdate.shcd",
-            )?,
-            ps_bloom_blur: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/BloomBlur_Linear.shcd",
-            )?,
-            ps_glare_comp: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/GlareComposite.shcd",
-            )?,
-            ps_color_filter: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/ColorFilter_DarkBlend.shcd",
-            )?,
-            ps_fog_gu: load_shcd_ps(device, assets, "shader/sm5/posteffect/Fog_GU.shcd")?,
-            ps_fxaa_luma: load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAALuma.shcd")?,
-            ps_fxaa: load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAA.shcd")?,
-            ps_vignetting: load_shcd_ps(device, assets, "shader/sm5/posteffect/Vignetting.shcd")?,
-            ps_chromatic_aberration: load_shcd_ps(
-                device,
-                assets,
-                "shader/sm5/posteffect/ChromaticAberration.shcd",
-            )?,
-            ps_tone_adjust: load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneAdjust.shcd")?,
+            post_vs: next_vs(&mut results)?,
+            bloom_vs: next_vs(&mut results)?,
+            gauss5x5_vs: next_vs(&mut results)?,
+            lum_vs: next_vs(&mut results)?,
+            glare_vs: next_vs(&mut results)?,
+            vignette_vs: next_vs(&mut results)?,
+            taa_ps: next_ps(&mut results)?,
+            view_depth_ps: next_ps(&mut results)?,
+            ps_glare_source: next_ps(&mut results)?,
+            ps_gauss5x5: next_ps(&mut results)?,
+            ps_downscale2x2: next_ps(&mut results)?,
+            ps_merge_tex1: next_ps(&mut results)?,
+            ps_glare_merge: next_ps(&mut results)?,
+            ps_soft_focus: next_ps(&mut results)?,
+            ps_measure_lum_init: next_ps(&mut results)?,
+            ps_measure_lum_iter: next_ps(&mut results)?,
+            ps_measure_lum_final: next_ps(&mut results)?,
+            ps_adapt_lum: next_ps(&mut results)?,
+            ps_tonemap_lut: next_ps(&mut results)?,
+            ps_tonemapping: next_ps(&mut results)?,
+            ps_brightpass: next_ps(&mut results)?,
+            ps_bloom_blur: next_ps(&mut results)?,
+            ps_glare_comp: next_ps(&mut results)?,
+            ps_color_filter: next_ps(&mut results)?,
+            ps_fog_gu: next_ps(&mut results)?,
+            ps_fxaa_luma: next_ps(&mut results)?,
+            ps_fxaa: next_ps(&mut results)?,
+            ps_vignetting: next_ps(&mut results)?,
+            ps_chromatic_aberration: next_ps(&mut results)?,
+            ps_tone_adjust: next_ps(&mut results)?,
         })
     }
 }

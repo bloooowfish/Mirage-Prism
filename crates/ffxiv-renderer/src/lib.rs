@@ -162,7 +162,7 @@ use crate::renderer::camera::{
     Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter_scaled,
 };
 use crate::renderer::gpu_cache::{
-    GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_multi_cubemap_array_srv,
+    GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer,
 };
 use crate::renderer::gtao::GtaoPass;
 use crate::renderer::omni_shadow::{OmniShadowBank, ShadowChanges, ShadowDepthPass, ShadowScene};
@@ -320,6 +320,7 @@ impl Renderer {
             assets,
             &states.linear_clamp,
             &scene.env.unique_env_map_paths(),
+            states.copy_env_location_cs.as_ref(),
         )?;
         load_timer.profile_mut().cubemap_ms = load_timer.lap();
 

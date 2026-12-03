@@ -3,8 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use physis::resource::{Resource, SqPackResource};
-
 use crate::assets::exd_fast::{ExhLang, detect_available_languages};
 use crate::assets::{FastSqPack, SqPackReaderPool};
 
@@ -82,9 +80,7 @@ fn inspect_dir_inner(raw: &Path, require_dawntrail: bool) -> Result<GameDirInfo,
         return Err(GameDirError::PreDawntrail { version });
     }
 
-    let dir_str = game_dir.to_string_lossy().into_owned();
-    let resource = SqPackResource::from_existing(&dir_str);
-    let fast = FastSqPack::new(&game_dir, &resource.repositories, resource.platform());
+    let fast = FastSqPack::open_game_dir(&game_dir);
     let mut pool = SqPackReaderPool::default();
     let languages = if fast.exists("exd/root.exl") {
         detect_available_languages(&fast, &mut pool)
@@ -103,13 +99,7 @@ fn inspect_dir_inner(raw: &Path, require_dawntrail: bool) -> Result<GameDirInfo,
 /// Opens a `FastSqPack` reader for a validated language-client installation directory.
 pub fn open_fast_sqpack(raw: &Path) -> Option<Arc<FastSqPack>> {
     let info = inspect_language_client_dir(raw).ok()?;
-    let dir_str = info.game_dir.to_string_lossy().into_owned();
-    let resource = SqPackResource::from_existing(&dir_str);
-    let fast = Arc::new(FastSqPack::new(
-        &info.game_dir,
-        &resource.repositories,
-        resource.platform(),
-    ));
+    let fast = Arc::new(FastSqPack::open_game_dir(&info.game_dir));
     fast.exists("exd/root.exl").then_some(fast)
 }
 

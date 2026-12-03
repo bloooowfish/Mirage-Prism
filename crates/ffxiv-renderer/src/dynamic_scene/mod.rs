@@ -424,6 +424,22 @@ impl Renderer {
         Some((&rt.light_clips, &mut rt.mdl_meta_cache))
     }
 
+    pub fn take_mdl_meta_cache(&mut self) -> HashMap<String, MdlQuickMeta> {
+        self.scene_gpu
+            .dynamic_scene
+            .as_mut()
+            .map(|rt| std::mem::take(&mut rt.mdl_meta_cache))
+            .unwrap_or_default()
+    }
+
+    pub fn restore_mdl_meta_cache(&mut self, cache: HashMap<String, MdlQuickMeta>) {
+        if let Some(rt) = self.scene_gpu.dynamic_scene.as_mut()
+            && rt.mdl_meta_cache.is_empty()
+        {
+            rt.mdl_meta_cache = cache;
+        }
+    }
+
     pub fn collect_pickable_batch_instances(
         &self,
         include_owner: impl Fn(OwnerTag) -> bool,

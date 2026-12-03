@@ -8,9 +8,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_SHADER_RESOURCE_VIEW_DESC,
     D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D,
     D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE, ID3D11Buffer,
-    ID3D11ComputeShader, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11InputLayout, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11UnorderedAccessView, ID3D11VertexShader,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11InputLayout,
+    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8_UNORM,
@@ -21,8 +20,6 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::s;
 
 use super::constants::{HILBERT_WIDTH, gtao_half_extent, hilbert_index};
-use crate::assets::GameAssets;
-use crate::assets::shcd::ShcdProgram;
 use crate::renderer::gpu_cache::create_2d_srv;
 
 pub struct GtaoTargets {
@@ -331,35 +328,11 @@ pub(super) fn create_depth_write_always_ds(
     ds.ok_or_else(|| anyhow!("CreateDepthStencilState depth_write_always returned null"))
 }
 
-pub(super) fn load_cs(
+pub(super) fn create_pos4_input_layout(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
+    vs_bc: &[u8],
     path: &str,
-) -> Result<ID3D11ComputeShader> {
-    let bytes = assets
-        .read_bytes(path)
-        .with_context(|| format!("Reading compute ShCd {path}"))?;
-    let prog = ShcdProgram::parse(path, &bytes)?;
-    let mut cs = None;
-    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
-    unsafe {
-        device
-            .CreateComputeShader(&prog.bytecode, None, Some(&mut cs))
-            .with_context(|| format!("CreateComputeShader failed for {path}"))?;
-    }
-    cs.ok_or_else(|| anyhow!("CreateComputeShader returned null for {path}"))
-}
-
-pub(super) fn load_vs_pos4(
-    device: &ID3D11Device,
-    assets: &mut GameAssets,
-    path: &str,
-) -> Result<(ID3D11VertexShader, ID3D11InputLayout)> {
-    let bytes = assets
-        .read_bytes(path)
-        .with_context(|| format!("Reading vertex ShCd {path}"))?;
-    let prog = ShcdProgram::parse(path, &bytes)?;
-    let mut vs = None;
+) -> Result<ID3D11InputLayout> {
     let elems = [D3D11_INPUT_ELEMENT_DESC {
         SemanticName: s!("POSITION"),
         SemanticIndex: 0,
@@ -373,21 +346,14 @@ pub(super) fn load_vs_pos4(
     // SAFETY: The device reads the borrowed shader bytecode and static element descriptor during creation.
     unsafe {
         device
-            .CreateVertexShader(&prog.bytecode, None, Some(&mut vs))
-            .with_context(|| format!("CreateVertexShader failed for {path}"))?;
-        device
-            .CreateInputLayout(&elems, &prog.bytecode, Some(&mut layout))
+            .CreateInputLayout(&elems, vs_bc, Some(&mut layout))
             .with_context(|| format!("CreateInputLayout failed for {path}"))?;
     }
-    Ok((
-        vs.ok_or_else(|| anyhow!("CreateVertexShader returned null for {path}"))?,
-        layout.ok_or_else(|| anyhow!("CreateInputLayout returned null for {path}"))?,
-    ))
+    layout.ok_or_else(|| anyhow!("CreateInputLayout returned null for {path}"))
 }
 
 pub(super) use crate::renderer::d3d_helpers::{
-    create_dynamic_cb as create_dyn_cb, load_shcd_ps as load_ps,
-    update_dynamic_buffer as write_dyn_cb,
+    create_dynamic_cb as create_dyn_cb, update_dynamic_buffer as write_dyn_cb,
 };
 
 pub(super) fn create_immutable_cb(device: &ID3D11Device, data: &[u8]) -> Result<ID3D11Buffer> {

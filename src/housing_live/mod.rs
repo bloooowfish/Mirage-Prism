@@ -318,13 +318,18 @@ impl HousingLiveRuntime {
         if !renderer.is_dynamic_scene_enabled() {
             return Ok(());
         }
-        let scene = match housing_scene::build_from_input_with_tables(
+        let mut meta_cache = renderer.take_mdl_meta_cache();
+        let scene = match housing_scene::build_from_input_with_caches(
             assets,
             &self.housing_assets,
             input,
+            Some(&mut meta_cache),
         ) {
             Ok(scene) => scene,
-            Err(err) => return renderer.finish_dynamic_edit(assets, Err(err)),
+            Err(err) => {
+                renderer.restore_mdl_meta_cache(meta_cache);
+                return renderer.finish_dynamic_edit(assets, Err(err));
+            }
         };
         let rebuilt_mounts = fixture_mounts(&scene);
         let rebuilt_collision = scene.shell_collision.clone();

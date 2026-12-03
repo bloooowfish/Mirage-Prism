@@ -574,6 +574,7 @@ pub(super) fn create_native_passes(
     assets: &mut GameAssets,
     shaders: &mut ShaderCache,
 ) -> Result<NativePasses> {
+    preload_native_pass_shaders(device, assets, shaders)?;
     Ok(NativePasses {
         meshes: create_pass_meshes(device)?,
         viewpos: load_viewpos_shaders(device, assets, shaders)?,
@@ -584,4 +585,266 @@ pub(super) fn create_native_passes(
         line: load_line_light_shaders(device, assets, shaders)?,
         comp: load_composite_shaders(device, assets, shaders)?,
     })
+}
+
+enum PreloadedNativeShader {
+    Vs(String, u32, ID3D11VertexShader),
+    Ps(String, u32, ID3D11PixelShader),
+}
+
+fn push_native_stage_job(
+    shaders: &ShaderCache,
+    jobs: &mut Vec<(String, bool, u32, Vec<u8>)>,
+    shpk: &str,
+    is_vs: bool,
+    idx: u32,
+) {
+    let already_cached = if is_vs {
+        shaders.has_vs(shpk, idx)
+    } else {
+        shaders.has_ps(shpk, idx)
+    };
+    if already_cached {
+        return;
+    }
+    let Some(pkg) = shaders.get_shpk(shpk) else {
+        return;
+    };
+    let bc = if is_vs {
+        pkg.vertex_shaders.bytecode(idx as usize)
+    } else {
+        pkg.pixel_shaders.bytecode(idx as usize)
+    };
+    if let Some(bc) = bc {
+        jobs.push((shpk.to_string(), is_vs, idx, bc.to_vec()));
+    }
+}
+
+fn collect_native_stage_jobs(shaders: &ShaderCache) -> Vec<(String, bool, u32, Vec<u8>)> {
+    let mut stage_jobs: Vec<(String, bool, u32, Vec<u8>)> = Vec::with_capacity(120);
+
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/createviewposition.shpk",
+        true,
+        0,
+    );
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/createviewposition.shpk",
+        false,
+        0,
+    );
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/directionallighting.shpk",
+        true,
+        0,
+    );
+    for idx in [1, 2, 3, 6, 9] {
+        push_native_stage_job(
+            shaders,
+            &mut stage_jobs,
+            "shader/sm5/shpk/directionallighting.shpk",
+            false,
+            idx,
+        );
+    }
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/bg_composite.shpk",
+        true,
+        0,
+    );
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/bg_composite.shpk",
+        false,
+        0,
+    );
+    for shpk in [
+        "shader/sm5/shpk/pointlighting.shpk",
+        "shader/sm5/shpk/spotlighting.shpk",
+    ] {
+        push_native_stage_job(shaders, &mut stage_jobs, shpk, true, 0);
+        push_native_stage_job(shaders, &mut stage_jobs, shpk, true, 2);
+    }
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/planelighting.shpk",
+        true,
+        0,
+    );
+    push_native_stage_job(
+        shaders,
+        &mut stage_jobs,
+        "shader/sm5/shpk/linelighting.shpk",
+        true,
+        0,
+    );
+
+    for idx in [242, 249, 256]
+        .into_iter()
+        .chain(POINT_SHADOW_WEAK_PS_INDICES)
+        .chain(POINT_SHADOW_PS_INDICES)
+        .chain(POINT_SHADOW_STRONGEST_PS_INDICES)
+        .chain(POINT_SHADOW_WEAK_NOAO_PS_INDICES)
+        .chain(POINT_SHADOW_NOAO_PS_INDICES)
+        .chain(POINT_SHADOW_STRONGEST_NOAO_PS_INDICES)
+    {
+        push_native_stage_job(
+            shaders,
+            &mut stage_jobs,
+            "shader/sm5/shpk/pointlighting.shpk",
+            false,
+            idx,
+        );
+    }
+    for idx in [467, 474, 481, 446, 453, 460]
+        .into_iter()
+        .chain(SPOT_SHADOW_WEAK_PS_INDICES)
+        .chain(SPOT_SHADOW_PS_INDICES)
+        .chain(SPOT_SHADOW_STRONGEST_PS_INDICES)
+        .chain(SPOT_SHADOW_WEAK_NOAO_PS_INDICES)
+        .chain(SPOT_SHADOW_NOAO_PS_INDICES)
+        .chain(SPOT_SHADOW_STRONGEST_NOAO_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_WEAK_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_STRONGEST_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_WEAK_NOAO_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_NOAO_PS_INDICES)
+        .chain(SPOT_HARD_SHADOW_STRONGEST_NOAO_PS_INDICES)
+    {
+        push_native_stage_job(
+            shaders,
+            &mut stage_jobs,
+            "shader/sm5/shpk/spotlighting.shpk",
+            false,
+            idx,
+        );
+    }
+    for idx in [123, 130, 137, 174, 181, 188]
+        .into_iter()
+        .chain(PLANE_SHADOW_WEAK_PS_INDICES)
+        .chain(PLANE_SHADOW_PS_INDICES)
+        .chain(PLANE_SHADOW_STRONGEST_PS_INDICES)
+        .chain(PLANE_SHADOW_WEAK_NOAO_PS_INDICES)
+        .chain(PLANE_SHADOW_NOAO_PS_INDICES)
+        .chain(PLANE_SHADOW_STRONGEST_NOAO_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_WEAK_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_STRONGEST_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_WEAK_NOAO_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_NOAO_PS_INDICES)
+        .chain(PLANE_SHADOW_GOBO_STRONGEST_NOAO_PS_INDICES)
+    {
+        push_native_stage_job(
+            shaders,
+            &mut stage_jobs,
+            "shader/sm5/shpk/planelighting.shpk",
+            false,
+            idx,
+        );
+    }
+    for idx in [97, 104, 111]
+        .into_iter()
+        .chain(LINE_SHADOW_WEAK_PS_INDICES)
+        .chain(LINE_SHADOW_PS_INDICES)
+        .chain(LINE_SHADOW_WEAK_NOAO_PS_INDICES)
+        .chain(LINE_SHADOW_NOAO_PS_INDICES)
+    {
+        push_native_stage_job(
+            shaders,
+            &mut stage_jobs,
+            "shader/sm5/shpk/linelighting.shpk",
+            false,
+            idx,
+        );
+    }
+    stage_jobs
+}
+
+fn preload_native_pass_shaders(
+    device: &ID3D11Device,
+    assets: &GameAssets,
+    shaders: &mut ShaderCache,
+) -> Result<()> {
+    use crate::assets::shpk::ShpkPackage;
+    use crate::assets::{SqPackReaderPool, global_worker_pool};
+    use crate::renderer::d3d_helpers::{create_ps_from_bc, create_vs_from_bc};
+    use std::sync::Arc;
+
+    const SHPK_PATHS: [&str; 7] = [
+        "shader/sm5/shpk/createviewposition.shpk",
+        "shader/sm5/shpk/directionallighting.shpk",
+        "shader/sm5/shpk/pointlighting.shpk",
+        "shader/sm5/shpk/spotlighting.shpk",
+        "shader/sm5/shpk/planelighting.shpk",
+        "shader/sm5/shpk/linelighting.shpk",
+        "shader/sm5/shpk/bg_composite.shpk",
+    ];
+    let fast = assets.fast_sqpack();
+    let mut shpk_jobs: Vec<_> = SHPK_PATHS
+        .iter()
+        .copied()
+        .filter(|p| !shaders.has_shpk(p))
+        .map(|p| (fast.locate(p), p))
+        .collect();
+    shpk_jobs.sort_by(|a, b| {
+        let ka = a.0.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        let kb = b.0.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        ka.cmp(&kb)
+    });
+    if !shpk_jobs.is_empty() {
+        let shpk_tasks: Vec<_> = shpk_jobs
+            .into_iter()
+            .map(|(loc, path)| {
+                let fast_ref = Arc::clone(&fast);
+                move |pool: &mut SqPackReaderPool| -> Result<(&'static str, ShpkPackage)> {
+                    let bytes = match loc {
+                        Some(loc) => fast_ref.read_location(&loc, pool)?,
+                        None => fast_ref.read_with_pool(path, pool)?,
+                    };
+                    let pkg = ShpkPackage::parse_shared(path, Arc::from(bytes))?;
+                    Ok((path, pkg))
+                }
+            })
+            .collect();
+        for res in global_worker_pool().run_all(shpk_tasks) {
+            let (path, pkg) = res?;
+            shaders.insert_shpk(path.to_string(), pkg);
+        }
+    }
+
+    let stage_jobs = collect_native_stage_jobs(shaders);
+
+    let dev = device.clone();
+    let created: Vec<Result<PreloadedNativeShader>> =
+        global_worker_pool().map_chunks(stage_jobs, move |chunk, _| {
+            chunk
+                .into_iter()
+                .map(|(shpk, is_vs, idx, bc)| {
+                    if is_vs {
+                        create_vs_from_bc(&dev, &bc, &shpk)
+                            .map(|vs| PreloadedNativeShader::Vs(shpk, idx, vs))
+                    } else {
+                        create_ps_from_bc(&dev, &bc, &shpk)
+                            .map(|ps| PreloadedNativeShader::Ps(shpk, idx, ps))
+                    }
+                })
+                .collect()
+        });
+    for item in created {
+        match item? {
+            PreloadedNativeShader::Vs(shpk, idx, vs) => shaders.insert_vs(shpk, idx, vs),
+            PreloadedNativeShader::Ps(shpk, idx, ps) => shaders.insert_ps(shpk, idx, ps),
+        }
+    }
+    Ok(())
 }

@@ -16,6 +16,9 @@ use physis::lgb::Lgb;
 use physis::lvb::Lvb;
 use physis::{Platform, ReadableFile};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+type SkylightDb = HashMap<u16, Vec<[[f32; 4]; 3]>>;
 
 fn load_amb_cached(
     assets: &mut GameAssets,
@@ -51,9 +54,16 @@ pub fn load_zone_environment(
     env
 }
 
-fn load_skylight_database(assets: &mut GameAssets) -> Option<HashMap<u16, Vec<[[f32; 4]; 3]>>> {
-    let bytes = assets.try_read_bytes("bgcommon/nature/sky/ambient/skylight.amb")?;
-    parse_skylight_database_bytes(&bytes)
+fn load_skylight_database(assets: &mut GameAssets) -> Option<Arc<SkylightDb>> {
+    if let Some(cached) = assets.cached_skylight_db() {
+        return cached.cloned();
+    }
+    let parsed = assets
+        .try_read_bytes("bgcommon/nature/sky/ambient/skylight.amb")
+        .and_then(|bytes| parse_skylight_database_bytes(&bytes))
+        .map(Arc::new);
+    assets.set_skylight_db_cache(parsed.clone());
+    parsed
 }
 
 fn populate_global_weather_presets(
@@ -91,7 +101,7 @@ fn populate_global_weather_presets(
         apply_fallback_global_env(
             global_amb.as_ref(),
             global_envb.as_ref(),
-            skylights.as_ref(),
+            skylights.as_deref(),
             env,
         );
         return candidates;

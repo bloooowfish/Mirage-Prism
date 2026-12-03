@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::Result;
 use bytemuck::cast_slice;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -7,9 +7,12 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11UnorderedAccessView, ID3D11VertexShader,
 };
 
-use crate::assets::GameAssets;
+use crate::assets::{GameAssets, SqPackReaderPool, global_worker_pool};
 use crate::renderer::GtaoQuality;
 use crate::renderer::camera::Camera;
+use crate::renderer::d3d_helpers::{
+    create_cs_from_bc, load_shcd_cs_fast, load_shcd_ps_fast, load_shcd_vs_fast,
+};
 use crate::renderer::shaders::compile_hlsl;
 
 mod constants;
@@ -28,7 +31,7 @@ use constants::{
 pub use targets::GtaoTargets;
 use targets::{
     create_depth_write_always_ds, create_dyn_cb, create_hilbert_lut_srv, create_immutable_cb,
-    create_immutable_vb, load_cs, load_ps, load_vs_pos4, write_dyn_cb,
+    create_immutable_vb, create_pos4_input_layout, write_dyn_cb,
 };
 
 #[derive(Clone, Copy)]
@@ -91,6 +94,19 @@ pub struct GtaoPass {
     targets: GtaoTargets,
 }
 
+enum GtaoShaderOut {
+    Vs(ID3D11VertexShader, Vec<u8>),
+    Ps(ID3D11PixelShader),
+    Cs(ID3D11ComputeShader),
+}
+
+enum GtaoShaderJob {
+    Vs(&'static str),
+    Ps(&'static str),
+    Cs(&'static str),
+    PackCs,
+}
+
 impl GtaoPass {
     pub fn new(
         device: &ID3D11Device,
@@ -98,43 +114,80 @@ impl GtaoPass {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let (vs_copy, copy_layout) = load_vs_pos4(device, assets, "shader/sm5/shcd/CopyVS.shcd")?;
-        let ps_depth_copy = load_ps(device, assets, "shader/sm5/shcd/DepthCopyPS.shcd")?;
-        let ps_downscale_normal = load_ps(
-            device,
-            assets,
-            "shader/sm5/posteffect/DownScaleGBufferNormal.shcd",
-        )?;
+        let fast = assets.fast_sqpack();
+        let jobs = [
+            GtaoShaderJob::Vs("shader/sm5/shcd/CopyVS.shcd"),
+            GtaoShaderJob::Ps("shader/sm5/shcd/DepthCopyPS.shcd"),
+            GtaoShaderJob::Ps("shader/sm5/posteffect/DownScaleGBufferNormal.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/ScreenSpaceVelocity.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoPrefilterDepth.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoMainPass_High.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoMainPass.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoDenoise.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoDenoiseLastPass.shcd"),
+            GtaoShaderJob::Cs("shader/sm5/compute/GtaoTAA.shcd"),
+            GtaoShaderJob::PackCs,
+        ];
+        let tasks: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let dev = device.clone();
+                let fast_ref = fast.clone();
+                move |pool: &mut SqPackReaderPool| -> Result<GtaoShaderOut> {
+                    match job {
+                        GtaoShaderJob::Vs(path) => {
+                            let (vs, bc) = load_shcd_vs_fast(&dev, &fast_ref, pool, path)?;
+                            Ok(GtaoShaderOut::Vs(vs, bc))
+                        }
+                        GtaoShaderJob::Ps(path) => {
+                            load_shcd_ps_fast(&dev, &fast_ref, pool, path).map(GtaoShaderOut::Ps)
+                        }
+                        GtaoShaderJob::Cs(path) => {
+                            load_shcd_cs_fast(&dev, &fast_ref, pool, path).map(GtaoShaderOut::Cs)
+                        }
+                        GtaoShaderJob::PackCs => {
+                            let bc = compile_hlsl(GTAO_PACK_CS_HLSL, "CSMain", "cs_5_0")?;
+                            create_cs_from_bc(&dev, &bc, "GTAO_PACK_CS_HLSL").map(GtaoShaderOut::Cs)
+                        }
+                    }
+                }
+            })
+            .collect();
+        let mut results = global_worker_pool().run_all(tasks).into_iter();
+        let (vs_copy, copy_vs_bc) = match results.next().expect("gtao vs slot")? {
+            GtaoShaderOut::Vs(vs, bc) => (vs, bc),
+            _ => unreachable!(),
+        };
+        let next_ps =
+            |it: &mut std::vec::IntoIter<Result<GtaoShaderOut>>| -> Result<ID3D11PixelShader> {
+                match it.next().expect("gtao ps slot")? {
+                    GtaoShaderOut::Ps(ps) => Ok(ps),
+                    _ => unreachable!(),
+                }
+            };
+        let next_cs =
+            |it: &mut std::vec::IntoIter<Result<GtaoShaderOut>>| -> Result<ID3D11ComputeShader> {
+                match it.next().expect("gtao cs slot")? {
+                    GtaoShaderOut::Cs(cs) => Ok(cs),
+                    _ => unreachable!(),
+                }
+            };
+        let ps_depth_copy = next_ps(&mut results)?;
+        let ps_downscale_normal = next_ps(&mut results)?;
+        let cs_velocity = next_cs(&mut results)?;
+        let cs_prefilter = next_cs(&mut results)?;
+        let cs_main_high = next_cs(&mut results)?;
+        let cs_main_med = next_cs(&mut results)?;
+        let cs_denoise = next_cs(&mut results)?;
+        let cs_denoise_last = next_cs(&mut results)?;
+        let cs_taa = next_cs(&mut results)?;
+        let cs_pack = next_cs(&mut results)?;
+
+        let copy_layout =
+            create_pos4_input_layout(device, &copy_vs_bc, "shader/sm5/shcd/CopyVS.shcd")?;
         let copy_tri_vb = create_immutable_vb(device, cast_slice(&COPY_FS_TRIANGLE_VERTS))?;
         let cb_copy_param = create_immutable_cb(device, cast_slice(&COPY_PARAM_IDENTITY))?;
         let ds_depth_write_always = create_depth_write_always_ds(device)?;
-
-        let cs_velocity = load_cs(
-            device,
-            assets,
-            "shader/sm5/compute/ScreenSpaceVelocity.shcd",
-        )?;
-        let cs_prefilter = load_cs(device, assets, "shader/sm5/compute/GtaoPrefilterDepth.shcd")?;
-        let cs_main_high = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass_High.shcd")?;
-        let cs_main_med = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass.shcd")?;
-        let cs_denoise = load_cs(device, assets, "shader/sm5/compute/GtaoDenoise.shcd")?;
-        let cs_denoise_last = load_cs(
-            device,
-            assets,
-            "shader/sm5/compute/GtaoDenoiseLastPass.shcd",
-        )?;
-        let cs_taa = load_cs(device, assets, "shader/sm5/compute/GtaoTAA.shcd")?;
-
-        let pack_bc = compile_hlsl(GTAO_PACK_CS_HLSL, "CSMain", "cs_5_0")?;
-        let mut cs_pack = None;
-        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
-        unsafe {
-            device
-                .CreateComputeShader(&pack_bc, None, Some(&mut cs_pack))
-                .context("CreateComputeShader failed for GTAO_PACK_CS_HLSL")?;
-        }
-        let cs_pack =
-            cs_pack.ok_or_else(|| anyhow!("CreateComputeShader returned null for pack"))?;
 
         let hilbert_srv = create_hilbert_lut_srv(device)?;
         let cb_const = create_dyn_cb(device, 96)?;
