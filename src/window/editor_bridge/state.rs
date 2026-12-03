@@ -79,6 +79,10 @@ pub(in crate::window) struct ViewportInteractionState {
     pub active_gesture_ids: Vec<ObjectId>,
     pub active_gesture_initial: Vec<(ObjectId, Transform3D)>,
     pub moved_ids_pending_wall_attach: HashSet<ObjectId>,
+    pub(super) cached_ghost_specs: Option<(
+        super::overlay::GhostValidationCacheKey,
+        Vec<crate::editor_overlay::GhostPreviewSpec>,
+    )>,
 }
 
 impl ViewportInteractionState {
@@ -96,5 +100,6 @@ impl ViewportInteractionState {
         self.ghost_elev_y = 0.0;
         self.placement_target = None;
         self.moved_ids_pending_wall_attach.clear();
+        self.cached_ghost_specs = None;
     }
 }

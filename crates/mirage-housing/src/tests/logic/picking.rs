@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3, Vec4};
 
 use crate::editor::picking::{
-    BVH_TRIANGLE_THRESHOLD, OCCLUSION_DEPTH_EPS, PickHit, PickInstance, PickMesh, PickRay,
+    BVH_TRIANGLE_THRESHOLD, FastRay, OCCLUSION_DEPTH_EPS, PickHit, PickInstance, PickMesh, PickRay,
     marquee_select, pick_sorted, pick_viewport_sorted, ray_aabb, ray_triangle, surface_raycast,
 };
 use crate::housing_scene::ids::{FixtureSlot, ObjectId, SceneOwner};
@@ -752,4 +752,152 @@ fn pick_viewport_sorted_respects_wall_culling_mirroring_and_transparency() {
         mirrored_res.placed_hits[0].owner,
         SceneOwner::Placed(room_item)
     );
+}
+
+#[test]
+fn quick_no_assets_fastray_and_pick_viewport_sorted_match_brute_force() {
+    use std::collections::BTreeMap;
+
+    let mesh = quad_mesh_z0(2.0, 2.0);
+    let mut meshes = HashMap::new();
+    meshes.insert(1, mesh.clone());
+
+    // FastRay parity across axis-aligned zero-dir (inside and outside) and oblique rays.
+    let min = Vec3::new(-1.0, -1.0, -1.0);
+    let max = Vec3::new(1.0, 1.0, 1.0);
+    let test_rays = [
+        PickRay {
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            dir: Vec3::new(0.0, 0.0, -1.0),
+        },
+        PickRay {
+            origin: Vec3::new(2.0, 0.0, 0.0),
+            dir: Vec3::new(0.0, 0.0, -1.0),
+        },
+        PickRay {
+            origin: Vec3::new(0.25, -0.5, 4.0),
+            dir: Vec3::new(-0.2, 0.3, -1.0).normalize(),
+        },
+    ];
+    for ray in &test_rays {
+        let fast = FastRay::from_ray(ray).expect("valid ray");
+        assert_eq!(fast.ray_aabb(min, max), ray_aabb(ray, min, max));
+    }
+
+    // Compare front-to-back early-out `pick_viewport_sorted` against exhaustive unordered evaluation.
+    let instances = vec![
+        PickInstance {
+            occludes_placed: true,
+            ..make_instance(
+                SceneOwner::Placed(obj(10)),
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)),
+                1,
+                &mesh,
+                true,
+            )
+        },
+        PickInstance {
+            occludes_placed: false,
+            two_sided: true,
+            ..make_instance(
+                SceneOwner::Shell,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0)),
+                1,
+                &mesh,
+                true,
+            )
+        },
+        PickInstance {
+            occludes_placed: true,
+            two_sided: true,
+            ..make_instance(
+                SceneOwner::Shell,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0)),
+                1,
+                &mesh,
+                true,
+            )
+        },
+        // Multi-submesh & coplanar placed items at z=3.0 and z=3.0 (in front of occluder z=2.0).
+        make_instance(
+            SceneOwner::Placed(obj(2)),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0)),
+            1,
+            &mesh,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(obj(1)),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0)),
+            1,
+            &mesh,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(obj(1)),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 3.5)),
+            1,
+            &mesh,
+            true,
+        ),
+    ];
+
+    let ray = PickRay {
+        origin: Vec3::new(0.0, 0.0, 5.0),
+        dir: -Vec3::Z,
+    };
+    let fast_res = pick_viewport_sorted(&ray, &instances, &meshes);
+
+    // Exhaustive reference over pickable instances without AABB-t sorting or early-out.
+    let mut ref_placed: BTreeMap<ObjectId, PickHit> = BTreeMap::new();
+    let mut ref_shell: Option<PickHit> = None;
+    let mut ref_occ = f32::INFINITY;
+    for inst in &instances {
+        if !inst.pickable {
+            continue;
+        }
+        if let Some(hit) = crate::scene::picking::intersect_mesh_instance(
+            &ray,
+            inst.world,
+            inst.inv_world,
+            inst.two_sided,
+            &meshes[&inst.mesh_id],
+            false,
+        ) {
+            let ph = PickHit {
+                owner: inst.owner,
+                t: hit.t,
+                world_pos: hit.world_pos,
+                world_normal: hit.world_normal,
+            };
+            if inst.occludes_placed && ph.t < ref_occ {
+                ref_occ = ph.t;
+            }
+            match inst.owner {
+                SceneOwner::Placed(id) => {
+                    ref_placed
+                        .entry(id)
+                        .and_modify(|p| {
+                            if ph.t < p.t {
+                                *p = ph;
+                            }
+                        })
+                        .or_insert(ph);
+                }
+                SceneOwner::Shell | SceneOwner::Fixture(_) => {
+                    if ref_shell.is_none_or(|p| ph.t < p.t) {
+                        ref_shell = Some(ph);
+                    }
+                }
+            }
+        }
+    }
+    let mut expected_placed: Vec<PickHit> = ref_placed
+        .into_values()
+        .filter(|h| h.t <= ref_occ + OCCLUSION_DEPTH_EPS)
+        .collect();
+    expected_placed.sort_by(|a, b| a.t.total_cmp(&b.t));
+
+    assert_eq!(fast_res.placed_hits, expected_placed);
+    assert_eq!(fast_res.first_shell_hit, ref_shell);
 }

@@ -65,10 +65,28 @@ impl EditorRuntime {
         let scope = self.session.active_scope();
         let objects = self.session.document.scope_objects(scope);
         let mut ghosts = Vec::new();
-        for &id in drag_ids {
-            let Some(obj) = objects.iter().find(|o| o.id == id && !o.hidden) else {
+        if drag_ids.len() == 1 {
+            let id = drag_ids[0];
+            if let Some(obj) = objects.iter().find(|o| o.id == id && !o.hidden)
+                && self
+                    .check_object_shell_collision(scope, obj.catalog_id, obj.transform)
+                    .is_colliding()
+            {
+                ghosts.push(GhostPreviewSpec {
+                    catalog_id: obj.catalog_id,
+                    scope,
+                    world: obj.transform.to_mat4(),
+                    status: GhostVisualStatus::Invalid,
+                    overlay_existing: true,
+                });
+            }
+            return ghosts;
+        }
+        let drag_set: HashSet<ObjectId> = drag_ids.iter().copied().collect();
+        for obj in objects {
+            if obj.hidden || !drag_set.contains(&obj.id) {
                 continue;
-            };
+            }
             if self
                 .check_object_shell_collision(scope, obj.catalog_id, obj.transform)
                 .is_colliding()

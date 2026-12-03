@@ -232,6 +232,7 @@ pub(crate) struct PrimitivesPipeline {
     cb_param: ID3D11Buffer,
     vb: ID3D11Buffer,
     vb_capacity: usize,
+    staging_verts: Vec<OverlayVertex>,
 }
 
 fn create_dynamic_vb(device: &ID3D11Device, capacity_verts: usize) -> Result<ID3D11Buffer> {
@@ -311,6 +312,7 @@ impl PrimitivesPipeline {
             cb_param,
             vb,
             vb_capacity: INITIAL_VB_VERTICES,
+            staging_verts: Vec::with_capacity(INITIAL_VB_VERTICES),
         })
     }
 
@@ -324,35 +326,6 @@ impl PrimitivesPipeline {
         Ok(())
     }
 
-    fn upload_and_draw(
-        &mut self,
-        device: &ID3D11Device,
-        ctx: &ID3D11DeviceContext,
-        verts: &[OverlayVertex],
-        topology: windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY,
-    ) -> Result<()> {
-        if verts.is_empty() {
-            return Ok(());
-        }
-        self.ensure_capacity(device, verts.len())?;
-        update_dynamic_buffer(ctx, &self.vb, cast_slice(verts))?;
-        let stride = std::mem::size_of::<OverlayVertex>() as u32;
-        let offset = 0u32;
-        // SAFETY: Dynamic VB holds at least `verts.len()` OverlayVertex entries matching `self.layout`.
-        unsafe {
-            ctx.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(self.vb.clone())),
-                Some(&stride),
-                Some(&offset),
-            );
-            ctx.IASetPrimitiveTopology(topology);
-            ctx.Draw(verts.len() as u32, 0);
-        }
-        Ok(())
-    }
-
     pub(crate) fn draw(
         &mut self,
         device: &ID3D11Device,
@@ -361,7 +334,10 @@ impl PrimitivesPipeline {
         light_dir: Vec3,
         batcher: &PrimitiveBatcher,
     ) -> Result<()> {
-        if batcher.is_empty() {
+        let tri_len = batcher.triangles.len();
+        let line_len = batcher.lines.len();
+        let total_verts = tri_len + line_len;
+        if total_verts == 0 {
             return Ok(());
         }
         let cb = PrimCbData {
@@ -370,28 +346,38 @@ impl PrimitivesPipeline {
         };
         update_dynamic_buffer(ctx, &self.cb_param, cast_slice(std::slice::from_ref(&cb)))?;
 
-        // SAFETY: All bound pipeline objects belong to this device and remain owned by `self`.
+        self.ensure_capacity(device, total_verts)?;
+        self.staging_verts.clear();
+        self.staging_verts.extend_from_slice(&batcher.triangles);
+        self.staging_verts.extend_from_slice(&batcher.lines);
+        update_dynamic_buffer(ctx, &self.vb, cast_slice(&self.staging_verts))?;
+
+        let stride = std::mem::size_of::<OverlayVertex>() as u32;
+        let offset = 0u32;
+        // SAFETY: All bound pipeline objects and `self.vb` stay live and hold `total_verts` entries.
         unsafe {
             ctx.IASetInputLayout(&self.layout);
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.vb.clone())),
+                Some(&stride),
+                Some(&offset),
+            );
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);
             let cb_ref = [Some(self.cb_param.clone())];
             ctx.VSSetConstantBuffers(0, Some(&cb_ref));
             ctx.PSSetConstantBuffers(0, Some(&cb_ref));
+            if tri_len > 0 {
+                ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx.Draw(tri_len as u32, 0);
+            }
+            if line_len > 0 {
+                ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+                ctx.Draw(line_len as u32, tri_len as u32);
+            }
         }
-
-        self.upload_and_draw(
-            device,
-            ctx,
-            &batcher.triangles,
-            D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-        )?;
-        self.upload_and_draw(
-            device,
-            ctx,
-            &batcher.lines,
-            D3D11_PRIMITIVE_TOPOLOGY_LINELIST,
-        )?;
         Ok(())
     }
 }

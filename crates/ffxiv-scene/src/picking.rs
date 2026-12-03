@@ -18,6 +18,75 @@ pub enum TriangleCull {
     Front,
 }
 
+/// Precomputed reciprocal-direction ray for division-free slab AABB and BVH traversal.
+#[derive(Clone, Copy, Debug)]
+pub struct FastRay {
+    pub origin: Vec3,
+    pub dir: Vec3,
+    pub inv_dir: Vec3,
+    pub near_zero: [bool; 3],
+}
+
+impl FastRay {
+    pub fn from_ray(ray: &PickRay) -> Option<Self> {
+        if !ray.origin.is_finite() || !ray.dir.is_finite() {
+            return None;
+        }
+        let nz = [
+            ray.dir.x.abs() < 1e-8,
+            ray.dir.y.abs() < 1e-8,
+            ray.dir.z.abs() < 1e-8,
+        ];
+        let inv_dir = Vec3::new(
+            if nz[0] { 0.0 } else { 1.0 / ray.dir.x },
+            if nz[1] { 0.0 } else { 1.0 / ray.dir.y },
+            if nz[2] { 0.0 } else { 1.0 / ray.dir.z },
+        );
+        Some(Self {
+            origin: ray.origin,
+            dir: ray.dir,
+            inv_dir,
+            near_zero: nz,
+        })
+    }
+
+    pub fn ray_aabb(&self, min: Vec3, max: Vec3) -> Option<f32> {
+        if !min.is_finite() || !max.is_finite() || min.x > max.x || min.y > max.y || min.z > max.z {
+            return None;
+        }
+        let mut tmin = f32::NEG_INFINITY;
+        let mut tmax = f32::INFINITY;
+
+        for axis in 0..3 {
+            let o = self.origin[axis];
+            let bmin = min[axis];
+            let bmax = max[axis];
+            if self.near_zero[axis] {
+                if !(bmin..=bmax).contains(&o) {
+                    return None;
+                }
+                continue;
+            }
+            let inv_d = self.inv_dir[axis];
+            let mut t0 = (bmin - o) * inv_d;
+            let mut t1 = (bmax - o) * inv_d;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            tmin = tmin.max(t0);
+            tmax = tmax.min(t1);
+            if tmax < tmin {
+                return None;
+            }
+        }
+
+        if tmax < 0.0 || !tmin.is_finite() {
+            return None;
+        }
+        Some(tmin.max(0.0))
+    }
+}
+
 /// World- or local-space ray with a unit-length direction vector.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickRay {
@@ -139,14 +208,14 @@ impl FlatBvh {
         positions: &[[f32; 3]],
         indices: &[u16],
         ray: &PickRay,
+        fast: &FastRay,
         cull: TriangleCull,
     ) -> Option<(f32, Vec3)> {
         if self.nodes.is_empty() {
             return None;
         }
         let root = self.nodes[0];
-        ray_aabb(
-            ray,
+        fast.ray_aabb(
             Vec3::from_array(root.aabb_min),
             Vec3::from_array(root.aabb_max),
         )?;
@@ -180,18 +249,18 @@ impl FlatBvh {
 
             let left_idx = node_idx + 1;
             let right_idx = node.first as usize;
-            let left_t = ray_aabb(
-                ray,
-                Vec3::from_array(self.nodes[left_idx].aabb_min),
-                Vec3::from_array(self.nodes[left_idx].aabb_max),
-            )
-            .filter(|&t| t < best_t);
-            let right_t = ray_aabb(
-                ray,
-                Vec3::from_array(self.nodes[right_idx].aabb_min),
-                Vec3::from_array(self.nodes[right_idx].aabb_max),
-            )
-            .filter(|&t| t < best_t);
+            let left_t = fast
+                .ray_aabb(
+                    Vec3::from_array(self.nodes[left_idx].aabb_min),
+                    Vec3::from_array(self.nodes[left_idx].aabb_max),
+                )
+                .filter(|&t| t < best_t);
+            let right_t = fast
+                .ray_aabb(
+                    Vec3::from_array(self.nodes[right_idx].aabb_min),
+                    Vec3::from_array(self.nodes[right_idx].aabb_max),
+                )
+                .filter(|&t| t < best_t);
 
             push_children(&mut stack, &mut sp, left_idx, left_t, right_idx, right_t);
         }
@@ -339,10 +408,17 @@ impl PickMesh {
         if tri_count == 0 {
             return None;
         }
-        ray_aabb(local_ray, self.local_aabb.0, self.local_aabb.1)?;
+        let fast = FastRay::from_ray(local_ray)?;
+        fast.ray_aabb(self.local_aabb.0, self.local_aabb.1)?;
 
         if let Some(bvh) = &self.bvh {
-            return bvh.ray_intersect_culled(&self.positions, &self.indices, local_ray, cull);
+            return bvh.ray_intersect_culled(
+                &self.positions,
+                &self.indices,
+                local_ray,
+                &fast,
+                cull,
+            );
         }
 
         let mut best_t = f32::INFINITY;
@@ -379,47 +455,7 @@ pub struct MeshRayHit {
 
 /// Slab ray-AABB intersection. Returns entry `t >= 0.0` (or `0.0` if origin is inside the box).
 pub fn ray_aabb(ray: &PickRay, min: Vec3, max: Vec3) -> Option<f32> {
-    if !ray.origin.is_finite()
-        || !ray.dir.is_finite()
-        || !min.is_finite()
-        || !max.is_finite()
-        || min.x > max.x
-        || min.y > max.y
-        || min.z > max.z
-    {
-        return None;
-    }
-    let mut tmin = f32::NEG_INFINITY;
-    let mut tmax = f32::INFINITY;
-
-    for axis in 0..3 {
-        let o = ray.origin[axis];
-        let d = ray.dir[axis];
-        let bmin = min[axis];
-        let bmax = max[axis];
-        if d.abs() < 1e-8 {
-            if !(bmin..=bmax).contains(&o) {
-                return None;
-            }
-            continue;
-        }
-        let inv_d = 1.0 / d;
-        let mut t0 = (bmin - o) * inv_d;
-        let mut t1 = (bmax - o) * inv_d;
-        if t0 > t1 {
-            std::mem::swap(&mut t0, &mut t1);
-        }
-        tmin = tmin.max(t0);
-        tmax = tmax.min(t1);
-        if tmax < tmin {
-            return None;
-        }
-    }
-
-    if tmax < 0.0 || !tmin.is_finite() {
-        return None;
-    }
-    Some(tmin.max(0.0))
+    FastRay::from_ray(ray)?.ray_aabb(min, max)
 }
 
 /// Two-sided Möller–Trumbore ray-triangle intersection.

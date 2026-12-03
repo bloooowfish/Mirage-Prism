@@ -16,6 +16,32 @@ use crate::renderer::camera::Camera;
 use crate::ui::editor::GizmoOverlayState;
 use crate::window::arbitration::WorkspaceMode;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::window) enum PlacementTargetCacheKey {
+    Furniture {
+        scope: ZoneScope,
+        catalog_id: u16,
+        item_id: u32,
+    },
+    Design {
+        id: String,
+        len: usize,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::window) struct GhostValidationCacheKey {
+    scope: ZoneScope,
+    target: PlacementTargetCacheKey,
+    hover_pos_bits: [u32; 3],
+    hover_valid: bool,
+    yaw_bits: u32,
+    doc_rev: u64,
+    catalog_ptr: usize,
+    shell_tris: usize,
+    over_limit: bool,
+}
+
 impl EditorRuntime {
     pub(in crate::window) fn build_gizmo_overlay_state(
         &self,
@@ -38,7 +64,7 @@ impl EditorRuntime {
     }
 
     pub(in crate::window) fn build_overlay_frame(
-        &self,
+        &mut self,
         camera: &Camera,
         show_furniture: bool,
     ) -> EditorOverlayFrame {
@@ -152,8 +178,8 @@ impl EditorRuntime {
         ghost_status_from_validation(&val, over_limit)
     }
 
-    fn build_ghost_overlay_specs(&self, show_furniture: bool) -> Vec<GhostPreviewSpec> {
-        let mut drag_ghosts = if show_furniture {
+    fn build_ghost_overlay_specs(&mut self, show_furniture: bool) -> Vec<GhostPreviewSpec> {
+        let drag_ghosts = if show_furniture {
             self.build_drag_collision_ghosts()
         } else {
             Vec::new()
@@ -168,67 +194,122 @@ impl EditorRuntime {
         let budget = self.session.budget_status(scope);
         let sentinel_id = ObjectId::new(u64::MAX).expect("u64::MAX is non-zero");
 
-        if let Some(PlacementTarget::Design(design)) = &self.viewport.placement_target {
-            let over_limit = budget.used.saturating_add(design.items.len()) > budget.limit;
-            let anchor = hover.world_pos.to_array();
-            drag_ghosts.extend(design.items.iter().map(|item| {
-                let tf = crate::editor::designs::instantiate_design_item_transform(
-                    item,
-                    anchor,
-                    ghost.yaw_rad,
-                );
+        let target_key = match &self.viewport.placement_target {
+            Some(PlacementTarget::Design(design)) => PlacementTargetCacheKey::Design {
+                id: design.id.as_str().to_owned(),
+                len: design.items.len(),
+            },
+            Some(PlacementTarget::Furniture {
+                scope: target_scope,
+                catalog_id,
+                item_id,
+            }) => {
+                if *target_scope != scope {
+                    return drag_ghosts;
+                }
+                PlacementTargetCacheKey::Furniture {
+                    scope: *target_scope,
+                    catalog_id: *catalog_id,
+                    item_id: *item_id,
+                }
+            }
+            None => return drag_ghosts,
+        };
+        let over_limit = match &self.viewport.placement_target {
+            Some(PlacementTarget::Design(design)) => {
+                budget.used.saturating_add(design.items.len()) > budget.limit
+            }
+            _ => budget.over_limit,
+        };
+        let can_cache = self.viewport.active_gizmo_drag.is_none()
+            && self.viewport.active_gesture_ids.is_empty();
+        let cache_key = GhostValidationCacheKey {
+            scope,
+            target: target_key,
+            hover_pos_bits: hover.world_pos.to_array().map(f32::to_bits),
+            hover_valid: hover.valid,
+            yaw_bits: ghost.yaw_rad.to_bits(),
+            doc_rev: self.session.history.current_revision(),
+            catalog_ptr: self
+                .assets
+                .catalog
+                .as_ref()
+                .map_or(0, |c| std::sync::Arc::as_ptr(c) as usize),
+            shell_tris: self.live.shell_collision().triangles.len(),
+            over_limit,
+        };
+        if can_cache
+            && let Some((prev_key, prev_specs)) = &self.viewport.cached_ghost_specs
+            && *prev_key == cache_key
+        {
+            let mut out = drag_ghosts;
+            out.extend_from_slice(prev_specs);
+            return out;
+        }
+
+        let mut placement_specs = Vec::new();
+        match &self.viewport.placement_target {
+            Some(PlacementTarget::Design(design)) => {
+                let anchor = hover.world_pos.to_array();
+                placement_specs.extend(design.items.iter().map(|item| {
+                    let tf = crate::editor::designs::instantiate_design_item_transform(
+                        item,
+                        anchor,
+                        ghost.yaw_rad,
+                    );
+                    let candidate = PlacedObject {
+                        id: sentinel_id,
+                        catalog_id: item.catalog_id,
+                        item_id: item.item_id,
+                        transform: tf,
+                        ..PlacedObject::default()
+                    };
+                    let status =
+                        self.ghost_status_for_candidate(scope, candidate, hover.valid, over_limit);
+                    GhostPreviewSpec {
+                        catalog_id: item.catalog_id,
+                        scope,
+                        world: tf.to_mat4(),
+                        status,
+                        overlay_existing: false,
+                    }
+                }));
+            }
+            Some(PlacementTarget::Furniture {
+                catalog_id,
+                item_id,
+                ..
+            }) => {
+                let tf = Transform3D {
+                    pos: hover.world_pos.to_array(),
+                    rotation_rad: ghost.yaw_rad,
+                };
                 let candidate = PlacedObject {
                     id: sentinel_id,
-                    catalog_id: item.catalog_id,
-                    item_id: item.item_id,
+                    catalog_id: *catalog_id,
+                    item_id: *item_id,
                     transform: tf,
                     ..PlacedObject::default()
                 };
                 let status =
                     self.ghost_status_for_candidate(scope, candidate, hover.valid, over_limit);
-                GhostPreviewSpec {
-                    catalog_id: item.catalog_id,
+                placement_specs.push(GhostPreviewSpec {
+                    catalog_id: *catalog_id,
                     scope,
                     world: tf.to_mat4(),
                     status,
                     overlay_existing: false,
-                }
-            }));
-            return drag_ghosts;
+                });
+            }
+            None => {}
         }
 
-        let Some(PlacementTarget::Furniture {
-            scope: target_scope,
-            catalog_id,
-            item_id,
-        }) = self.viewport.placement_target
-        else {
-            return drag_ghosts;
-        };
-        if target_scope != scope {
-            return drag_ghosts;
+        if can_cache {
+            self.viewport.cached_ghost_specs = Some((cache_key, placement_specs.clone()));
         }
-        let tf = Transform3D {
-            pos: hover.world_pos.to_array(),
-            rotation_rad: ghost.yaw_rad,
-        };
-        let candidate = PlacedObject {
-            id: sentinel_id,
-            catalog_id,
-            item_id,
-            transform: tf,
-            ..PlacedObject::default()
-        };
-        let status =
-            self.ghost_status_for_candidate(scope, candidate, hover.valid, budget.over_limit);
-        drag_ghosts.push(GhostPreviewSpec {
-            catalog_id,
-            scope,
-            world: tf.to_mat4(),
-            status,
-            overlay_existing: false,
-        });
-        drag_ghosts
+        let mut out = drag_ghosts;
+        out.extend(placement_specs);
+        out
     }
 
     pub(in crate::window) fn resize_overlay(

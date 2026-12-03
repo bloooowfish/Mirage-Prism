@@ -212,6 +212,7 @@ impl EditorRuntime {
                 active_gesture_ids: Vec::new(),
                 active_gesture_initial: Vec::new(),
                 moved_ids_pending_wall_attach: HashSet::new(),
+                cached_ghost_specs: None,
             },
         };
         runtime.refresh_detected_ffxiv_cfgs();

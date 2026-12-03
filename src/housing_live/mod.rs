@@ -3,14 +3,14 @@ pub(crate) mod pick_cache;
 use std::collections::HashMap;
 
 use anyhow::Result;
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use crate::assets::GameAssets;
 use crate::editor::delta::{ObjectBuildSpec, SceneDelta};
 use crate::editor::document::AtmosphereSettings;
 use crate::editor::picking::{
-    PickHit, PickInstance, PickRay, ViewportPickResult, marquee_select, pick_viewport_sorted,
-    ray_aabb, surface_raycast,
+    FastRay, PickHit, PickInstance, PickRay, ViewportPickResult, marquee_select,
+    pick_viewport_sorted, surface_raycast,
 };
 use crate::editor::scene_adapter::SceneInput;
 use crate::editor::shell_collision::{
@@ -54,6 +54,7 @@ pub(crate) const fn wall_or_floor_category(slot: FixtureSlot) -> Option<u8> {
 pub struct HousingLiveRuntime {
     pub(crate) housing_assets: HousingAssetTables,
     pub(crate) pick_cache: PickMeshCache,
+    pick_candidates_scratch: Vec<PickInstance>,
     pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) fixture_mounts: Vec<FixtureMount>,
     pub(crate) shell_collision: ShellCollisionData,
@@ -75,6 +76,28 @@ fn safe_inverse(m: Mat4) -> Mat4 {
         m.inverse()
     } else {
         Mat4::IDENTITY
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PickFilter {
+    Ray(FastRay),
+    Aabb { min: Vec3, max: Vec3 },
+}
+
+impl PickFilter {
+    fn matches(self, bmin: Vec3, bmax: Vec3) -> bool {
+        match self {
+            Self::Ray(fast) => fast.ray_aabb(bmin, bmax).is_some(),
+            Self::Aabb { min, max } => {
+                bmin.x <= max.x
+                    && bmax.x >= min.x
+                    && bmin.y <= max.y
+                    && bmax.y >= min.y
+                    && bmin.z <= max.z
+                    && bmax.z >= min.z
+            }
+        }
     }
 }
 
@@ -154,6 +177,7 @@ impl HousingLiveRuntime {
         Self {
             housing_assets,
             pick_cache: PickMeshCache::new(),
+            pick_candidates_scratch: Vec::new(),
             catalog_radius_cache: HashMap::new(),
             fixture_mounts,
             shell_collision: ShellCollisionData::default(),
@@ -580,22 +604,23 @@ impl HousingLiveRuntime {
         }
     }
 
-    fn collect_ray_pick_candidates(
+    fn collect_pick_candidates_into(
         &mut self,
         renderer: &Renderer,
         assets: &mut GameAssets,
-        ray: &PickRay,
+        filter: PickFilter,
         include_shell: bool,
         show_furniture: bool,
-    ) -> Vec<PickInstance> {
-        let mut candidates = Vec::new();
+        out: &mut Vec<PickInstance>,
+    ) {
+        out.clear();
         renderer.collect_pickable_batch_instances(
             |tag| {
                 let owner = SceneOwner::from_owner_tag(tag).unwrap_or(SceneOwner::Shell);
                 let is_placed = matches!(owner, SceneOwner::Placed(_));
                 !((is_placed && !show_furniture) || (!is_placed && !include_shell))
             },
-            |bmin, bmax| ray_aabb(ray, bmin, bmax).is_some(),
+            |bmin, bmax| filter.matches(bmin, bmax),
             |inst| {
                 let owner = SceneOwner::from_owner_tag(inst.owner).unwrap_or(SceneOwner::Shell);
                 let is_placed = matches!(owner, SceneOwner::Placed(_));
@@ -605,7 +630,7 @@ impl HousingLiveRuntime {
                 else {
                     return;
                 };
-                candidates.push(PickInstance {
+                out.push(PickInstance {
                     owner,
                     world: inst.world,
                     inv_world: inst.inv_world,
@@ -621,7 +646,7 @@ impl HousingLiveRuntime {
             let mut placeholders = Vec::new();
             renderer.for_each_placeholder_owner(|tag, world, aabb| {
                 if let Some(owner) = SceneOwner::from_owner_tag(tag)
-                    && ray_aabb(ray, aabb.0, aabb.1).is_some()
+                    && filter.matches(aabb.0, aabb.1)
                 {
                     placeholders.push((owner, world, aabb));
                 }
@@ -629,7 +654,7 @@ impl HousingLiveRuntime {
             if !placeholders.is_empty() {
                 let placeholder_mesh_id = self.pick_cache.get_or_create_placeholder_box_mesh_id();
                 for (owner, world, world_aabb) in placeholders {
-                    candidates.push(PickInstance {
+                    out.push(PickInstance {
                         owner,
                         world,
                         inv_world: safe_inverse(world),
@@ -642,7 +667,6 @@ impl HousingLiveRuntime {
                 }
             }
         }
-        candidates
     }
 
     /// Two-phase CPU raycast returning all deduplicated `PickHit`s sorted nearest-first.
@@ -654,13 +678,24 @@ impl HousingLiveRuntime {
         ray: &PickRay,
         include_shell: bool,
     ) -> Vec<PickHit> {
-        let candidates =
-            self.collect_ray_pick_candidates(renderer, assets, ray, include_shell, true);
+        let Some(fast) = FastRay::from_ray(ray) else {
+            return Vec::new();
+        };
+        let mut candidates = std::mem::take(&mut self.pick_candidates_scratch);
+        self.collect_pick_candidates_into(
+            renderer,
+            assets,
+            PickFilter::Ray(fast),
+            include_shell,
+            true,
+            &mut candidates,
+        );
         let mut hits = if candidates.is_empty() {
             Vec::new()
         } else {
             crate::editor::picking::pick_sorted(ray, &candidates, self.pick_cache.meshes())
         };
+        self.pick_candidates_scratch = candidates;
         merge_character_pick_hits(renderer, ray, None, &mut hits);
         hits
     }
@@ -674,13 +709,24 @@ impl HousingLiveRuntime {
         ray: &PickRay,
         show_furniture: bool,
     ) -> ViewportPickResult {
-        let candidates =
-            self.collect_ray_pick_candidates(renderer, assets, ray, true, show_furniture);
+        let Some(fast) = FastRay::from_ray(ray) else {
+            return ViewportPickResult::default();
+        };
+        let mut candidates = std::mem::take(&mut self.pick_candidates_scratch);
+        self.collect_pick_candidates_into(
+            renderer,
+            assets,
+            PickFilter::Ray(fast),
+            true,
+            show_furniture,
+            &mut candidates,
+        );
         let mut res = if candidates.is_empty() {
             ViewportPickResult::default()
         } else {
             pick_viewport_sorted(ray, &candidates, self.pick_cache.meshes())
         };
+        self.pick_candidates_scratch = candidates;
         if show_furniture {
             // Match `editor::picking::OCCLUSION_DEPTH_EPS` (1 mm) so characters standing flush
             // against a floor or wall are not occluded by it.
@@ -699,15 +745,27 @@ impl HousingLiveRuntime {
         exclude_owners: &[SceneOwner],
         show_furniture: bool,
     ) -> Option<PickHit> {
-        let candidates =
-            self.collect_ray_pick_candidates(renderer, assets, ray, true, show_furniture);
-        if candidates.is_empty() {
-            return None;
-        }
-        surface_raycast(ray, &candidates, self.pick_cache.meshes(), exclude_owners)
+        let fast = FastRay::from_ray(ray)?;
+        let mut candidates = std::mem::take(&mut self.pick_candidates_scratch);
+        self.collect_pick_candidates_into(
+            renderer,
+            assets,
+            PickFilter::Ray(fast),
+            true,
+            show_furniture,
+            &mut candidates,
+        );
+        let hit = if candidates.is_empty() {
+            None
+        } else {
+            surface_raycast(ray, &candidates, self.pick_cache.meshes(), exclude_owners)
+        };
+        self.pick_candidates_scratch = candidates;
+        hit
     }
 
-    /// Front-face-only CPU raycast for wall-attachment probes so back faces never invert normals.
+    /// Front-face-only CPU raycast for tests verifying wall-attachment probes.
+    #[cfg(test)]
     pub fn surface_raycast_front_face(
         &mut self,
         renderer: &Renderer,
@@ -716,17 +774,60 @@ impl HousingLiveRuntime {
         exclude_owners: &[SceneOwner],
         show_furniture: bool,
     ) -> Option<PickHit> {
-        let candidates =
-            self.collect_ray_pick_candidates(renderer, assets, ray, true, show_furniture);
-        if candidates.is_empty() {
-            return None;
-        }
-        crate::editor::picking::surface_raycast_front_face(
-            ray,
-            &candidates,
-            self.pick_cache.meshes(),
-            exclude_owners,
-        )
+        let fast = FastRay::from_ray(ray)?;
+        let mut candidates = std::mem::take(&mut self.pick_candidates_scratch);
+        self.collect_pick_candidates_into(
+            renderer,
+            assets,
+            PickFilter::Ray(fast),
+            true,
+            show_furniture,
+            &mut candidates,
+        );
+        let hit = if candidates.is_empty() {
+            None
+        } else {
+            crate::editor::picking::surface_raycast_front_face(
+                ray,
+                &candidates,
+                self.pick_cache.meshes(),
+                exclude_owners,
+            )
+        };
+        self.pick_candidates_scratch = candidates;
+        hit
+    }
+
+    /// Pre-collects pickable mesh candidates overlapping `(box_min..=box_max)` once so multi-probe
+    /// snaps (e.g., 8–9 wall-attachment probes) avoid repeating full-scene traversal per ray.
+    pub fn with_nearby_front_face_candidates<R>(
+        &mut self,
+        renderer: &Renderer,
+        assets: &mut GameAssets,
+        box_min: Vec3,
+        box_max: Vec3,
+        show_furniture: bool,
+        f: impl FnOnce(
+            &ShellCollisionData,
+            &[PickInstance],
+            &HashMap<u32, crate::editor::picking::PickMesh>,
+        ) -> R,
+    ) -> R {
+        let mut candidates = std::mem::take(&mut self.pick_candidates_scratch);
+        self.collect_pick_candidates_into(
+            renderer,
+            assets,
+            PickFilter::Aabb {
+                min: box_min,
+                max: box_max,
+            },
+            true,
+            show_furniture,
+            &mut candidates,
+        );
+        let result = f(&self.shell_collision, &candidates, self.pick_cache.meshes());
+        self.pick_candidates_scratch = candidates;
+        result
     }
 
     /// Screen-space box/marquee selection over visible `SceneOwner::Placed(id)` bounds,
@@ -754,7 +855,7 @@ impl HousingLiveRuntime {
             instances.push(PickInstance {
                 owner,
                 world,
-                inv_world: safe_inverse(world),
+                inv_world: Mat4::IDENTITY,
                 world_aabb,
                 mesh_id: 0,
                 pickable: true,

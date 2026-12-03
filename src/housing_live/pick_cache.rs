@@ -4,8 +4,8 @@ use crate::assets::GameAssets;
 use crate::assets::mdl::{MeshCategory, RawMdl};
 use crate::editor::picking::PickMesh;
 
-/// Maximum resident CPU memory budget for lazily decoded triangle picking meshes (16 MiB).
-pub(crate) const PICK_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum resident CPU memory budget for lazily decoded triangle picking meshes (64 MiB).
+pub(crate) const PICK_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Lazily extracts compact triangle `PickMesh`es from `RawMdl` bytes on first AABB hit,
 /// bounded by an LRU byte cap.
@@ -138,24 +138,22 @@ impl PickMeshCache {
     }
 
     fn evict_lru(&mut self, keep_mdl: &str) {
-        let mut candidates: Vec<(u64, String, usize)> = self
-            .mdl_meta
-            .iter()
-            .filter(|(k, _)| k.as_str() != keep_mdl)
-            .map(|(k, &(bytes, last_gen))| (last_gen, k.clone(), bytes))
-            .collect();
-        candidates.sort_by_key(|(last_gen, _, _)| *last_gen);
-
-        for (_, mdl_path, bytes) in candidates {
-            if self.total_bytes <= PICK_CACHE_MAX_BYTES {
+        while self.total_bytes > PICK_CACHE_MAX_BYTES {
+            let Some((evict_path, bytes)) = self
+                .mdl_meta
+                .iter()
+                .filter(|(k, _)| k.as_str() != keep_mdl)
+                .min_by_key(|(_, meta)| meta.1)
+                .map(|(k, &(bytes, _))| (k.clone(), bytes))
+            else {
                 break;
-            }
-            if let Some(ids) = self.mdl_to_mesh_ids.remove(&mdl_path) {
+            };
+            if let Some(ids) = self.mdl_to_mesh_ids.remove(&evict_path) {
                 for id in ids.into_iter().flatten() {
                     self.meshes.remove(&id);
                 }
             }
-            self.mdl_meta.remove(&mdl_path);
+            self.mdl_meta.remove(&evict_path);
             self.total_bytes = self.total_bytes.saturating_sub(bytes);
         }
     }

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT,
 };
-use windows::core::PCSTR;
+use windows::core::{Interface, PCSTR};
 
 use crate::assets::GameAssets;
 use crate::assets::chara::cmp::HumanCmp;
@@ -66,6 +66,8 @@ enum CachedGhostGeometry {
     BakedMesh(BakedGhostGpuMesh),
     Empty,
 }
+
+type GhostIaKey = (usize, usize, usize, [u32; 3], [u32; 3]);
 
 fn create_immutable_buffer(
     device: &ID3D11Device,
@@ -137,6 +139,7 @@ pub(crate) struct GhostPass {
     resolved_cache: HashMap<(ZoneScope, u16), CachedGhostGeometry>,
     chara_tables: Option<CharaAssemblyTables>,
     chara_cmp: Option<HumanCmp>,
+    order_scratch: Vec<usize>,
 }
 
 pub(crate) fn status_color(status: GhostVisualStatus) -> [f32; 4] {
@@ -194,6 +197,7 @@ impl GhostPass {
             resolved_cache: HashMap::new(),
             chara_tables: None,
             chara_cmp: None,
+            order_scratch: Vec::new(),
         })
     }
 
@@ -339,8 +343,17 @@ impl GhostPass {
             self.ensure_parts_cached(io, spec.scope, spec.catalog_id);
         }
 
+        let mut order = std::mem::take(&mut self.order_scratch);
+        order.clear();
+        order.extend(0..specs.len());
+        if specs.len() > 1 {
+            order.sort_unstable_by_key(|&i| (specs[i].scope as u8, specs[i].catalog_id));
+        }
+
         let mut pipeline_bound = false;
-        for spec in specs {
+        let mut last_ia: Option<GhostIaKey> = None;
+        for &idx in &order {
+            let spec = specs[idx];
             let Some(cached) = self.resolved_cache.get(&(spec.scope, spec.catalog_id)) else {
                 continue;
             };
@@ -355,6 +368,7 @@ impl GhostPass {
             match cached {
                 CachedGhostGeometry::Empty => {}
                 CachedGhostGeometry::BakedMesh(mesh) => {
+                    last_ia = None;
                     self.submit_baked_mesh(io.ctx, vp, camera_pos, color, spec.world, mesh)?;
                 }
                 CachedGhostGeometry::BgParts(parts) => {
@@ -386,12 +400,20 @@ impl GhostPass {
                                 index_count: mesh.index_count,
                                 world,
                             };
-                            self.submit_mesh(io.ctx, vp, camera_pos, color, &draw)?;
+                            self.submit_mesh_cached(
+                                io.ctx,
+                                vp,
+                                camera_pos,
+                                color,
+                                &draw,
+                                &mut last_ia,
+                            )?;
                         }
                     }
                 }
             }
         }
+        self.order_scratch = order;
         Ok(())
     }
 
@@ -465,6 +487,7 @@ impl GhostPass {
         }
     }
 
+    #[cfg(test)]
     fn submit_mesh(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -472,6 +495,19 @@ impl GhostPass {
         camera_pos: Vec3,
         color: [f32; 4],
         draw: &GhostMeshDraw<'_>,
+    ) -> Result<()> {
+        let mut last_ia = None;
+        self.submit_mesh_cached(ctx, vp_jittered, camera_pos, color, draw, &mut last_ia)
+    }
+
+    fn submit_mesh_cached(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        vp_jittered: Mat4,
+        camera_pos: Vec3,
+        color: [f32; 4],
+        draw: &GhostMeshDraw<'_>,
+        last_ia: &mut Option<GhostIaKey>,
     ) -> Result<()> {
         let cb = GhostCbData {
             world: draw.world.transpose().to_cols_array(),
@@ -481,22 +517,35 @@ impl GhostPass {
         };
         update_dynamic_buffer(ctx, &self.cb_param, cast_slice(std::slice::from_ref(&cb)))?;
 
-        let vbs = [
-            Some(draw.vb.clone()),
-            Some(draw.vb.clone()),
-            Some(draw.vb.clone()),
-        ];
-        // SAFETY: Buffers, offsets, strides, and POSITION-only input layout match the ghost VS signature.
+        let ia_key = (
+            draw.vb.as_raw() as usize,
+            draw.ib.as_raw() as usize,
+            draw.layout.as_raw() as usize,
+            draw.vb_strides,
+            draw.vb_offsets,
+        );
+        if *last_ia != Some(ia_key) {
+            let vbs = [
+                Some(draw.vb.clone()),
+                Some(draw.vb.clone()),
+                Some(draw.vb.clone()),
+            ];
+            // SAFETY: Buffers, offsets, strides, and POSITION-only input layout match the ghost VS signature.
+            unsafe {
+                ctx.IASetInputLayout(draw.layout);
+                ctx.IASetVertexBuffers(
+                    0,
+                    3,
+                    Some(vbs.as_ptr()),
+                    Some(draw.vb_strides.as_ptr()),
+                    Some(draw.vb_offsets.as_ptr()),
+                );
+                ctx.IASetIndexBuffer(draw.ib, DXGI_FORMAT_R16_UINT, 0);
+            }
+            *last_ia = Some(ia_key);
+        }
+        // SAFETY: `DrawIndexed` uses the bound IA buffers and valid mesh slice.
         unsafe {
-            ctx.IASetInputLayout(draw.layout);
-            ctx.IASetVertexBuffers(
-                0,
-                3,
-                Some(vbs.as_ptr()),
-                Some(draw.vb_strides.as_ptr()),
-                Some(draw.vb_offsets.as_ptr()),
-            );
-            ctx.IASetIndexBuffer(draw.ib, DXGI_FORMAT_R16_UINT, 0);
             ctx.DrawIndexed(draw.index_count, draw.start_index, 0);
         }
         Ok(())

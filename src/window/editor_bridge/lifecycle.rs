@@ -122,31 +122,35 @@ impl EditorRuntime {
         }
         let exclude = [SceneOwner::Placed(id)];
         let pos = Vec3::from_array(obj_pos);
-        let snapped =
-            compute_nearby_wall_snap(pos, obj_rot, WALL_AUTO_ATTACH_MAX_DIST, |origin, dir| {
-                let shell_hit = self
-                    .live
-                    .shell_collision()
-                    .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
-                    .map(|h| (h.point, h.normal, h.distance));
-                let mesh_hit = self
-                    .live
-                    .surface_raycast_front_face(
-                        renderer,
-                        assets,
+        let search_pad = Vec3::splat(WALL_AUTO_ATTACH_MAX_DIST + 0.5);
+        let snapped = self.live.with_nearby_front_face_candidates(
+            renderer,
+            assets,
+            pos - search_pad,
+            pos + search_pad,
+            options.scene.show_furniture,
+            |shell_collision, candidates, meshes| {
+                compute_nearby_wall_snap(pos, obj_rot, WALL_AUTO_ATTACH_MAX_DIST, |origin, dir| {
+                    let shell_hit = shell_collision
+                        .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
+                        .map(|h| (h.point, h.normal, h.distance));
+                    let mesh_hit = crate::editor::picking::surface_raycast_front_face(
                         &PickRay { origin, dir },
+                        candidates,
+                        meshes,
                         &exclude,
-                        options.scene.show_furniture,
                     )
                     .filter(|h| h.t <= WALL_AUTO_ATTACH_MAX_DIST && h.world_normal.y.abs() < 0.25)
                     .map(|h| (h.world_pos, h.world_normal, h.t));
-                match (shell_hit, mesh_hit) {
-                    (Some(a), Some(b)) => Some(if a.2 <= b.2 { a } else { b }),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
-            })?;
+                    match (shell_hit, mesh_hit) {
+                        (Some(a), Some(b)) => Some(if a.2 <= b.2 { a } else { b }),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                })
+            },
+        )?;
         (!self
             .check_object_shell_collision(ZoneScope::Interior, obj_catalog_id, snapped)
             .is_colliding())

@@ -135,6 +135,7 @@ pub struct EditorOverlayRenderer {
     pub(crate) depth_batcher: PrimitiveBatcher,
     pub(crate) top_batcher: PrimitiveBatcher,
     pub(crate) marquee_batcher: PrimitiveBatcher,
+    static_batchers_key: Option<(u64, u64)>,
 }
 
 impl EditorOverlayRenderer {
@@ -147,10 +148,12 @@ impl EditorOverlayRenderer {
             depth_batcher: PrimitiveBatcher::default(),
             top_batcher: PrimitiveBatcher::default(),
             marquee_batcher: PrimitiveBatcher::default(),
+            static_batchers_key: None,
         })
     }
 
     pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        self.static_batchers_key = None;
         self.outline.resize(device, width, height)
     }
 
@@ -359,7 +362,7 @@ fn render_primitive_layers(
 
 fn render_selected_outline(
     ctx: &mut OverlayRenderContext<'_>,
-    outline: &OutlinePass,
+    outline: &mut OutlinePass,
     selected_owners: &[SceneOwner],
 ) -> Result<()> {
     if selected_owners.is_empty() {
@@ -401,6 +404,7 @@ fn render_selected_outline(
         proj_unjittered: ctx.proj_unjittered,
         proj_jittered: ctx.proj_jittered,
         viewport: ctx.viewport,
+        anim_motion_epoch: ctx.anim_motion_epoch,
     };
     outline.render_draws(&mut draw_ctx, &outline_draws)
 }
@@ -525,35 +529,72 @@ fn render_overlay_passes(
         )?;
     }
 
-    render_selected_outline(ctx, &overlay.outline, &frame.selected_owners)?;
+    render_selected_outline(ctx, &mut overlay.outline, &frame.selected_owners)?;
     render_ghost_passes(ctx, overlay, housing_assets, assets, camera, &frame.ghosts)?;
 
-    overlay.depth_batcher.clear();
-    overlay.top_batcher.clear();
-    emit_validation_brackets(ctx, frame, &mut overlay.depth_batcher);
-    if let Some(hovered) = frame.hovered_owner
-        && !frame.selected_owners.contains(&hovered)
-    {
-        let tag = hovered.to_owner_tag();
-        if !ctx.owner_is_hidden(tag)
-            && let Some((world, lmin, lmax)) = ctx.owner_obb(tag)
+    let batcher_key = compute_static_batcher_key(ctx.anim_motion_epoch, camera.pos, frame);
+    if overlay.static_batchers_key != Some(batcher_key) {
+        overlay.depth_batcher.clear();
+        overlay.top_batcher.clear();
+        emit_validation_brackets(ctx, frame, &mut overlay.depth_batcher);
+        if let Some(hovered) = frame.hovered_owner
+            && !frame.selected_owners.contains(&hovered)
         {
-            emit_hover_brackets(&mut overlay.depth_batcher, world, lmin, lmax);
+            let tag = hovered.to_owner_tag();
+            if !ctx.owner_is_hidden(tag)
+                && let Some((world, lmin, lmax)) = ctx.owner_obb(tag)
+            {
+                emit_hover_brackets(&mut overlay.depth_batcher, world, lmin, lmax);
+            }
         }
-    }
-    emit_missing_placeholders(ctx, frame, &mut overlay.depth_batcher);
+        emit_missing_placeholders(ctx, frame, &mut overlay.depth_batcher);
 
-    if frame.show_light_helpers {
-        emit_light_helpers(
-            ctx.scene_lights,
-            ctx.light_alive,
-            frame.show_furniture,
-            &frame.selected_owners,
-            camera.pos,
-            &mut overlay.depth_batcher,
-            &mut overlay.top_batcher,
-        );
+        if frame.show_light_helpers {
+            emit_light_helpers(
+                ctx.scene_lights,
+                ctx.light_alive,
+                frame.show_furniture,
+                &frame.selected_owners,
+                camera.pos,
+                &mut overlay.depth_batcher,
+                &mut overlay.top_batcher,
+            );
+        }
+        overlay.static_batchers_key = Some(batcher_key);
     }
 
     render_primitive_layers(ctx, overlay, frame)
+}
+
+fn compute_static_batcher_key(
+    anim_motion_epoch: u64,
+    cam_pos: Vec3,
+    frame: &EditorOverlayFrame,
+) -> (u64, u64) {
+    let mut h1 = 0xCBF2_9CE4_8422_2325u64;
+    let mut h2 = 0x9E37_79B9_7F4A_7C15u64;
+    let mut mix = |v: u64| {
+        h1 ^= v;
+        h1 = h1.wrapping_mul(0x1000_0000_01B3);
+        h2 = h2.wrapping_add(v ^ 0xBF58_476D_1CE4_E5B9);
+        h2 = h2.rotate_left(13).wrapping_mul(0x94D0_49BB_1331_11EB);
+    };
+    mix(anim_motion_epoch);
+    mix(u64::from(frame.show_furniture));
+    mix(u64::from(frame.show_light_helpers));
+    if frame.show_light_helpers {
+        for c in cam_pos.to_array() {
+            mix(u64::from(c.to_bits()));
+        }
+    }
+    mix(frame.hovered_owner.map_or(0, |o| o.to_owner_tag().0 + 1));
+    mix(frame.selected_owners.len() as u64);
+    for o in &frame.selected_owners {
+        mix(o.to_owner_tag().0);
+    }
+    mix(frame.error_owners.len() as u64);
+    for o in &frame.error_owners {
+        mix(o.to_owner_tag().0);
+    }
+    (h1, h2)
 }

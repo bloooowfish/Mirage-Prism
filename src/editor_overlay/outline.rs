@@ -11,8 +11,9 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
 };
+use windows::core::Interface;
 
 use crate::editor_overlay::primitives::PrimitiveBatcher;
 use crate::renderer::d3d_helpers::{
@@ -59,6 +60,43 @@ pub(crate) struct OutlineDrawCtx<'a> {
     pub(crate) proj_unjittered: Mat4,
     pub(crate) proj_jittered: Mat4,
     pub(crate) viewport: D3D11_VIEWPORT,
+    pub(crate) anim_motion_epoch: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct OutlineCacheKey {
+    width: u32,
+    height: u32,
+    view_bits: [u32; 16],
+    proj_unjit_bits: [u32; 16],
+    proj_jit_bits: [u32; 16],
+    anim_motion_epoch: u64,
+    draw_sig: (u64, u64),
+}
+
+fn hash_outline_draws(draws: &[OutlineBatchDraw<'_>]) -> (u64, u64) {
+    let mut h1 = 0xCBF2_9CE4_8422_2325u64 ^ (draws.len() as u64);
+    let mut h2 = 0x9E37_79B9_7F4A_7C15u64 ^ (draws.len() as u64).rotate_left(17);
+    let mut mix = |v: u64| {
+        h1 ^= v;
+        h1 = h1.wrapping_mul(0x1000_0000_01B3);
+        h2 = h2.wrapping_add(v ^ 0xBF58_476D_1CE4_E5B9);
+        h2 = h2.rotate_left(13).wrapping_mul(0x94D0_49BB_1331_11EB);
+    };
+    for d in draws {
+        mix(d.vb.as_raw() as usize as u64);
+        mix(d.ib.as_raw() as usize as u64);
+        mix((u64::from(d.mesh_start_index) << 32) | u64::from(d.mesh_index_count));
+        mix(u64::from(d.two_sided));
+        mix(d.worlds.len() as u64);
+        for w in d.worlds {
+            let cols = w.to_cols_array();
+            for pair in cols.chunks_exact(2) {
+                mix((u64::from(pair[0].to_bits()) << 32) | u64::from(pair[1].to_bits()));
+            }
+        }
+    }
+    (h1, h2)
 }
 
 struct CoverageTargets {
@@ -74,15 +112,19 @@ pub(crate) struct OutlinePass {
     coverage: CoverageTargets,
     vis_rtv: ID3D11RenderTargetView,
     vis_srv: ID3D11ShaderResourceView,
+    edge_rtv: ID3D11RenderTargetView,
+    edge_srv: ID3D11ShaderResourceView,
     silhouette_ps: ID3D11PixelShader,
     composite_vs: ID3D11VertexShader,
     composite_ps: ID3D11PixelShader,
+    blit_ps: ID3D11PixelShader,
     cb_mask: ID3D11Buffer,
     cb_composite: ID3D11Buffer,
     rs_msaa_back: ID3D11RasterizerState,
     rs_msaa_none: ID3D11RasterizerState,
     rs_bias_back: ID3D11RasterizerState,
     rs_bias_none: ID3D11RasterizerState,
+    cached_key: Option<OutlineCacheKey>,
 }
 
 fn query_msaa_sample_count(device: &ID3D11Device) -> u32 {
@@ -207,19 +249,24 @@ impl OutlinePass {
         let msaa_count = query_msaa_sample_count(device);
         let coverage = create_coverage_targets(device, width, height, msaa_count)?;
         let (_, vis_rtv, vis_srv) = create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let (_, edge_rtv, edge_srv) =
+            create_rt_target(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
 
         let sil_ps_bc = compile_hlsl(SILHOUETTE_PS_HLSL, "PSMain", "ps_5_0")?;
         let comp_vs_bc = compile_hlsl(OUTLINE_COMPOSITE_HLSL, "VSMain", "vs_5_0")?;
         let comp_ps_bc = compile_hlsl(OUTLINE_COMPOSITE_HLSL, "PSMain", "ps_5_0")?;
+        let blit_ps_bc = compile_hlsl(OUTLINE_BLIT_HLSL, "PSMain", "ps_5_0")?;
 
         let mut silhouette_ps = None;
         let mut composite_vs = None;
         let mut composite_ps = None;
+        let mut blit_ps = None;
         // SAFETY: Compiled DXBC bytecodes and output COM slots remain live during shader creation.
         unsafe {
             device.CreatePixelShader(&sil_ps_bc, None, Some(&mut silhouette_ps))?;
             device.CreateVertexShader(&comp_vs_bc, None, Some(&mut composite_vs))?;
             device.CreatePixelShader(&comp_ps_bc, None, Some(&mut composite_ps))?;
+            device.CreatePixelShader(&blit_ps_bc, None, Some(&mut blit_ps))?;
         }
 
         let cb_mask = create_dynamic_cb(device, 16)?;
@@ -258,18 +305,23 @@ impl OutlinePass {
             coverage,
             vis_rtv,
             vis_srv,
+            edge_rtv,
+            edge_srv,
             silhouette_ps: silhouette_ps
                 .ok_or_else(|| anyhow!("CreatePixelShader (outline silhouette) returned null"))?,
             composite_vs: composite_vs
                 .ok_or_else(|| anyhow!("CreateVertexShader (outline composite) returned null"))?,
             composite_ps: composite_ps
                 .ok_or_else(|| anyhow!("CreatePixelShader (outline composite) returned null"))?,
+            blit_ps: blit_ps
+                .ok_or_else(|| anyhow!("CreatePixelShader (outline blit) returned null"))?,
             cb_mask,
             cb_composite,
             rs_msaa_back,
             rs_msaa_none,
             rs_bias_back,
             rs_bias_none,
+            cached_key: None,
         })
     }
 
@@ -281,11 +333,16 @@ impl OutlinePass {
         }
         let coverage = create_coverage_targets(device, width, height, self.coverage.msaa_count)?;
         let (_, vis_rtv, vis_srv) = create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let (_, edge_rtv, edge_srv) =
+            create_rt_target(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         self.width = width;
         self.height = height;
         self.coverage = coverage;
         self.vis_rtv = vis_rtv;
         self.vis_srv = vis_srv;
+        self.edge_rtv = edge_rtv;
+        self.edge_srv = edge_srv;
+        self.cached_key = None;
         Ok(())
     }
 
@@ -300,14 +357,36 @@ impl OutlinePass {
     }
 
     pub(crate) fn render_draws(
-        &self,
+        &mut self,
         draw_ctx: &mut OutlineDrawCtx<'_>,
         draws: &[OutlineBatchDraw<'_>],
     ) -> Result<()> {
         if draws.is_empty() {
+            self.cached_key = None;
             return Ok(());
         }
+        let key = OutlineCacheKey {
+            width: self.width,
+            height: self.height,
+            view_bits: draw_ctx.view.to_cols_array().map(f32::to_bits),
+            proj_unjit_bits: draw_ctx.proj_unjittered.to_cols_array().map(f32::to_bits),
+            proj_jit_bits: draw_ctx.proj_jittered.to_cols_array().map(f32::to_bits),
+            anim_motion_epoch: draw_ctx.anim_motion_epoch,
+            draw_sig: hash_outline_draws(draws),
+        };
+        if self.cached_key.as_ref() != Some(&key) {
+            self.rebuild_cached_edge(draw_ctx, draws)?;
+            self.cached_key = Some(key);
+        }
+        self.blit_edge_to_present(draw_ctx);
+        Ok(())
+    }
 
+    fn rebuild_cached_edge(
+        &self,
+        draw_ctx: &mut OutlineDrawCtx<'_>,
+        draws: &[OutlineBatchDraw<'_>],
+    ) -> Result<()> {
         update_dynamic_buffer(draw_ctx.ctx, &self.cb_mask, cast_slice(&MASK_VALUE_VISIBLE))?;
 
         // SAFETY: Silhouette shaders, constant buffers, viewport, and blend state belong to this device.
@@ -383,7 +462,7 @@ impl OutlinePass {
             }
         }
 
-        self.composite_outline(draw_ctx)
+        self.composite_outline_to_edge(draw_ctx)
     }
 
     fn submit_silhouette_draws(
@@ -450,7 +529,7 @@ impl OutlinePass {
         Ok(())
     }
 
-    fn composite_outline(&self, draw_ctx: &OutlineDrawCtx<'_>) -> Result<()> {
+    fn composite_outline_to_edge(&self, draw_ctx: &OutlineDrawCtx<'_>) -> Result<()> {
         let comp_cb = CompositeCbData {
             tex_size: [
                 self.width as f32,
@@ -465,16 +544,18 @@ impl OutlinePass {
             cast_slice(std::slice::from_ref(&comp_cb)),
         )?;
 
-        // SAFETY: Switching OM target to present_rtv releases vis_rtv before binding coverage/vis SRVs,
-        // and both SRV slots are unbound immediately after the fullscreen triangle draw.
+        let zero = [0.0f32; 4];
+        // SAFETY: Switching OM target to edge_rtv releases vis_rtv before binding coverage/vis SRVs;
+        // both SRV slots are unbound immediately after drawing the fullscreen triangle.
         unsafe {
+            draw_ctx.ctx.ClearRenderTargetView(&self.edge_rtv, &zero);
             draw_ctx
                 .ctx
-                .OMSetRenderTargets(Some(&[Some(draw_ctx.present_rtv.clone())]), None);
+                .OMSetRenderTargets(Some(&[Some(self.edge_rtv.clone())]), None);
             draw_ctx.ctx.OMSetDepthStencilState(draw_ctx.ds_disabled, 0);
             draw_ctx
                 .ctx
-                .OMSetBlendState(draw_ctx.bs_alpha, None, 0xFFFF_FFFF);
+                .OMSetBlendState(draw_ctx.bs_opaque, None, 0xFFFF_FFFF);
             draw_ctx.ctx.RSSetState(draw_ctx.rs_cull_none);
             draw_ctx.ctx.IASetInputLayout(None);
             draw_ctx
@@ -494,7 +575,51 @@ impl OutlinePass {
         }
         Ok(())
     }
+
+    fn blit_edge_to_present(&self, draw_ctx: &OutlineDrawCtx<'_>) {
+        // SAFETY: edge_rtv was unbound above (or never bound on cache hit); present_rtv and edge_srv
+        // share this device and the SRV slot is cleared immediately after the draw.
+        unsafe {
+            draw_ctx.ctx.RSSetViewports(Some(&[draw_ctx.viewport]));
+            draw_ctx
+                .ctx
+                .OMSetRenderTargets(Some(&[Some(draw_ctx.present_rtv.clone())]), None);
+            draw_ctx.ctx.OMSetDepthStencilState(draw_ctx.ds_disabled, 0);
+            draw_ctx
+                .ctx
+                .OMSetBlendState(draw_ctx.bs_alpha, None, 0xFFFF_FFFF);
+            draw_ctx.ctx.RSSetState(draw_ctx.rs_cull_none);
+            draw_ctx.ctx.IASetInputLayout(None);
+            draw_ctx
+                .ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            draw_ctx.ctx.VSSetShader(&self.composite_vs, None);
+            draw_ctx.ctx.PSSetShader(&self.blit_ps, None);
+            draw_ctx
+                .ctx
+                .PSSetShaderResources(0, Some(&[Some(self.edge_srv.clone())]));
+            draw_ctx.ctx.Draw(3, 0);
+            draw_ctx.ctx.PSSetShaderResources(0, Some(&[None]));
+        }
+    }
 }
+
+const OUTLINE_BLIT_HLSL: &str = r#"
+Texture2D<float4> tEdge : register(t0);
+
+struct VSOut {
+    float4 pos : SV_Position;
+};
+
+float4 PSMain(VSOut input) : SV_Target {
+    int2 px = int2(input.pos.xy);
+    float4 col = tEdge.Load(int3(px, 0));
+    if (col.a <= 0.004) {
+        discard;
+    }
+    return col;
+}
+"#;
 
 const SILHOUETTE_PS_HLSL: &str = r#"
 cbuffer SilhouetteParam : register(b0) {
