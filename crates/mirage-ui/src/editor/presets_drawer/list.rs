@@ -18,13 +18,14 @@ pub(super) fn draw_preset_cards_grid(
     data: &EditorUiContext<'_>,
     summaries: &[PresetSummary],
     commands: &mut Vec<EditorUiCommand>,
-) {
+) -> f32 {
     let inner_w = ui.available_width();
     let cols = if inner_w >= 940.0 { 3 } else { 2 };
     let gap = theme::sp::M;
     let card_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
         .floor()
         .max(80.0);
+    let mut max_h = 0.0f32;
 
     for chunk in summaries.chunks(cols) {
         ui.horizontal_top(|ui| {
@@ -36,13 +37,71 @@ pub(super) fn draw_preset_cards_grid(
                     |ui| {
                         ui.set_width(card_w);
                         ui.set_max_width(card_w);
-                        draw_preset_card(ui, state, data, summary, commands);
+                        max_h = max_h.max(draw_preset_card(ui, state, data, summary, commands));
                     },
                 );
             }
         });
         ui.add_space(theme::sp::S);
     }
+    max_h
+}
+
+pub(super) struct PresetVirtualGridSpec {
+    pub(super) list_max_h: f32,
+    pub(super) card_h: f32,
+    pub(super) card_h_id: egui::Id,
+}
+
+pub(super) fn draw_preset_cards_grid_virtual(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    summaries: &[PresetSummary],
+    spec: PresetVirtualGridSpec,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let PresetVirtualGridSpec {
+        list_max_h,
+        card_h,
+        card_h_id,
+    } = spec;
+    let inner_w = ui.available_width();
+    let cols = if inner_w >= 940.0 { 3 } else { 2 };
+    let gap = theme::sp::M;
+    let card_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
+        .floor()
+        .max(80.0);
+    let row_count = summaries.len().div_ceil(cols);
+    let row_h = card_h + theme::sp::S;
+    theme::VScroll::new("mp_presets_list_scroll")
+        .max_height(list_max_h)
+        .auto_shrink([false, false])
+        .hover_gate(true)
+        .show_rows(ui, row_h, row_count, |ui, row_range| {
+            for row in row_range {
+                let start = row * cols;
+                let end = (start + cols).min(summaries.len());
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for summary in &summaries[start..end] {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(card_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(card_w);
+                                ui.set_max_width(card_w);
+                                let h = draw_preset_card(ui, state, data, summary, commands);
+                                if (h - card_h).abs() > 0.5 && h > 16.0 {
+                                    ui.data_mut(|d| d.insert_temp(card_h_id, h));
+                                }
+                            },
+                        );
+                    }
+                });
+                ui.add_space(theme::sp::S);
+            }
+        });
 }
 
 #[derive(Clone, Copy)]
@@ -59,7 +118,7 @@ pub(super) fn draw_preset_card(
     data: &EditorUiContext<'_>,
     summary: &PresetSummary,
     commands: &mut Vec<EditorUiCommand>,
-) {
+) -> f32 {
     let lang = state.prefs.ui_lang;
     let is_active = data.session.document.meta.id == summary.id;
     let is_dirty = is_active && data.session.is_dirty();
@@ -146,6 +205,7 @@ pub(super) fn draw_preset_card(
     if is_active {
         theme::paint_left_accent_bar(ui.painter(), card_rect, theme::GLASS_ACCENT);
     }
+    card_rect.height()
 }
 
 fn draw_preset_title_and_actions(

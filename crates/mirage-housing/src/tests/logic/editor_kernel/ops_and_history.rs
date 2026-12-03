@@ -596,3 +596,78 @@ fn independent_indoor_outdoor_undo_stacks_and_non_undoable_scope_switch() {
     assert!(session.document.interior.furniture.is_empty());
     assert!(!session.is_dirty());
 }
+
+#[test]
+fn preview_gesture_coalesces_consecutive_set_transforms_steps() {
+    let mut session = blank_session(HouseSize::Small);
+    let (id_a, _) = session
+        .spawn_object(1, 100, Transform3D::default(), 10)
+        .unwrap();
+    let (id_b, _) = session
+        .spawn_object(
+            2,
+            200,
+            Transform3D {
+                pos: [0.0, 0.0, 4.0],
+                rotation_rad: 0.0,
+            },
+            11,
+        )
+        .unwrap();
+    let confirmed_doc = session.document.clone();
+
+    session
+        .history
+        .begin_gesture("Coalesce drag", &session.selection)
+        .unwrap();
+    for step in 1..=50u32 {
+        let mut entries = vec![(
+            id_a,
+            Transform3D {
+                pos: [step as f32 * 0.1, 0.0, 0.0],
+                rotation_rad: 0.0,
+            },
+        )];
+        if step >= 25 {
+            entries.push((
+                id_b,
+                Transform3D {
+                    pos: [0.0, step as f32 * 0.05, 4.0],
+                    rotation_rad: 0.5,
+                },
+            ));
+        }
+        session
+            .history
+            .preview_gesture(
+                &mut session.document,
+                vec![EditOp::SetTransforms {
+                    scope: ZoneScope::Interior,
+                    entries,
+                    teleport: false,
+                }],
+            )
+            .unwrap();
+    }
+    assert_eq!(session.history.active_gesture_step_counts(), Some((1, 1)));
+    let snapshot = session
+        .history
+        .confirmed_document_snapshot(&session.document)
+        .unwrap();
+    assert_eq!(snapshot.as_ref(), &confirmed_doc);
+
+    assert!(
+        session
+            .history
+            .commit_gesture(&session.selection, 100)
+            .unwrap()
+    );
+    assert!((session.document.interior.furniture[0].transform.pos[0] - 5.0).abs() < 1e-4);
+    assert!((session.document.interior.furniture[1].transform.pos[1] - 2.5).abs() < 1e-4);
+
+    session.undo().unwrap();
+    assert_eq!(session.document, confirmed_doc);
+    session.redo().unwrap();
+    assert!((session.document.interior.furniture[0].transform.pos[0] - 5.0).abs() < 1e-4);
+    assert!((session.document.interior.furniture[1].transform.pos[1] - 2.5).abs() < 1e-4);
+}

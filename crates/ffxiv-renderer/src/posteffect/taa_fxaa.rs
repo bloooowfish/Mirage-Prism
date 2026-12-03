@@ -47,9 +47,16 @@ impl PostEffectPipeline {
             None => &self.targets.post_a_srv,
         };
 
-        // FXAALuma packs perceptual luma into alpha for FXAA, and copies TAA output out of the
-        // temporal history buffer into PostA/PostB when TAA is active without FXAA.
-        let mut out_slot = if !frame.enable_fxaa && !frame.enable_taa {
+        // FXAALuma packs perceptual luma into alpha for FXAA. When TAA runs without FXAA,
+        // Vignetting, or Pass15Overlay writing back into `slot_rtv(out_slot)`, later stages read
+        // `taa_srv[idx]` directly and skip the full-screen FXAALuma copy pass.
+        let mut out_slot = if let Some(idx) = taa_idx
+            && !frame.enable_fxaa
+            && !frame.enable_vignette
+            && !frame.has_overlay_vfx
+        {
+            PostOutputSlot::Taa(idx)
+        } else if !frame.enable_fxaa && !frame.enable_taa {
             if use_cf {
                 PostOutputSlot::PostB
             } else {
@@ -288,6 +295,11 @@ impl PostEffectPipeline {
             ),
             PostOutputSlot::PostLdr => (
                 &self.targets.post_ldr_srv,
+                &self.targets.post_a_rtv,
+                PostOutputSlot::PostA,
+            ),
+            PostOutputSlot::Taa(idx) => (
+                &self.targets.taa_srv[idx],
                 &self.targets.post_a_rtv,
                 PostOutputSlot::PostA,
             ),

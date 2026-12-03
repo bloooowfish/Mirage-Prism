@@ -116,6 +116,8 @@ impl EditorRuntime {
             }
             SettingsCmd::CancelFfxivCfgImport => self.ui_state.modals.ffxiv_cfg_import = None,
             SettingsCmd::OpenLogsFolder => self.open_logs_folder(env.hwnd),
+            SettingsCmd::OpenShaderCacheFolder => self.open_shader_cache_folder(env.hwnd),
+            SettingsCmd::ClearShaderCache => self.clear_shader_cache(),
             SettingsCmd::SetVerboseLogging(verbose) => {
                 self.ui_state.infra.verbose_logging = verbose;
                 env.settings.interface.verbose_logging = verbose;
@@ -407,22 +409,121 @@ impl EditorRuntime {
         self.show_toast(self.ui_state.prefs.ui_lang.t("cmd.extra_game_dir_removed"));
     }
 
-    fn open_logs_folder(&mut self, hwnd: HWND) {
+    fn open_folder_in_shell(
+        &self,
+        hwnd: HWND,
+        directory: &std::path::Path,
+        operation: &'static str,
+    ) -> bool {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use windows::core::{HSTRING, w};
 
-        let Some(directory) = crate::logging::log_dir() else {
-            return;
-        };
         let path = HSTRING::from(directory.as_os_str());
         let opened =
             // SAFETY: hwnd belongs to this window; the verb and folder path live throughout the call.
             unsafe { ShellExecuteW(Some(hwnd), w!("open"), &path, None, None, SW_SHOWNORMAL) };
         if opened.0 as isize <= 32 {
-            tracing::warn!(target: "mirage_prism::editor::commands", operation = "open_log_folder",
-                shell_code = opened.0 as isize, "Could not open log folder");
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = operation,
+                shell_code = opened.0 as isize,
+                "Could not open folder"
+            );
+            return false;
+        }
+        true
+    }
+
+    fn open_logs_folder(&mut self, hwnd: HWND) {
+        let Some(directory) = crate::logging::log_dir() else {
+            return;
+        };
+        if !self.open_folder_in_shell(hwnd, directory, "open_log_folder") {
             self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_logs_failed"));
+        }
+    }
+
+    fn open_shader_cache_folder(&mut self, hwnd: HWND) {
+        let directory = ffxiv_renderer::shaders::shader_cache_dir();
+        if let Err(err) = std::fs::create_dir_all(&directory) {
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = "open_shader_cache_folder",
+                os_error = err.raw_os_error(),
+                io_kind = ?err.kind(),
+                "Could not prepare shader cache folder"
+            );
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.open_shader_cache_failed"),
+            );
+            return;
+        }
+        if !self.open_folder_in_shell(hwnd, &directory, "open_shader_cache_folder") {
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.open_shader_cache_failed"),
+            );
+        }
+    }
+
+    fn clear_shader_cache(&mut self) {
+        let lang = self.ui_state.prefs.ui_lang;
+        match ffxiv_renderer::shaders::clear_shader_cache() {
+            Ok(report) if report.failed_files > 0 => {
+                tracing::warn!(
+                    target: "mirage_prism::editor::commands",
+                    operation = "clear_shader_cache",
+                    removed_files = report.removed_files,
+                    failed_files = report.failed_files,
+                    "Shader cache partially cleared"
+                );
+                let removed = report.removed_files.to_string();
+                let failed = report.failed_files.to_string();
+                self.show_warning_toast(lang.tf(
+                    "cmd.shader_cache_clear_partial",
+                    &[("removed", &removed), ("failed", &failed)],
+                ));
+            }
+            Ok(report) if report.removed_files == 0 => {
+                tracing::info!(
+                    target: "mirage_prism::editor::commands",
+                    operation = "clear_shader_cache",
+                    removed_files = 0usize,
+                    "Shader cache already empty"
+                );
+                self.show_toast(lang.t("cmd.shader_cache_empty"));
+            }
+            Ok(report) => {
+                tracing::info!(
+                    target: "mirage_prism::editor::commands",
+                    operation = "clear_shader_cache",
+                    removed_files = report.removed_files,
+                    removed_bytes = report.removed_bytes,
+                    "Shader cache cleared"
+                );
+                let count = report.removed_files.to_string();
+                let size = format_cache_bytes(report.removed_bytes);
+                self.show_toast(lang.tf(
+                    "cmd.shader_cache_cleared",
+                    &[("count", &count), ("size", &size)],
+                ));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "mirage_prism::editor::commands",
+                    operation = "clear_shader_cache",
+                    os_error = err.raw_os_error(),
+                    io_kind = ?err.kind(),
+                    "Could not clear shader cache"
+                );
+                self.show_warning_toast(lang.t("cmd.shader_cache_clear_failed"));
+            }
         }
     }
 
@@ -498,5 +599,17 @@ impl EditorRuntime {
                 self.show_toast(msg);
             }
         }
+    }
+}
+
+fn format_cache_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / MIB)
     }
 }

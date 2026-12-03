@@ -14,12 +14,15 @@ use crate::renderer::water_occlusion::WaterOcclusionTracker;
 #[path = "water_probe.rs"]
 mod water_probe;
 
-pub(super) const INSTANCE_RING_MAX_CONSTANTS: u32 = 16_384; // 256 KiB (multiple of 16 float4s)
+pub(super) const INSTANCE_RING_MAX_CONSTANTS: u32 = 65_536; // 1 MiB (multiple of 16 float4s)
+pub(super) const PREV_INSTANCE_RING_MAX_CONSTANTS: u32 = 32_768; // 512 KiB (multiple of 16 float4s)
 
 #[derive(Clone, Copy)]
 pub(super) struct PackedInstanceChunk {
     pub(super) first_const: u32,
     pub(super) num_consts: u32,
+    pub(super) prev_first_const: u32,
+    pub(super) prev_num_consts: u32,
     pub(super) inst_start: usize,
     pub(super) inst_count: u32,
 }
@@ -45,6 +48,7 @@ pub(super) struct PassFrameScratch {
     pub(super) cb_instancing: ID3D11Buffer,
     pub(super) cb_instancing_ring: Option<ID3D11Buffer>,
     pub(super) cb_prev_instancing: ID3D11Buffer,
+    pub(super) cb_prev_instancing_ring: Option<ID3D11Buffer>,
     pub(super) cb_pbr_common: ID3D11Buffer,
     pub(super) cb_wetness: ID3D11Buffer,
     pub(super) cb_waving: ID3D11Buffer,
@@ -77,6 +81,17 @@ pub(super) struct PassFrameScratch {
     pub(super) packed_cpu_fallback: Vec<f32>,
     pub(super) opaque_ring_packed: bool,
     pub(super) opaque_ring_valid: bool,
+    pub(super) prev_ring_packed: bool,
+    pub(super) prev_ring_valid: bool,
+    pub(super) hdr_copy_dirty: bool,
+    pub(super) depth_copy_dirty: bool,
+    pub(super) local_lights_scratch: Vec<lighting_passes::PreparedLocalLight>,
+    pub(super) visible_decal_batches: Vec<usize>,
+    pub(super) visible_transparent_batches: Vec<usize>,
+    pub(super) visible_lightshaft_batches: Vec<usize>,
+    pub(super) visible_decal_cached: bool,
+    pub(super) visible_transparent_cached: bool,
+    pub(super) visible_lightshaft_cached: bool,
     pub(super) visible_material_scratch: batches::TransparentScratch,
     pub(super) water_order_scratch: Vec<(usize, f32)>,
     pub(super) last_draw_calls: usize,
@@ -150,17 +165,20 @@ impl PassFrameScratch {
     }
 
     pub(super) fn new(device: &ID3D11Device, draw_calls: usize) -> Result<Self> {
-        let cb_instancing_ring = if supports_cb_offsetting(device) {
-            create_dynamic_cb(device, INSTANCE_RING_MAX_CONSTANTS * 16).ok()
-        } else {
-            None
-        };
+        let cb_offsetting = supports_cb_offsetting(device);
+        let cb_instancing_ring = cb_offsetting
+            .then(|| create_dynamic_cb(device, INSTANCE_RING_MAX_CONSTANTS * 16).ok())
+            .flatten();
+        let cb_prev_instancing_ring = cb_offsetting
+            .then(|| create_dynamic_cb(device, PREV_INSTANCE_RING_MAX_CONSTANTS * 16).ok())
+            .flatten();
         Ok(Self {
             cb_common: create_dynamic_cb(device, 64)?,
             cb_camera: create_dynamic_cb(device, 944)?,
             cb_instancing: create_dynamic_cb(device, 3168)?,
             cb_instancing_ring,
             cb_prev_instancing: create_dynamic_cb(device, 2112)?,
+            cb_prev_instancing_ring,
             cb_pbr_common: create_dynamic_cb(device, 80)?,
             cb_wetness: create_dynamic_cb(device, 32)?,
             cb_waving: create_dynamic_cb(device, 48)?,
@@ -193,6 +211,17 @@ impl PassFrameScratch {
             packed_cpu_fallback: Vec::new(),
             opaque_ring_packed: false,
             opaque_ring_valid: false,
+            prev_ring_packed: false,
+            prev_ring_valid: false,
+            hdr_copy_dirty: true,
+            depth_copy_dirty: true,
+            local_lights_scratch: Vec::with_capacity(64),
+            visible_decal_batches: Vec::with_capacity(32),
+            visible_transparent_batches: Vec::with_capacity(64),
+            visible_lightshaft_batches: Vec::with_capacity(16),
+            visible_decal_cached: false,
+            visible_transparent_cached: false,
+            visible_lightshaft_cached: false,
             visible_material_scratch: batches::TransparentScratch::with_capacity(256),
             water_order_scratch: Vec::with_capacity(16),
             last_draw_calls: draw_calls,

@@ -510,11 +510,12 @@ fn draw_multi_vfx_card(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
     let mut vfx_ids = Vec::new();
     let mut enabled_cnt = 0usize;
     let mut disabled_cnt = 0usize;
     for obj in data.session.document.scope_objects(scope) {
-        if !editable_ids.contains(&obj.id) {
+        if !editable_set.contains(&obj.id) {
             continue;
         }
         let has_vfx = data

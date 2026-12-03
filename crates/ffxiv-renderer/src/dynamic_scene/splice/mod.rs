@@ -3,7 +3,7 @@ mod replace;
 mod transaction;
 mod vram_gc;
 
-pub(super) use self::owner_patch::remove_owner;
+pub(super) use self::owner_patch::{remove_owner, remove_owners_batch};
 pub(super) use self::replace::replace_scene;
 pub use self::transaction::{
     DynamicSceneTransaction, OwnerPatchPrepareSpec, PreparedMaterialSwap, PreparedOwnerPatch,
@@ -78,6 +78,7 @@ pub(super) fn refresh_stats(renderer: &mut Renderer) {
     let (vs_count, ps_count) = renderer.shaders.shader_stage_counts();
     renderer.stats.draw_calls = draw_calls;
     renderer.stats.triangles = triangles;
+    renderer.mark_static_dirty();
     renderer.stats.shpk_count = renderer.shaders.shpk_count();
     renderer.stats.vs_count = vs_count;
     renderer.stats.ps_count = ps_count;

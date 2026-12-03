@@ -20,8 +20,8 @@ mod timing;
 mod title;
 mod wndproc;
 
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -89,6 +89,9 @@ struct WindowState {
     settings_writer: SettingsWriter,
     previous_window: (bool, Option<(u32, u32)>),
     settings_save_now: bool,
+    last_title: String,
+    had_toast_last_frame: bool,
+    force_redraw: bool,
     screenshot_requested: bool,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pair_capture_requested: bool,
@@ -101,9 +104,19 @@ struct WindowState {
     pending_dropped_ref: Option<PathBuf>,
 }
 
+#[cfg(test)]
 fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
+    update_window_settings_with_bounds(state, window, true);
+}
+
+fn update_window_settings_with_bounds(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    force_bounds: bool,
+) {
     let next = &mut state.settings;
-    if !state.size_explicit && state.pending_window_cmd.is_none() {
+    let bounds_dirty = force_bounds || window.messages.bounds_dirty.replace(false);
+    if bounds_dirty && !state.size_explicit && state.pending_window_cmd.is_none() {
         let borderless = window.is_borderless();
         let size = window.windowed_client_size();
         if state.previous_window.0 != borderless {
@@ -125,8 +138,12 @@ fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
     next.display.limit_inactive_fps = state.limit_inactive_fps;
     next.interface.font_size_px = clamp_font_size(state.editor.ui_state.prefs.font_size_px);
     next.interface.ui_scale_override = state.editor.ui_state.prefs.ui_scale_override;
-    next.interface.favorite_stains = state.editor.ui_state.prefs.favorite_stains.clone();
-    next.interface.favorite_furniture = state.editor.ui_state.prefs.favorite_furniture.clone();
+    if next.interface.favorite_stains != state.editor.ui_state.prefs.favorite_stains {
+        next.interface.favorite_stains = state.editor.ui_state.prefs.favorite_stains.clone();
+    }
+    if next.interface.favorite_furniture != state.editor.ui_state.prefs.favorite_furniture {
+        next.interface.favorite_furniture = state.editor.ui_state.prefs.favorite_furniture.clone();
+    }
     next.interface.show_validation_highlights = state.editor.view_flags.show_validation_highlights;
     next.interface.auto_attach_wall_mounted = state.editor.view_flags.auto_attach_wall_mounted;
     next.camera.wheel_mode = state.editor.viewport.arbitrator.wheel_mode();
@@ -155,7 +172,7 @@ fn maybe_persist_settings(
     window: &NativeWindow,
     force: bool,
 ) -> Result<()> {
-    update_window_settings(state, window);
+    update_window_settings_with_bounds(state, window, force || state.settings_save_now);
     let immediate = std::mem::take(&mut state.settings_save_now);
     let retrying = state.settings_writer.retry_pending();
     let result = state.settings_writer.flush(
@@ -292,6 +309,9 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         settings,
         previous_window: (window.is_borderless(), window.windowed_client_size()),
         settings_save_now: false,
+        last_title: String::new(),
+        had_toast_last_frame: false,
+        force_redraw: true,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         pair_capture_requested: false,
@@ -305,60 +325,111 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     };
 
     window.show();
+    run_event_loop(
+        &mut state,
+        &mut window,
+        &mut renderer,
+        &mut assets,
+        &screenshot_dir,
+    )?;
+    persist_settings_on_exit(&mut state, &window)
+}
+
+fn run_event_loop(
+    state: &mut WindowState,
+    window: &mut NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    screenshot_dir: &Path,
+) -> Result<()> {
+    let pacer = frame::FramePacer::new();
     let mut timing = timing::FrameTiming::default();
     let mut display_fps = 60.0;
     let mut display_ms = 16.67;
     loop {
-        dispatch_input(&mut state, &window, &mut renderer, &mut assets);
+        let had_events = dispatch_input(state, window, renderer, assets);
         if let Some(cmd) = state.pending_window_cmd.take() {
             window.apply_command(cmd);
             state.settings_save_now = true;
+            state.force_redraw = true;
         }
         if state.quit || window.messages.closing.get() {
             break;
         }
-        state.window_active = window.messages.active.get();
-        let frame_start = Instant::now();
-        let dt = timing.begin(frame_start);
-        device_recovery::retry(&mut state, &window, &mut renderer, &mut assets, frame_start);
-        state.editor.tick(&mut assets);
-        if !state.editor.scene_ready() {
-            let title = editor_bridge::restoring_scene_title(state.editor.ui_state.prefs.ui_lang);
-            window.title(title.to_owned());
-            std::thread::sleep(std::time::Duration::from_millis(40));
+        let next_active = window.messages.active.get();
+        let active_changed = state.window_active != next_active;
+        state.window_active = next_active;
+
+        if window.is_minimized() {
+            state.editor.tick(assets);
+            persist_frame_settings(state, window);
+            timing.reset_idle_gap();
+            frame::wait_idle_or_input(100);
             continue;
         }
+
+        let frame_start = Instant::now();
+        let dt = timing.begin(frame_start);
+        device_recovery::retry(state, window, renderer, assets, frame_start);
+        let editor_updated = state.editor.tick(assets);
+        if !state.editor.scene_ready() {
+            let title = editor_bridge::restoring_scene_title(state.editor.ui_state.prefs.ui_lang);
+            sync_window_title(state, window, title.to_owned());
+            std::thread::sleep(Duration::from_millis(40));
+            continue;
+        }
+        let mut resized_this_tick = false;
         if let Some((w, h)) = window.messages.resize.take() {
             if !crate::logging::operation("frame_resize", || {
                 let resized = renderer.resize(w, h).and_then(|()| {
                     let device = renderer.present_ui_targets().0;
                     state.editor.resize_overlay(device, w, h)
                 });
-                device_recovery::check_frame_result(&mut state, &renderer, resized)
+                device_recovery::check_frame_result(state, renderer, resized)
             })? {
                 continue;
             }
             state.editor.viewport.last_viewport_size = [w, h];
+            resized_this_tick = true;
         }
-        frame::update_input(&mut state, &window, &renderer, dt);
+        let cam_moved = frame::update_input(state, window, renderer, dt);
+        if !should_redraw_frame(
+            state,
+            renderer,
+            had_events || active_changed || resized_this_tick || editor_updated || cam_moved,
+        ) {
+            if state.settings_writer.has_dirty_pending() || state.settings_writer.retry_pending() {
+                persist_frame_settings(state, window);
+            }
+            let (wait_ms, scheduled_short) = compute_idle_wait(state);
+            let timed_out = frame::wait_idle_or_input(wait_ms);
+            if timed_out && scheduled_short {
+                state.force_redraw = true;
+            }
+            timing.reset_idle_gap();
+            continue;
+        }
+
+        renderer.wait_for_frame_latency();
         if !crate::logging::operation("frame_draw", || {
             let result = frame::draw(
-                &mut state,
-                &mut renderer,
-                &mut assets,
-                &mut window,
+                state,
+                renderer,
+                assets,
+                window,
                 frame::OverlayFrameTiming {
                     dt,
                     display_fps,
                     display_ms,
                 },
-                &screenshot_dir,
+                screenshot_dir,
             );
-            device_recovery::check_frame_result(&mut state, &renderer, result)
+            device_recovery::check_frame_result(state, renderer, result)
         })? {
             continue;
         }
-        persist_frame_settings(&mut state, &window);
+        state.had_toast_last_frame = state.editor.active_toast().is_some();
+        persist_frame_settings(state, window);
         if state.quit || window.messages.closing.get() {
             break;
         }
@@ -367,18 +438,56 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         }
         if !crate::logging::operation("frame_present", || {
             let presented = renderer.present(false);
-            device_recovery::check_frame_result(&mut state, &renderer, presented)
+            device_recovery::check_frame_result(state, renderer, presented)
         })? {
             continue;
         }
-        frame::pace(&state, frame_start);
+        pacer.pace(state, frame_start);
         if let Some((fps, ms)) = timing.take_display() {
             display_fps = fps as f32;
             display_ms = ms as f32;
-            window.title(title::format_title(&state, &renderer, fps, ms));
+            let next_title = title::format_title(state, renderer, fps, ms);
+            sync_window_title(state, window, next_title);
         }
     }
-    persist_settings_on_exit(&mut state, &window)
+    Ok(())
+}
+
+fn sync_window_title(state: &mut WindowState, window: &NativeWindow, next_title: String) {
+    if state.last_title != next_title {
+        window.title(next_title.clone());
+        state.last_title = next_title;
+    }
+}
+
+fn should_redraw_frame(
+    state: &mut WindowState,
+    renderer: &Renderer,
+    input_or_scene_activity: bool,
+) -> bool {
+    let forced = std::mem::take(&mut state.force_redraw);
+    let toast_now = state.editor.active_toast().is_some();
+    let toast_expired = state.had_toast_last_frame && !toast_now;
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    let compare_active = state.pair_capture_requested || state.debug_compare.is_sync_enabled();
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    let compare_active = false;
+    input_or_scene_activity
+        || forced
+        || toast_expired
+        || state.screenshot_requested
+        || compare_active
+        || state.editor.has_pending_async_work()
+        || renderer.needs_continuous_redraw(&state.options)
+        || state.ui.repaint_delay() <= Duration::from_millis(16)
+}
+
+fn compute_idle_wait(state: &WindowState) -> (u32, bool) {
+    let toast_rem = state.editor.next_toast_remaining().unwrap_or(Duration::MAX);
+    let scheduled = state.ui.repaint_delay().min(toast_rem);
+    let cap = Duration::from_millis(250);
+    let wait_ms = scheduled.min(cap).as_millis().clamp(1, 250) as u32;
+    (wait_ms, scheduled <= cap)
 }
 
 fn persist_settings_on_exit(state: &mut WindowState, window: &NativeWindow) -> Result<()> {
@@ -392,11 +501,13 @@ fn dispatch_input(
     window: &NativeWindow,
     renderer: &mut Renderer,
     assets: &mut GameAssets,
-) {
+) -> bool {
     window.pump();
     let (w, h) = window.client_size();
     state.ui.set_pixels_per_point(w, h, window.dpi_scale());
-    for event in window.messages.take() {
+    let events = window.messages.take();
+    let had_events = !events.is_empty();
+    for event in events {
         if state.editor.scene_ready() {
             actions::apply(state, window, renderer, assets, event);
         } else {
@@ -404,4 +515,5 @@ fn dispatch_input(
         }
     }
     window.messages.finish_pointer_dispatch(window.hwnd);
+    had_events
 }

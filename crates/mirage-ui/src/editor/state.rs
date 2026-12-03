@@ -202,6 +202,14 @@ pub struct SaveAsModalState {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PresetsQueryKey {
+    pub repo_revision: u64,
+    pub search: String,
+    pub size_filter: Option<HouseSize>,
+    pub sort: PresetSort,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PresetsDrawerState {
     pub search: String,
@@ -214,6 +222,8 @@ pub struct PresetsDrawerState {
     pub trash_needs_refresh: bool,
     pub trash_cache: Vec<TrashEntry>,
     pub confirm_empty_trash: bool,
+    pub(crate) cached_query_key: Option<PresetsQueryKey>,
+    pub(crate) cached_summaries: Vec<mirage_housing::editor::repo::PresetSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,6 +256,8 @@ pub struct CatalogDrawerState {
     pub favorites_only: bool,
     pub(crate) cached_key: Option<CatalogFilterKey>,
     pub(crate) cached_indices: Vec<usize>,
+    pub(crate) cached_fav_entries: Vec<ui_prefs::FurnitureFavorite>,
+    pub(crate) cached_fav_set: std::collections::HashSet<ui_prefs::FurnitureFavorite>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -260,6 +272,8 @@ pub struct OutlinerDrawerState {
     pub(crate) suppress_next_auto_scroll: bool,
     pub(crate) cached_key: Option<outliner_drawer::OutlinerCacheKey>,
     pub(crate) cached_rows: Vec<outliner_drawer::OutlinerRow>,
+    pub(crate) cached_counts_key: Option<(u64, ZoneScope, usize, usize)>,
+    pub(crate) cached_counts: Option<outliner_drawer::OutlinerFilterCounts>,
 }
 
 impl OutlinerDrawerState {
@@ -307,6 +321,11 @@ pub struct DesignsDrawerState {
     pub rename_buffer: String,
     pub confirm_delete_id: Option<PresetId>,
     pub focus_new_name: bool,
+    pub(crate) cached_valid: bool,
+    pub(crate) cached_fingerprint: u64,
+    pub(crate) cached_folded_names: Vec<String>,
+    pub(crate) cached_search: String,
+    pub(crate) cached_filtered: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -359,6 +378,7 @@ pub struct FfxivCfgImportUiState {
 pub struct AppInfraState {
     pub verbose_logging: bool,
     pub log_dir: Option<&'static std::path::Path>,
+    pub shader_cache_dir: Option<std::path::PathBuf>,
     pub env_filter_active: bool,
     pub active_game_dir: std::path::PathBuf,
     pub configured_game_dir: Option<std::path::PathBuf>,

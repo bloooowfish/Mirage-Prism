@@ -106,7 +106,7 @@ pub(crate) fn build_catalog_from_sqpack_with_extras(
     let material_choices = build_material_choices(&raw.vase_flowers, &raw.picture_images, &lookup);
     let presets = build_presets(&raw.presets, &primary_items);
 
-    Ok(HousingCatalog {
+    let mut catalog = HousingCatalog {
         active_lang,
         alias_lang,
         available_langs,
@@ -122,7 +122,19 @@ pub(crate) fn build_catalog_from_sqpack_with_extras(
         pile_limits: raw.pile_limits,
         employment_npc_lists: raw.employment_npc_lists,
         furniture_index,
+        furniture_item_index: HashMap::new(),
+        pile_limit_index: [None; 256],
+        material_key_index: HashMap::new(),
+        material_item_index: HashMap::new(),
+        fixture_id_index: HashMap::new(),
+        fixture_item_index: HashMap::new(),
+        indexed_pile_len: 0,
+        indexed_furniture_len: 0,
+        indexed_material_len: 0,
+        indexed_fixture_len: 0,
         stain_index,
         vase_ranges: raw.vase_ranges,
-    })
+    };
+    catalog.rebuild_lookup_indices();
+    Ok(catalog)
 }

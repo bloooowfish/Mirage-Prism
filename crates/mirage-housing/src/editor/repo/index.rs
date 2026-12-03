@@ -56,6 +56,7 @@ impl PresetRepository {
             }
         }
         self.entries = next;
+        self.revision = self.revision.wrapping_add(1);
         if dirty_index {
             match self.write_index() {
                 Ok(()) => {

@@ -46,6 +46,28 @@ pub(crate) fn attach_tip(resp: Response, enabled: bool, tip: &str) -> Response {
     }
 }
 
+pub(crate) fn attach_tip_lazy<F: FnOnce() -> String>(
+    resp: Response,
+    enabled: bool,
+    tip_fn: F,
+) -> Response {
+    if enabled {
+        resp.on_hover_ui(|ui| {
+            let tip = tip_fn();
+            if !tip.is_empty() {
+                ui.label(tip);
+            }
+        })
+    } else {
+        resp.on_disabled_hover_ui(|ui| {
+            let tip = tip_fn();
+            if !tip.is_empty() {
+                ui.label(tip);
+            }
+        })
+    }
+}
+
 pub(crate) fn text_style_font(ui: &egui::Ui, style: TextStyle) -> FontId {
     ui.style()
         .text_styles
@@ -204,7 +226,7 @@ pub fn toned_button(
     let font = button_font(ui);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), GLASS_TEXT);
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let h = control_h(ui);
     let w = (galley.size().x + sp::L * 2.0).ceil().max(h);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
@@ -227,16 +249,15 @@ pub fn toned_button(
     paint_focus_ring(painter, rect, cr, &resp);
 
     let inner = rect.shrink2(Vec2::new(sp::S, 1.0));
-    let fg_galley = painter.layout_no_wrap(label.to_owned(), font, fg);
     let pos = Pos2::new(
-        if fg_galley.size().x <= inner.width() {
-            inner.center().x - fg_galley.size().x * 0.5
+        if galley.size().x <= inner.width() {
+            inner.center().x - galley.size().x * 0.5
         } else {
             inner.left()
         },
-        rect.center().y - fg_galley.size().y * 0.5,
+        rect.center().y - galley.size().y * 0.5,
     );
-    painter.with_clip_rect(inner).galley(pos, fg_galley, fg);
+    painter.with_clip_rect(inner).galley(pos, galley, fg);
     resp
 }
 
@@ -315,6 +336,43 @@ pub fn icon_btn(
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
     paint_icon(painter, icon_rect, kind, fg);
     attach_tip(resp, actual_enabled, tip)
+}
+
+pub fn icon_btn_lazy_tip(
+    ui: &mut egui::Ui,
+    kind: IconKind,
+    tone: ButtonTone,
+    enabled: bool,
+    tip_fn: impl FnOnce() -> String,
+) -> Response {
+    let actual_enabled = enabled && ui.is_enabled();
+    let sense = if actual_enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let side = icon_btn_side(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), sense);
+    let (bg, border, fg) = icon_btn_colors(
+        tone,
+        actual_enabled,
+        resp.hovered(),
+        resp.is_pointer_button_down_on(),
+    );
+    let cr = CornerRadius::same(radius::CTRL);
+    let painter = ui.painter();
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, cr, bg);
+    }
+    if border != Color32::TRANSPARENT {
+        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    paint_focus_ring(painter, rect, cr, &resp);
+
+    let icon_side = (side * 0.62).clamp(10.0, 18.0);
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
+    paint_icon(painter, icon_rect, kind, fg);
+    attach_tip_lazy(resp, actual_enabled, tip_fn)
 }
 
 pub fn section_header(

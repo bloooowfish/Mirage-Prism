@@ -231,7 +231,7 @@ impl Renderer {
             }
         }
         if any_shadow_pose_changed {
-            self.scene_gpu.anim_motion_epoch = self.scene_gpu.anim_motion_epoch.wrapping_add(1);
+            self.scene_gpu.bump_motion_epoch(true);
         }
     }
 }

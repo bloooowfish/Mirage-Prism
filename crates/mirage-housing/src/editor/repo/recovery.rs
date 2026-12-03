@@ -18,6 +18,13 @@ struct RecoverySnapshot {
     document: PresetDocument,
 }
 
+#[derive(Serialize)]
+struct RecoverySnapshotRef<'a> {
+    generation: &'a str,
+    autosaved_at_unix: u64,
+    document: &'a PresetDocument,
+}
+
 pub(super) fn generation() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -62,34 +69,106 @@ impl RecoverySnapshot {
     }
 }
 
+fn autosave_path_in_root(root: &Path, id: &PresetId) -> PathBuf {
+    root.join(AUTOSAVE_DIR)
+        .join(format!("{}{RECOVERY_EXT}", id.as_str()))
+}
+
+fn held_dir_in_root(root: &Path, id: &PresetId) -> Result<PathBuf> {
+    PresetId::new(id.as_str())?;
+    Ok(root.join(AUTOSAVE_DIR).join("pending").join(id.as_str()))
+}
+
+fn held_paths_in_root(root: &Path, id: &PresetId) -> Result<Vec<PathBuf>> {
+    let dir = held_dir_in_root(root, id)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry.file_name().to_string_lossy().ends_with(RECOVERY_EXT)
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn current_snapshot_in_root(
+    root: &Path,
+    id: &PresetId,
+    saved_at: u64,
+) -> Result<Option<RecoverySnapshot>> {
+    Ok(read_snapshot(&autosave_path_in_root(root, id), id)?
+        .filter(|s| s.autosaved_at_unix >= saved_at))
+}
+
+fn hold_current_in_root(root: &Path, id: &PresetId) -> Result<PathBuf> {
+    let dir = held_dir_in_root(root, id)?;
+    fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{}{RECOVERY_EXT}", generation()));
+    fs::rename(autosave_path_in_root(root, id), &target)?;
+    Ok(target)
+}
+
+pub fn hold_recovery_in_root(root: &Path, id: &PresetId, saved_at: u64) -> Result<bool> {
+    if held_paths_in_root(root, id)?.into_iter().next().is_some() {
+        return Ok(false);
+    }
+    if current_snapshot_in_root(root, id, saved_at)?.is_some() {
+        hold_current_in_root(root, id)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn write_autosave_to_root(
+    root: &Path,
+    autosave_gen: &str,
+    saved_at: u64,
+    hold_existing: bool,
+    doc: &PresetDocument,
+    now_unix: u64,
+) -> Result<PathBuf> {
+    let id = &doc.meta.id;
+    if hold_existing {
+        let _ = hold_recovery_in_root(root, id, saved_at)?;
+    }
+    if current_snapshot_in_root(root, id, saved_at)?
+        .is_some_and(|saved| saved.generation != autosave_gen)
+    {
+        hold_current_in_root(root, id)?;
+    }
+    let path = autosave_path_in_root(root, id);
+    let snap = RecoverySnapshotRef {
+        generation: autosave_gen,
+        autosaved_at_unix: now_unix,
+        document: doc,
+    };
+    write_atomic(&path, &serde_json::to_vec(&snap)?)?;
+    Ok(path)
+}
+
 impl PresetRepository {
-    fn held_dir(&self, id: &PresetId) -> Result<PathBuf> {
-        PresetId::new(id.as_str())?;
-        Ok(self
-            .root
-            .join(AUTOSAVE_DIR)
-            .join("pending")
-            .join(id.as_str()))
+    pub fn autosave_params(&self, id: &PresetId) -> (PathBuf, String, u64) {
+        let saved_at = self
+            .entries
+            .get(id)
+            .map_or(0, |entry| entry.updated_at_unix);
+        (
+            self.root.clone(),
+            self.autosave_generation.clone(),
+            saved_at,
+        )
     }
 
     fn held_paths(&self, id: &PresetId) -> Result<Vec<PathBuf>> {
-        let dir = self.held_dir(id)?;
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(err.into()),
-        };
-        let mut paths = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_file()
-                && entry.file_name().to_string_lossy().ends_with(RECOVERY_EXT)
-            {
-                paths.push(entry.path());
-            }
-        }
-        paths.sort();
-        Ok(paths)
+        held_paths_in_root(&self.root, id)
     }
 
     fn current_snapshot(&self, id: &PresetId) -> Result<Option<RecoverySnapshot>> {
@@ -97,33 +176,26 @@ impl PresetRepository {
             .entries
             .get(id)
             .map_or(0, |entry| entry.updated_at_unix);
-        Ok(read_snapshot(&self.autosave_path(id), id)?.filter(|s| s.autosaved_at_unix >= saved_at))
+        current_snapshot_in_root(&self.root, id, saved_at)
     }
 
     fn hold_current(&self, id: &PresetId) -> Result<PathBuf> {
-        let dir = self.held_dir(id)?;
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(format!("{}{RECOVERY_EXT}", generation()));
-        fs::rename(self.autosave_path(id), &target)?;
-        Ok(target)
+        hold_current_in_root(&self.root, id)
     }
 
     pub fn write_autosave(&self, doc: &PresetDocument, now_unix: u64) -> Result<PathBuf> {
-        let id = &doc.meta.id;
-        if self
-            .current_snapshot(id)?
-            .is_some_and(|saved| saved.generation != self.autosave_generation)
-        {
-            self.hold_current(id)?;
-        }
-        let path = self.autosave_path(id);
-        let snap = RecoverySnapshot {
-            generation: self.autosave_generation.clone(),
-            autosaved_at_unix: now_unix,
-            document: doc.clone(),
-        };
-        write_atomic(&path, &serde_json::to_vec(&snap)?)?;
-        Ok(path)
+        let saved_at = self
+            .entries
+            .get(&doc.meta.id)
+            .map_or(0, |entry| entry.updated_at_unix);
+        write_autosave_to_root(
+            &self.root,
+            &self.autosave_generation,
+            saved_at,
+            false,
+            doc,
+            now_unix,
+        )
     }
 
     fn offered_recovery(&self, id: &PresetId) -> Result<Option<(PathBuf, RecoveryEntry)>> {

@@ -57,6 +57,7 @@ pub struct OverlayRenderContext<'a> {
     pub vp_unjittered: Mat4,
     pub light_dir: Vec3,
     pub viewport: D3D11_VIEWPORT,
+    pub anim_motion_epoch: u64,
     batches: &'a [PreparedBatch],
     dynamic_scene: &'a mut DynamicSceneRuntime,
 }
@@ -217,6 +218,7 @@ impl Renderer {
                 vp_unjittered: proj_unjittered * view,
                 light_dir,
                 viewport,
+                anim_motion_epoch: self.scene_gpu.anim_motion_epoch,
                 batches: &self.scene_gpu.batches,
                 dynamic_scene,
             };

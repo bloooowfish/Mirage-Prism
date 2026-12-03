@@ -43,14 +43,35 @@ pub fn discover_ward_plots(
     assets: &mut GameAssets,
     district: HousingDistrict,
 ) -> Result<Vec<WardPlotMeta>> {
-    let (_, _, _, lgb) = load_territory_lgb_bytes(assets, district.ward_territory_id())?;
-    Ok(extract_ward_plots_from_lgb(&lgb)
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type WardPlotCacheMap = HashMap<(usize, u16), Vec<WardPlotMeta>>;
+    static WARD_PLOT_CACHE: OnceLock<Mutex<WardPlotCacheMap>> = OnceLock::new();
+    let tid = district.ward_territory_id();
+    let key = (Arc::as_ptr(&assets.fast_sqpack()) as usize, tid);
+    let cache = WARD_PLOT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return Ok(cached.clone());
+    }
+
+    let (_, _, _, lgb) = load_territory_lgb_bytes(assets, tid)?;
+    let plots: Vec<WardPlotMeta> = extract_ward_plots_from_lgb(&lgb)
         .into_iter()
         .map(|p| WardPlotMeta {
             plot_number: p.plot_number,
             size: p.size,
         })
-        .collect())
+        .collect();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 32 {
+            guard.clear();
+        }
+        guard.insert(key, plots.clone());
+    }
+    Ok(plots)
 }
 
 /// Returns `true` if `path` refers to a residential ward house plot SGB (`*_house.sgb` or `/hou/dyna/house/`).

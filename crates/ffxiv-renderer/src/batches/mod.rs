@@ -86,6 +86,7 @@ fn group_scene_draw_items(
     collect_meta: bool,
 ) -> Result<GroupedSceneItems> {
     gpu.prefetch_scene_models(device, assets, &scene.prefetch_manifest.mdls)?;
+    assets.clear_mdl_staging();
     let mut grouped: BTreeMap<RawBatchKey, Vec<BatchInstance>> = BTreeMap::new();
     let mut default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>> = HashMap::new();
     for (path, raw) in &scene.procedural_models {

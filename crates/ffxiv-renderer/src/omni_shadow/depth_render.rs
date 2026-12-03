@@ -98,7 +98,7 @@ impl CasterFilter {
 }
 
 #[derive(Default)]
-pub(super) struct ShadowBindCache {
+pub(crate) struct ShadowBindCache {
     rs_two_sided: Option<bool>,
     cutout: bool,
     layout: usize,
@@ -111,16 +111,17 @@ pub(super) struct ShadowBindCache {
 }
 
 impl ShadowBindCache {
-    pub(super) fn bind_batch(
+    pub(crate) fn bind_batch(
         &mut self,
         ctx: &ID3D11DeviceContext,
         shaders: &ShaderCache,
         rs_shadow_back: &ID3D11RasterizerState,
         rs_shadow_none: &ID3D11RasterizerState,
         batch: &PreparedBatch,
+        two_sided: bool,
     ) {
-        if self.rs_two_sided != Some(batch.local_shadow_two_sided) {
-            let rs = if batch.local_shadow_two_sided {
+        if self.rs_two_sided != Some(two_sided) {
+            let rs = if two_sided {
                 rs_shadow_none
             } else {
                 rs_shadow_back
@@ -129,7 +130,7 @@ impl ShadowBindCache {
             unsafe {
                 ctx.RSSetState(rs);
             }
-            self.rs_two_sided = Some(batch.local_shadow_two_sided);
+            self.rs_two_sided = Some(two_sided);
         }
 
         let cutout_setup = if batch.uses_discard {
@@ -211,7 +212,7 @@ impl ShadowBindCache {
         }
     }
 
-    pub(super) fn finish(&mut self, ctx: &ID3D11DeviceContext, shaders: &ShaderCache) {
+    pub(crate) fn finish(&mut self, ctx: &ID3D11DeviceContext, shaders: &ShaderCache) {
         if self.cutout {
             // SAFETY: Restoring depth-only VS and unbinding PS/SRV[0] leaves the context clean.
             unsafe {
@@ -333,6 +334,7 @@ pub(super) fn render_depth_face(
             state.rs_shadow_back,
             state.rs_shadow_none,
             batch,
+            batch.local_shadow_two_sided,
         );
 
         let active = &indices[cand_len..];

@@ -58,30 +58,19 @@ impl Renderer {
         if !options.scene.enable_vfx || !self.vfx.has_bucket(bucket) {
             return Ok(());
         }
-        let hiz_opt = if use_hiz {
-            Some(&self.scene_gpu.hiz)
-        } else {
-            None
-        };
-        unbind_ps_srvs(&self.gpu.ctx);
         if !options.scene.legacy_vfx_hlsl
             && self.vfx.bucket_has_visible_hdr_copy(
                 bucket,
                 camera.pos,
                 frustum,
-                hiz_opt,
+                use_hiz.then_some(&self.scene_gpu.hiz),
                 options.scene.show_furniture,
                 level_scale,
             )
         {
-            // SAFETY: The matching full-resolution HDR copy is distinct from the HDR color target;
-            // output and PS input bindings are removed before copying.
-            unsafe {
-                self.gpu.ctx.OMSetRenderTargets(None, None);
-                self.gpu
-                    .ctx
-                    .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-            }
+            self.ensure_hdr_copy_synced();
+        } else {
+            unbind_ps_srvs(&self.gpu.ctx);
         }
         let dsv: Option<&ID3D11DepthStencilView> =
             bind_depth.then_some(&self.gpu.targets.depth_dsv);
@@ -117,7 +106,7 @@ impl Renderer {
             .flatten()
             .map(|srv| (srv, camera.near, 1.0 / DOF_COC_LUT_RANGE));
         use crate::renderer::vfx::VfxRenderFrame;
-        self.scratch.last_draw_calls += self.vfx.render(&VfxRenderFrame {
+        let vfx_draws = self.vfx.render(&VfxRenderFrame {
             device: &self.gpu.device,
             ctx: &self.gpu.ctx,
             camera_pos: camera.pos,
@@ -125,7 +114,7 @@ impl Renderer {
             vp_mat: proj * view,
             proj,
             frustum,
-            hiz: hiz_opt,
+            hiz: use_hiz.then_some(&self.scene_gpu.hiz),
             cam_near: camera.near,
             cam_far: camera.far,
             width: w,
@@ -156,6 +145,10 @@ impl Renderer {
             bucket_filter: Some(bucket),
             dof_lut_override,
         })?;
+        self.scratch.last_draw_calls += vfx_draws;
+        if vfx_draws > 0 && !set_viewport {
+            self.scratch.hdr_copy_dirty = true;
+        }
         if unbind_after {
             unbind_ps_srvs(&self.gpu.ctx);
             // SAFETY: The requested post-bucket unbind detaches its writable target so later passes can

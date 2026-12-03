@@ -15,6 +15,7 @@ mod recovery;
 mod trash;
 
 pub(crate) use self::io::strip_preset_ext;
+pub use self::recovery::{hold_recovery_in_root, write_autosave_to_root};
 
 pub(super) const INDEX_FILE: &str = "index.json";
 pub(super) const INDEX_STALE: &str = ".index-outdated";
@@ -130,6 +131,7 @@ pub struct PresetRepository {
     pub(super) entries: HashMap<PresetId, PresetSummary>,
     pub(super) autosave_generation: String,
     pub(super) index_warning: Option<String>,
+    pub(super) revision: u64,
 }
 
 impl PresetRepository {
@@ -141,9 +143,14 @@ impl PresetRepository {
             entries: HashMap::new(),
             autosave_generation: recovery::generation(),
             index_warning: None,
+            revision: 1,
         };
         repo.refresh_index()?;
         Ok(repo)
+    }
+
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn root(&self) -> &Path {

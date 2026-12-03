@@ -8,9 +8,9 @@ mod submission;
 pub use bank::ShadowChanges;
 pub(super) use bank::{OmniShadowBank, ShadowScene};
 pub use depth_render::CasterFilter;
+pub(crate) use depth_render::ShadowBindCache;
 use depth_render::{
-    ShadowBindCache, ShadowFaceState, collect_light_candidate_batches, create_depth_target,
-    render_depth_face,
+    ShadowFaceState, collect_light_candidate_batches, create_depth_target, render_depth_face,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) use math::plane_shadow_half_extent;

@@ -396,6 +396,10 @@ impl Renderer {
         tier1::apply_set_transform(self, owner, new_world, teleport);
     }
 
+    pub fn set_owner_transforms_batch(&mut self, updates: &[(OwnerTag, Mat4, bool)]) {
+        tier1::apply_set_transforms_batch(self, updates);
+    }
+
     pub fn set_owner_hidden(&mut self, owner: OwnerTag, hidden: bool) {
         tier1::apply_set_hidden(self, owner, hidden);
     }
@@ -412,6 +416,10 @@ impl Renderer {
         splice::remove_owner(self, owner)
     }
 
+    pub fn remove_owners_batch(&mut self, owners: &[OwnerTag]) -> usize {
+        splice::remove_owners_batch(self, owners)
+    }
+
     pub fn replace_scene(&mut self, assets: &mut GameAssets, scene: Scene) -> Result<()> {
         let result = splice::replace_scene(self, assets, scene);
         self.finish_dynamic_edit(assets, result)
@@ -422,6 +430,22 @@ impl Renderer {
     ) -> Option<(&LightClipTable, &mut HashMap<String, MdlQuickMeta>)> {
         let rt = self.scene_gpu.dynamic_scene.as_mut()?;
         Some((&rt.light_clips, &mut rt.mdl_meta_cache))
+    }
+
+    pub fn take_mdl_meta_cache(&mut self) -> HashMap<String, MdlQuickMeta> {
+        self.scene_gpu
+            .dynamic_scene
+            .as_mut()
+            .map(|rt| std::mem::take(&mut rt.mdl_meta_cache))
+            .unwrap_or_default()
+    }
+
+    pub fn restore_mdl_meta_cache(&mut self, cache: HashMap<String, MdlQuickMeta>) {
+        if let Some(rt) = self.scene_gpu.dynamic_scene.as_mut()
+            && rt.mdl_meta_cache.is_empty()
+        {
+            rt.mdl_meta_cache = cache;
+        }
     }
 
     pub fn collect_pickable_batch_instances(

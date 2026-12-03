@@ -122,31 +122,35 @@ impl EditorRuntime {
         }
         let exclude = [SceneOwner::Placed(id)];
         let pos = Vec3::from_array(obj_pos);
-        let snapped =
-            compute_nearby_wall_snap(pos, obj_rot, WALL_AUTO_ATTACH_MAX_DIST, |origin, dir| {
-                let shell_hit = self
-                    .live
-                    .shell_collision()
-                    .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
-                    .map(|h| (h.point, h.normal, h.distance));
-                let mesh_hit = self
-                    .live
-                    .surface_raycast_front_face(
-                        renderer,
-                        assets,
+        let search_pad = Vec3::splat(WALL_AUTO_ATTACH_MAX_DIST + 0.5);
+        let snapped = self.live.with_nearby_front_face_candidates(
+            renderer,
+            assets,
+            pos - search_pad,
+            pos + search_pad,
+            options.scene.show_furniture,
+            |shell_collision, candidates, meshes| {
+                compute_nearby_wall_snap(pos, obj_rot, WALL_AUTO_ATTACH_MAX_DIST, |origin, dir| {
+                    let shell_hit = shell_collision
+                        .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
+                        .map(|h| (h.point, h.normal, h.distance));
+                    let mesh_hit = crate::editor::picking::surface_raycast_front_face(
                         &PickRay { origin, dir },
+                        candidates,
+                        meshes,
                         &exclude,
-                        options.scene.show_furniture,
                     )
                     .filter(|h| h.t <= WALL_AUTO_ATTACH_MAX_DIST && h.world_normal.y.abs() < 0.25)
                     .map(|h| (h.world_pos, h.world_normal, h.t));
-                match (shell_hit, mesh_hit) {
-                    (Some(a), Some(b)) => Some(if a.2 <= b.2 { a } else { b }),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
-            })?;
+                    match (shell_hit, mesh_hit) {
+                        (Some(a), Some(b)) => Some(if a.2 <= b.2 { a } else { b }),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                })
+            },
+        )?;
         (!self
             .check_object_shell_collision(ZoneScope::Interior, obj_catalog_id, snapped)
             .is_colliding())
@@ -217,6 +221,7 @@ impl EditorRuntime {
 
     pub(in crate::window) fn save_active_preset(&mut self) {
         let lang = self.ui_state.prefs.ui_lang;
+        self.library.autosave_worker.flush();
         if self.ui_state.modals.recovery_prompt.is_some()
             && let Err(err) = self
                 .library
@@ -228,21 +233,38 @@ impl EditorRuntime {
             return;
         }
         let now_unix = current_unix_seconds();
-        let confirmed = self
-            .gesture_checkpoint
-            .as_mut()
-            .unwrap_or(&mut self.session);
-        match self.library.repo.save_with_catalog(
-            &mut confirmed.document,
-            self.assets.catalog.as_deref(),
-            now_unix,
-        ) {
-            Ok(_) => {
-                confirmed.mark_saved();
-                if let Some(checkpoint) = &self.gesture_checkpoint {
-                    self.session.document.meta = checkpoint.document.meta.clone();
-                    self.session.mark_saved();
+        let save_result = if self.session.history.gesture_active() {
+            match self
+                .session
+                .history
+                .confirmed_document_snapshot(&self.session.document)
+            {
+                Ok(snap) => {
+                    let mut confirmed = snap.into_owned();
+                    self.library
+                        .repo
+                        .save_with_catalog(&mut confirmed, self.assets.catalog.as_deref(), now_unix)
+                        .map(|_| {
+                            self.session.document.meta = confirmed.meta;
+                            self.session.mark_saved();
+                        })
                 }
+                Err(err) => Err(err),
+            }
+        } else {
+            self.library
+                .repo
+                .save_with_catalog(
+                    &mut self.session.document,
+                    self.assets.catalog.as_deref(),
+                    now_unix,
+                )
+                .map(|_| {
+                    self.session.mark_saved();
+                })
+        };
+        match save_result {
+            Ok(()) => {
                 self.library
                     .autosave
                     .reset(self.session.history.current_revision());

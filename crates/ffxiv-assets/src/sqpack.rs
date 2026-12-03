@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use physis::Platform;
-use physis::repository::{Category, Repository};
-use physis::sqpack::{IndexType, SqPackData};
+use physis::repository::Category;
+use physis::sqpack::SqPackData;
 
 use crate::bytes::jamcrc_lower;
 
@@ -341,29 +341,96 @@ impl LoadedIndex {
 }
 
 type IndexBucketKey = (usize, u8);
-type LoadedIndexCache = HashMap<IndexBucketKey, Arc<Vec<LoadedIndex>>>;
 type DiscoveredIndexMap = HashMap<IndexBucketKey, Vec<(u8, bool, PathBuf)>>;
+
+struct IndexBucket {
+    paths: Vec<PathBuf>,
+    loaded: OnceLock<Vec<LoadedIndex>>,
+}
 
 /// Thread-safe, O(log N) binary-search SqPack reader with cached index discovery and buffered I/O.
 pub struct FastSqPack {
     platform: Platform,
     repo_names: Vec<String>,
-    pub(crate) discovered: HashMap<IndexBucketKey, Vec<PathBuf>>,
-    loaded: RwLock<LoadedIndexCache>,
+    buckets: HashMap<IndexBucketKey, IndexBucket>,
+}
+
+fn discover_sqpack_repos(sqpack_dir: &Path) -> Vec<(u8, String)> {
+    let mut expansions: Vec<(u8, String)> = Vec::new();
+    let mut has_ffxiv = false;
+    if let Ok(entries) = fs::read_dir(sqpack_dir) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("ffxiv") {
+                has_ffxiv = true;
+            } else if let Some(rest) = name.strip_prefix("ex").or_else(|| name.strip_prefix("EX"))
+                && let Ok(exp_id) = rest.parse::<u8>()
+                && exp_id > 0
+            {
+                expansions.push((exp_id, name.to_ascii_lowercase()));
+            }
+        }
+    }
+    expansions.sort_unstable_by_key(|&(id, _)| id);
+    let mut repos = Vec::with_capacity(1 + expansions.len());
+    if has_ffxiv {
+        repos.push((0u8, "ffxiv".to_string()));
+    }
+    repos.extend(expansions);
+    repos
+}
+
+fn parse_win32_index_name(name: &str, expected_repo: u8) -> Option<(u8, u8, bool)> {
+    let dot_pos = name.find('.')?;
+    if dot_pos != 6 {
+        return None;
+    }
+    let suffix = &name[dot_pos..];
+    let is_index2 = if suffix.eq_ignore_ascii_case(".win32.index2") {
+        true
+    } else if suffix.eq_ignore_ascii_case(".win32.index") {
+        false
+    } else {
+        return None;
+    };
+    let cat_id = u8::from_str_radix(&name[0..2], 16).ok()?;
+    let _ = u8_to_category(cat_id)?;
+    let repo_id = u8::from_str_radix(&name[2..4], 16).ok()?;
+    if repo_id != expected_repo {
+        return None;
+    }
+    let chunk = u8::from_str_radix(&name[4..6], 16).ok()?;
+    Some((cat_id, chunk, is_index2))
 }
 
 impl FastSqPack {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn without_repositories_for_test(&self) -> Self {
-        Self::new(Path::new("."), &[], self.platform)
+        Self {
+            platform: self.platform,
+            repo_names: Vec::new(),
+            buckets: HashMap::new(),
+        }
     }
 
-    pub fn new(game_dir: &Path, repositories: &[Repository], platform: Platform) -> Self {
-        let repo_names: Vec<String> = repositories.iter().map(|r| r.name.clone()).collect();
+    pub fn open_game_dir(game_dir: &Path) -> Self {
+        let sqpack_dir = game_dir.join("sqpack");
+        let repos = discover_sqpack_repos(&sqpack_dir);
+        let mut repo_names = Vec::with_capacity(repos.len());
         let mut discovered: DiscoveredIndexMap = HashMap::new();
 
-        for (repo_idx, repo) in repositories.iter().enumerate() {
-            let repo_dir = game_dir.join("sqpack").join(&repo.name);
+        for (repo_idx, (repo_id, repo_name)) in repos.into_iter().enumerate() {
+            let repo_dir = sqpack_dir.join(&repo_name);
+            repo_names.push(repo_name);
             let Ok(entries) = fs::read_dir(&repo_dir) else {
                 continue;
             };
@@ -372,30 +439,7 @@ impl FastSqPack {
                 let Some(name) = name_os.to_str() else {
                     continue;
                 };
-                let (is_index2, index_type) = if name.ends_with(".index2") {
-                    (true, IndexType::Index2)
-                } else if name.ends_with(".index") {
-                    (false, IndexType::Index1)
-                } else {
-                    continue;
-                };
-                let Some(dot_pos) = name.find('.') else {
-                    continue;
-                };
-                if dot_pos < 6 {
-                    continue;
-                }
-                let Ok(cat_id) = u8::from_str_radix(&name[0..2], 16) else {
-                    continue;
-                };
-                let Some(cat) = u8_to_category(cat_id) else {
-                    continue;
-                };
-                let Ok(chunk) = name[4..dot_pos].parse::<u8>() else {
-                    continue;
-                };
-                let expected = repo.index_filename(chunk, cat, index_type);
-                if name.eq_ignore_ascii_case(&expected) {
+                if let Some((cat_id, chunk, is_index2)) = parse_win32_index_name(name, repo_id) {
                     discovered.entry((repo_idx, cat_id)).or_default().push((
                         chunk,
                         is_index2,
@@ -405,20 +449,34 @@ impl FastSqPack {
             }
         }
 
-        let discovered_paths = discovered
+        let buckets = discovered
             .into_iter()
             .map(|(k, mut list)| {
                 list.sort_by_key(|&(chunk, is_idx2, _)| (chunk, is_idx2));
-                (k, list.into_iter().map(|(_, _, p)| p).collect())
+                let paths = list.into_iter().map(|(_, _, p)| p).collect();
+                (
+                    k,
+                    IndexBucket {
+                        paths,
+                        loaded: OnceLock::new(),
+                    },
+                )
             })
             .collect();
 
         Self {
-            platform,
+            platform: Platform::Win32,
             repo_names,
-            discovered: discovered_paths,
-            loaded: RwLock::new(HashMap::new()),
+            buckets,
         }
+    }
+
+    pub fn discovered_bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
+    pub fn repository_count(&self) -> usize {
+        self.repo_names.len()
     }
 
     pub fn new_reader_pool(&self) -> SqPackReaderPool {
@@ -441,19 +499,20 @@ impl FastSqPack {
         Some((repo_idx, cat))
     }
 
-    fn get_or_load_bucket(&self, key: (usize, u8)) -> Option<Arc<Vec<LoadedIndex>>> {
-        if let Ok(guard) = self.loaded.read()
-            && let Some(bucket) = guard.get(&key)
-        {
-            return Some(Arc::clone(bucket));
-        }
-        let paths = self.discovered.get(&key)?;
-        let parsed: Vec<LoadedIndex> = paths.iter().filter_map(|p| LoadedIndex::parse(p)).collect();
-        let arc = Arc::new(parsed);
-        if let Ok(mut guard) = self.loaded.write() {
-            return Some(Arc::clone(guard.entry(key).or_insert(arc)));
-        }
-        Some(arc)
+    fn get_or_load_bucket(&self, key: (usize, u8)) -> Option<&[LoadedIndex]> {
+        let bucket = self.buckets.get(&key)?;
+        Some(
+            bucket
+                .loaded
+                .get_or_init(|| {
+                    bucket
+                        .paths
+                        .iter()
+                        .filter_map(|p| LoadedIndex::parse(p))
+                        .collect()
+                })
+                .as_slice(),
+        )
     }
 
     pub fn locate(&self, path: &str) -> Option<SqPackLocation> {

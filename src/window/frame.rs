@@ -28,11 +28,13 @@ pub(super) fn update_input(
     window: &NativeWindow,
     _renderer: &Renderer,
     dt: f32,
-) {
+) -> bool {
+    let mut cam_moved = false;
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     if let Some(dropped) = state.pending_dropped_ref.take() {
         let dev = _renderer.present_ui_targets().0;
         state.debug_compare.load_ref_image(dev, &dropped);
+        cam_moved = true;
     }
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     state
@@ -68,12 +70,16 @@ pub(super) fn update_input(
             is_exterior,
             camera_keys,
         );
-        if moved && state.editor.active_ghost().is_some() {
-            state.editor.mark_ghost_hover_dirty();
+        if moved {
+            cam_moved = true;
+            if state.editor.active_ghost().is_some() {
+                state.editor.mark_ghost_hover_dirty();
+            }
         }
     } else {
         state.sprint.reset();
     }
+    cam_moved
 }
 
 pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, screenshot_dir: &Path) {
@@ -486,27 +492,95 @@ fn handle_debug_compare_request(
     }
 }
 
-pub(super) fn pace(state: &WindowState, frame_start: Instant) {
-    let target_fps = if !state.window_active && state.limit_inactive_fps {
-        Some(15u32)
-    } else if state.options.scene.max_fps > 0 {
-        Some(state.options.scene.max_fps)
-    } else {
-        None
-    };
-    if let Some(fps) = target_fps {
+pub(super) struct FramePacer {
+    timer: usize,
+}
+
+impl FramePacer {
+    pub(super) fn new() -> Self {
+        use windows::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, CreateWaitableTimerW,
+            TIMER_ALL_ACCESS,
+        };
+        // SAFETY: Null security/name parameters allocate an unnamed private waitable timer owned by this struct.
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+            .or_else(|_| CreateWaitableTimerW(None, false, None))
+        };
+        let timer = handle
+            .ok()
+            .filter(|h| !h.is_invalid() && !h.0.is_null())
+            .map_or(0, |h| h.0 as usize);
+        Self { timer }
+    }
+
+    pub(super) fn pace(&self, state: &WindowState, frame_start: Instant) {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObjectEx};
+
+        let target_fps = if !state.window_active && state.limit_inactive_fps {
+            Some(15u32)
+        } else if state.options.scene.max_fps > 0 {
+            Some(state.options.scene.max_fps)
+        } else {
+            None
+        };
+        let Some(fps) = target_fps else {
+            return;
+        };
         let target = Duration::from_secs_f64(1.0 / f64::from(fps));
-        loop {
-            let elapsed = frame_start.elapsed();
-            if elapsed >= target {
-                break;
-            }
-            let rem = target - elapsed;
-            if rem > Duration::from_millis(3) {
-                std::thread::sleep(rem - Duration::from_millis(2));
-            } else {
-                std::hint::spin_loop();
+        let elapsed = frame_start.elapsed();
+        let Some(rem) = target.checked_sub(elapsed) else {
+            return;
+        };
+        if rem < Duration::from_micros(250) {
+            return;
+        }
+        if self.timer != 0 {
+            let ticks_100ns = -((rem.as_nanos() / 100).max(1) as i64);
+            let timeout_ms = (rem.as_millis() as u32).saturating_add(2);
+            let handle = HANDLE(self.timer as *mut _);
+            // SAFETY: `self.timer` is a live waitable timer handle owned until Drop and `ticks_100ns` is stack local.
+            unsafe {
+                if SetWaitableTimer(handle, &ticks_100ns, 0, None, None, false).is_ok() {
+                    let _ = WaitForSingleObjectEx(handle, timeout_ms, false);
+                    return;
+                }
             }
         }
+        if rem > Duration::from_millis(2) {
+            std::thread::sleep(rem - Duration::from_millis(1));
+        }
     }
+}
+
+impl Drop for FramePacer {
+    fn drop(&mut self) {
+        if self.timer != 0 {
+            // SAFETY: `self.timer` was returned by CreateWaitableTimer{Ex}W and is closed once here.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(self.timer as *mut _),
+                );
+            }
+            self.timer = 0;
+        }
+    }
+}
+
+pub(super) fn wait_idle_or_input(wait_ms: u32) -> bool {
+    use windows::Win32::Foundation::WAIT_TIMEOUT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
+    };
+    // SAFETY: Empty handle slice waits only on the UI thread's Win32 message queue or `wait_ms` timeout.
+    let res = unsafe {
+        MsgWaitForMultipleObjectsEx(None, wait_ms.max(1), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+    };
+    res == WAIT_TIMEOUT
 }

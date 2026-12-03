@@ -127,7 +127,8 @@ impl Renderer {
         &mut self,
         frame: &FrameInputs<'_>,
         use_bank1_filter: bool,
-    ) -> Vec<PreparedLocalLight> {
+    ) {
+        self.scratch.local_lights_scratch.clear();
         let FrameInputs {
             camera,
             frustum,
@@ -161,10 +162,9 @@ impl Renderer {
         let bank1_water = use_bank1_filter.then_some(&self.omni_shadows.light_cache.bank1_water);
         let bank1_scissor = bank1_water.and_then(|wb| wb.scissor);
         if use_bank1_filter && bank1_scissor.is_none() {
-            return Vec::new();
+            return;
         }
 
-        let mut visible = Vec::with_capacity(self.scene_gpu.scene_lights.len().min(64));
         for (light_idx, l) in self.scene_gpu.scene_lights.iter().enumerate() {
             if !l.visible || (l.from_furniture && !options.scene.show_furniture) {
                 continue;
@@ -242,7 +242,7 @@ impl Renderer {
                 scissor = clipped;
             }
 
-            visible.push(PreparedLocalLight {
+            self.scratch.local_lights_scratch.push(PreparedLocalLight {
                 light_idx,
                 l_scale,
                 vol_mesh,
@@ -251,7 +251,5 @@ impl Renderer {
                 scissor,
             });
         }
-
-        visible
     }
 }

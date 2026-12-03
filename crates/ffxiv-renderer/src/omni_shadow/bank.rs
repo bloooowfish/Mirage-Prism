@@ -1,9 +1,8 @@
 use super::refresh::RefreshQueue;
 use super::selection::{
-    DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, assign_ranked_preserving_fading,
+    DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, RankHysteresis, assign_ranked_preserving_fading,
     light_includes_furniture_casters, meets_retail_shadow_intensity_cutoff,
-    rank_visible_shadow_candidates_for_env, rank_visible_shadow_candidates_with_hysteresis,
-    select_dynamic_shadow_slots,
+    rank_visible_shadow_candidates_into, select_dynamic_shadow_slots,
 };
 use super::submission::ShadowWriter;
 use super::*;
@@ -208,6 +207,8 @@ pub struct OmniShadowBank {
     last_plane_day: Option<bool>,
     revision: u64,
     indices: Vec<usize>,
+    rank_candidates_scratch: Vec<(usize, f32)>,
+    ranked_scratch: Vec<usize>,
     pub(crate) light_cache: LocalLightGeomCache,
     #[cfg(any(test, feature = "test-hooks"))]
     last_bake_count: usize,
@@ -235,6 +236,8 @@ impl OmniShadowBank {
             last_plane_day: None,
             revision: 0,
             indices: Vec::new(),
+            rank_candidates_scratch: Vec::with_capacity(MAX_OMNI_SHADOWS * 2),
+            ranked_scratch: Vec::with_capacity(MAX_OMNI_SHADOWS),
             light_cache: LocalLightGeomCache::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             last_bake_count: 0,
@@ -363,16 +366,11 @@ impl OmniShadowBank {
                 .last_camera
                 .is_none_or(|prev| prev.distance_squared(scene.camera) > 2.5 * 2.5);
             let allow_fade_out = !(full || scene.synthetic || camera_jumped);
-            let ranked = if !allow_fade_out {
-                rank_visible_shadow_candidates_for_env(
-                    scene.lights,
-                    scene.camera,
-                    scene.show_furniture,
-                    scene.env,
-                )
+            let mut active_owners = [None; MAX_OMNI_SHADOWS];
+            let mut tier0_owners = [None; 4];
+            let hysteresis = if !allow_fade_out {
+                RankHysteresis::default()
             } else {
-                let mut active_owners = [None; MAX_OMNI_SHADOWS];
-                let mut tier0_owners = [None; 4];
                 let mut tier0_len = 0usize;
                 for (idx, slot) in self.slots.iter().enumerate() {
                     if let Some(a) = slot.assignment.filter(|a| a.selected) {
@@ -383,19 +381,25 @@ impl OmniShadowBank {
                         }
                     }
                 }
-                rank_visible_shadow_candidates_with_hysteresis(
-                    scene.lights,
-                    scene.camera,
-                    scene.show_furniture,
-                    &active_owners,
-                    &tier0_owners,
-                    Some(scene.env),
-                )
+                RankHysteresis {
+                    prev_active: &active_owners,
+                    prev_tier0: &tier0_owners,
+                }
             };
+            rank_visible_shadow_candidates_into(
+                scene.lights,
+                scene.camera,
+                scene.show_furniture,
+                &hysteresis,
+                Some(scene.env),
+                &mut self.rank_candidates_scratch,
+                &mut self.ranked_scratch,
+            );
             let owners = self.slots.each_ref().map(|s| s.assignment.map(|a| a.light));
-            let fading_locks = self.build_fading_locks(&scene, &ranked, allow_fade_out);
+            let fading_locks =
+                self.build_fading_locks(&scene, &self.ranked_scratch, allow_fade_out);
             let (layout, deferred) =
-                assign_ranked_preserving_fading(&ranked, &owners, &fading_locks);
+                assign_ranked_preserving_fading(&self.ranked_scratch, &owners, &fading_locks);
             self.layout = layout;
             self.has_deferred_candidates = deferred;
         }
@@ -705,6 +709,14 @@ impl OmniShadowBank {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn last_bake_count(&self) -> usize {
         self.last_bake_count
+    }
+
+    pub fn has_pending_refresh_or_fades(&self) -> bool {
+        self.refresh.next().is_some()
+            || self
+                .slots
+                .iter()
+                .any(|s| s.assignment.is_some_and(|a| a.fade < 1.0))
     }
 
     #[cfg(any(test, feature = "test-hooks"))]

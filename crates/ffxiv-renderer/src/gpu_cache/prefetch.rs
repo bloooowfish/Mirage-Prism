@@ -8,18 +8,20 @@ use windows::Win32::Graphics::Direct3D11::{
 
 use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{NodePass, ShpkPackage};
-use crate::assets::{GameAssets, SqPackLocation, normalize_path};
+use crate::assets::{GameAssets, SqPackLocation, global_worker_pool, normalize_path};
+use crate::renderer::d3d_helpers::{create_ps_from_bc, create_vs_from_bc};
 use crate::renderer::shaders::ShaderCache;
 
 use super::material_select::{select_material_passes, shpk_full_path};
 use super::textures::{Decoded2dTex, create_2d_tex_from_bytes};
 use super::{GpuCache, GpuModel, create_gpu_model_from_bytes};
 
-fn prefetch_worker_count(item_count: usize) -> usize {
-    let hw = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(8);
-    hw.min(item_count.max(1))
+fn sort_jobs_by_sqpack_loc<T>(jobs: &mut [(usize, T, Option<SqPackLocation>)]) {
+    jobs.sort_by(|a, b| {
+        let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
+    });
 }
 
 #[derive(Default)]
@@ -98,23 +100,16 @@ fn prefetch_mtrl_files(
             (i, p, loc)
         })
         .collect();
-    jobs.sort_by(|a, b| {
-        let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-        let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
-    });
-    let workers = prefetch_worker_count(jobs.len());
-    let chunk_size = jobs.len().div_ceil(workers);
-    let mut parsed_mtrls: Vec<(usize, String, Result<MtrlFile>)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for chunk in jobs.chunks(chunk_size) {
-            handles.push(s.spawn(move || {
-                let mut pool = fast.new_reader_pool();
-                let mut out = Vec::with_capacity(chunk.len());
-                for (orig_idx, path, loc) in chunk {
+    sort_jobs_by_sqpack_loc(&mut jobs);
+    let fast_ref = Arc::clone(fast);
+    let mut parsed_mtrls: Vec<(usize, String, Result<MtrlFile>)> =
+        global_worker_pool().map_chunks(jobs, move |chunk, pool| {
+            chunk
+                .into_iter()
+                .map(|(orig_idx, path, loc)| {
                     let res = match loc {
-                        Some(loc) => fast
-                            .read_location(loc, &mut pool)
+                        Some(loc) => fast_ref
+                            .read_location(&loc, pool)
                             .with_context(|| format!("Reading MTRL {path}"))
                             .and_then(|bytes| {
                                 MtrlFile::parse(&bytes)
@@ -122,17 +117,10 @@ fn prefetch_mtrl_files(
                             }),
                         None => Err(anyhow!("Reading MTRL {path}: not found")),
                     };
-                    out.push((*orig_idx, path.clone(), res));
-                }
-                out
-            }));
-        }
-        let mut all = Vec::with_capacity(jobs.len());
-        for h in handles {
-            all.extend(h.join().expect("MTRL prefetch worker panicked"));
-        }
-        all
-    });
+                    (orig_idx, path, res)
+                })
+                .collect()
+        });
     parsed_mtrls.sort_by_key(|(idx, _, _)| *idx);
     let mut out = Vec::with_capacity(parsed_mtrls.len());
     for (_, path, res) in parsed_mtrls {
@@ -148,31 +136,34 @@ fn prefetch_shpk_files(
     if unique_shpks.is_empty() {
         return Ok(Vec::new());
     }
-    let workers = prefetch_worker_count(unique_shpks.len());
-    let chunk_size = unique_shpks.len().div_ceil(workers);
-    let mut loaded: Vec<(usize, String, Result<ShpkPackage>)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for (ci, chunk) in unique_shpks.chunks(chunk_size).enumerate() {
-            let base_idx = ci * chunk_size;
-            handles.push(s.spawn(move || {
-                let mut pool = fast.new_reader_pool();
-                let mut out = Vec::with_capacity(chunk.len());
-                for (off, path) in chunk.iter().enumerate() {
-                    let res = fast
-                        .read_with_pool(&normalize_path(path), &mut pool)
-                        .with_context(|| format!("Reading ShPk {path}"))
-                        .and_then(|bytes| ShpkPackage::parse_shared(path, Arc::from(bytes)));
-                    out.push((base_idx + off, path.clone(), res));
-                }
-                out
-            }));
-        }
-        let mut all = Vec::with_capacity(unique_shpks.len());
-        for h in handles {
-            all.extend(h.join().expect("ShPk prefetch worker panicked"));
-        }
-        all
-    });
+    let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique_shpks
+        .into_iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let loc = fast.locate(&normalize_path(&path));
+            (i, path, loc)
+        })
+        .collect();
+    sort_jobs_by_sqpack_loc(&mut jobs);
+    let fast_ref = Arc::clone(fast);
+    let mut loaded: Vec<(usize, String, Result<ShpkPackage>)> =
+        global_worker_pool().map_chunks(jobs, move |chunk, pool| {
+            chunk
+                .into_iter()
+                .map(|(orig_idx, path, loc)| {
+                    let res = match loc {
+                        Some(loc) => fast_ref
+                            .read_location(&loc, pool)
+                            .with_context(|| format!("Reading ShPk {path}")),
+                        None => fast_ref
+                            .read_with_pool(&normalize_path(&path), pool)
+                            .with_context(|| format!("Reading ShPk {path}")),
+                    }
+                    .and_then(|bytes| ShpkPackage::parse_shared(&path, Arc::from(bytes)));
+                    (orig_idx, path, res)
+                })
+                .collect()
+        });
     loaded.sort_by_key(|(idx, _, _)| *idx);
     let mut out = Vec::with_capacity(loaded.len());
     for (_, path, res) in loaded {
@@ -181,13 +172,20 @@ fn prefetch_shpk_files(
     Ok(out)
 }
 
-fn create_vs_batch(
+enum PrefetchedStageShader {
+    Vs(String, u32, ID3D11VertexShader),
+    Ps(String, u32, ID3D11PixelShader),
+}
+
+fn create_stage_shaders_batch(
     device: &ID3D11Device,
     shaders: &ShaderCache,
-    jobs: Vec<(String, u32)>,
-) -> Result<Vec<(String, u32, ID3D11VertexShader)>> {
-    let mut out = Vec::with_capacity(jobs.len());
-    for (shpk_path, vs_idx) in jobs {
+    vs_jobs: Vec<(String, u32)>,
+    ps_jobs: Vec<(String, u32)>,
+) -> Result<Vec<PrefetchedStageShader>> {
+    let mut raw_jobs: Vec<(String, bool, u32, Vec<u8>)> =
+        Vec::with_capacity(vs_jobs.len() + ps_jobs.len());
+    for (shpk_path, vs_idx) in vs_jobs {
         let pkg = shaders
             .get_shpk(&shpk_path)
             .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
@@ -195,27 +193,9 @@ fn create_vs_batch(
             .vertex_shaders
             .bytecode(vs_idx as usize)
             .ok_or_else(|| anyhow!("VS index {vs_idx} out of bounds in {shpk_path}"))?;
-        let mut vs = None;
-        // SAFETY: ID3D11Device::CreateVertexShader is free-threaded; bytecode slice stays live during creation.
-        unsafe {
-            device.CreateVertexShader(bc, None, Some(&mut vs))?;
-        }
-        out.push((
-            shpk_path,
-            vs_idx,
-            vs.ok_or_else(|| anyhow!("CreateVertexShader returned null"))?,
-        ));
+        raw_jobs.push((shpk_path, true, vs_idx, bc.to_vec()));
     }
-    Ok(out)
-}
-
-fn create_ps_batch(
-    device: &ID3D11Device,
-    shaders: &ShaderCache,
-    jobs: Vec<(String, u32)>,
-) -> Result<Vec<(String, u32, ID3D11PixelShader)>> {
-    let mut out = Vec::with_capacity(jobs.len());
-    for (shpk_path, ps_idx) in jobs {
+    for (shpk_path, ps_idx) in ps_jobs {
         let pkg = shaders
             .get_shpk(&shpk_path)
             .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
@@ -223,18 +203,28 @@ fn create_ps_batch(
             .pixel_shaders
             .bytecode(ps_idx as usize)
             .ok_or_else(|| anyhow!("PS index {ps_idx} out of bounds in {shpk_path}"))?;
-        let mut ps = None;
-        // SAFETY: ID3D11Device::CreatePixelShader is free-threaded; bytecode slice stays live during creation.
-        unsafe {
-            device.CreatePixelShader(bc, None, Some(&mut ps))?;
-        }
-        out.push((
-            shpk_path,
-            ps_idx,
-            ps.ok_or_else(|| anyhow!("CreatePixelShader returned null"))?,
-        ));
+        raw_jobs.push((shpk_path, false, ps_idx, bc.to_vec()));
     }
-    Ok(out)
+    if raw_jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dev = device.clone();
+    let results: Vec<Result<PrefetchedStageShader>> =
+        global_worker_pool().map_chunks(raw_jobs, move |chunk, _| {
+            chunk
+                .into_iter()
+                .map(|(shpk_path, is_vs, idx, bc)| {
+                    if is_vs {
+                        create_vs_from_bc(&dev, &bc, &shpk_path)
+                            .map(|vs| PrefetchedStageShader::Vs(shpk_path, idx, vs))
+                    } else {
+                        create_ps_from_bc(&dev, &bc, &shpk_path)
+                            .map(|ps| PrefetchedStageShader::Ps(shpk_path, idx, ps))
+                    }
+                })
+                .collect()
+        });
+    results.into_iter().collect()
 }
 
 impl GpuCache {
@@ -246,61 +236,70 @@ impl GpuCache {
     pub(crate) fn prefetch_scene_models(
         &mut self,
         device: &ID3D11Device,
-        assets: &GameAssets,
+        assets: &mut GameAssets,
         manifest: &[String],
     ) -> Result<()> {
         if manifest.is_empty() {
             return Ok(());
         }
+        let mut staged_jobs: Vec<(usize, String, Arc<[u8]>)> = Vec::new();
+        let mut disk_jobs: Vec<(usize, String, Option<SqPackLocation>)> = Vec::new();
         let fast = assets.fast_sqpack();
-        let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = manifest
+        for (orig_idx, path) in manifest
             .iter()
             .filter(|p| !self.models.contains_key(p.as_str()))
             .enumerate()
-            .map(|(orig_idx, path)| {
+        {
+            if let Some(bytes) = assets.take_staged_mdl(path) {
+                staged_jobs.push((orig_idx, path.clone(), bytes));
+            } else {
                 let loc = fast.locate(&normalize_path(path));
-                (orig_idx, path.clone(), loc)
-            })
-            .collect();
-        if jobs.is_empty() {
+                disk_jobs.push((orig_idx, path.clone(), loc));
+            }
+        }
+        if staged_jobs.is_empty() && disk_jobs.is_empty() {
             return Ok(());
         }
-        jobs.sort_by(|a, b| {
-            let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-            let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-            ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
-        });
 
-        let workers = prefetch_worker_count(jobs.len());
-        let chunk_size = jobs.len().div_ceil(workers);
-        let mut results: Vec<(usize, String, Result<GpuModel>)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for chunk in jobs.chunks(chunk_size) {
-                let fast_ref = &fast;
-                handles.push(s.spawn(move || {
-                    let mut pool = fast_ref.new_reader_pool();
-                    let mut out = Vec::with_capacity(chunk.len());
-                    for (orig_idx, path, loc) in chunk {
+        let mut results: Vec<(usize, String, Result<GpuModel>)> =
+            Vec::with_capacity(staged_jobs.len() + disk_jobs.len());
+
+        if !staged_jobs.is_empty() {
+            let dev = device.clone();
+            let staged_res = global_worker_pool().map_chunks(staged_jobs, move |chunk, _| {
+                chunk
+                    .into_iter()
+                    .map(|(orig_idx, path, bytes)| {
+                        let res = create_gpu_model_from_bytes(&dev, &path, &bytes);
+                        (orig_idx, path, res)
+                    })
+                    .collect()
+            });
+            results.extend(staged_res);
+        }
+
+        if !disk_jobs.is_empty() {
+            sort_jobs_by_sqpack_loc(&mut disk_jobs);
+            let dev = device.clone();
+            let fast_ref = Arc::clone(&fast);
+            let disk_res = global_worker_pool().map_chunks(disk_jobs, move |chunk, pool| {
+                chunk
+                    .into_iter()
+                    .map(|(orig_idx, path, loc)| {
                         let res = match loc {
                             Some(loc) => fast_ref
-                                .read_location(loc, &mut pool)
+                                .read_location(&loc, pool)
                                 .with_context(|| format!("Reading MDL {path}"))
-                                .and_then(|bytes| {
-                                    create_gpu_model_from_bytes(device, path, &bytes)
-                                }),
+                                .and_then(|bytes| create_gpu_model_from_bytes(&dev, &path, &bytes)),
                             None => Err(anyhow!("Reading MDL {path}: not found in SqPack")),
                         };
-                        out.push((*orig_idx, path.clone(), res));
-                    }
-                    out
-                }));
-            }
-            let mut all = Vec::with_capacity(jobs.len());
-            for h in handles {
-                all.extend(h.join().expect("MDL prefetch worker panicked"));
-            }
-            all
-        });
+                        (orig_idx, path, res)
+                    })
+                    .collect()
+            });
+            results.extend(disk_res);
+        }
+
         results.sort_by_key(|(idx, _, _)| *idx);
         let generation = self.bump_gen();
         for (_, path, res) in results {
@@ -335,42 +334,27 @@ impl GpuCache {
                 (orig_idx, path, loc)
             })
             .collect();
-        jobs.sort_by(|a, b| {
-            let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-            let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
-            ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
-        });
+        sort_jobs_by_sqpack_loc(&mut jobs);
 
-        let workers = prefetch_worker_count(jobs.len());
-        let chunk_size = jobs.len().div_ceil(workers);
-        let mut results: Vec<(usize, String, Result<Option<Decoded2dTex>>)> =
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
-                for chunk in jobs.chunks(chunk_size) {
-                    let fast_ref = &fast;
-                    handles.push(s.spawn(move || {
-                        let mut pool = fast_ref.new_reader_pool();
-                        let mut out = Vec::with_capacity(chunk.len());
-                        for (orig_idx, path, loc) in chunk {
-                            let res = match loc {
-                                Some(loc) => match fast_ref.read_location(loc, &mut pool) {
-                                    Ok(bytes) => {
-                                        create_2d_tex_from_bytes(device, path, &bytes).map(Some)
-                                    }
-                                    Err(_) => Ok(None),
-                                },
-                                None => Ok(None),
-                            };
-                            out.push((*orig_idx, path.clone(), res));
-                        }
-                        out
-                    }));
-                }
-                let mut all = Vec::with_capacity(jobs.len());
-                for h in handles {
-                    all.extend(h.join().expect("TEX prefetch worker panicked"));
-                }
-                all
+        let dev = device.clone();
+        let fast_ref = Arc::clone(&fast);
+        let mut results: Vec<(usize, String, Result<Option<Decoded2dTex>>)> = global_worker_pool()
+            .map_chunks(jobs, move |chunk, pool| {
+                chunk
+                    .into_iter()
+                    .map(|(orig_idx, path, loc)| {
+                        let res = match loc {
+                            Some(loc) => match fast_ref.read_location(&loc, pool) {
+                                Ok(bytes) => {
+                                    create_2d_tex_from_bytes(&dev, &path, &bytes).map(Some)
+                                }
+                                Err(_) => Ok(None),
+                            },
+                            None => Ok(None),
+                        };
+                        (orig_idx, path, res)
+                    })
+                    .collect()
             });
         results.sort_by_key(|(idx, _, _)| *idx);
         let generation = self.bump_gen();
@@ -465,25 +449,18 @@ impl GpuCache {
         let ps_jobs: Vec<(String, u32)> = targets.ps.into_iter().collect();
         let tex_paths: Vec<String> = targets.texs.into_iter().collect();
 
-        let (created_vs, created_ps) = std::thread::scope(|s| -> Result<_> {
-            let shaders_ref = &*shaders;
-            let vs_handle = s.spawn(move || create_vs_batch(device, shaders_ref, vs_jobs));
-            let ps_handle = s.spawn(move || create_ps_batch(device, shaders_ref, ps_jobs));
-            self.prefetch_textures(device, assets, &tex_paths)?;
-            let vs_res = vs_handle
-                .join()
-                .map_err(|_| anyhow!("VS creation worker panicked"))??;
-            let ps_res = ps_handle
-                .join()
-                .map_err(|_| anyhow!("PS creation worker panicked"))??;
-            Ok((vs_res, ps_res))
-        })?;
+        let created_shaders = create_stage_shaders_batch(device, shaders, vs_jobs, ps_jobs)?;
+        self.prefetch_textures(device, assets, &tex_paths)?;
 
-        for (shpk_path, vs_idx, vs) in created_vs {
-            shaders.insert_vs(shpk_path, vs_idx, vs);
-        }
-        for (shpk_path, ps_idx, ps) in created_ps {
-            shaders.insert_ps(shpk_path, ps_idx, ps);
+        for stage in created_shaders {
+            match stage {
+                PrefetchedStageShader::Vs(shpk_path, vs_idx, vs) => {
+                    shaders.insert_vs(shpk_path, vs_idx, vs);
+                }
+                PrefetchedStageShader::Ps(shpk_path, ps_idx, ps) => {
+                    shaders.insert_ps(shpk_path, ps_idx, ps);
+                }
+            }
         }
         Ok(())
     }

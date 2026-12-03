@@ -75,17 +75,19 @@ pub fn select_dynamic_shadow_slots(
     max_dynamic: usize,
 ) -> [bool; MAX_OMNI_SHADOWS] {
     let mut mask = [false; MAX_OMNI_SHADOWS];
-    let mut candidates: Vec<(usize, usize)> = layout
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, entry)| {
-            let (light_idx, rank) = (*entry)?;
-            let l = lights.get(light_idx)?;
-            l.char_shadow_enabled.then_some((rank, slot))
-        })
-        .collect();
-    candidates.sort_unstable_by_key(|&(rank, slot)| (rank, slot));
-    for (_, slot) in candidates.into_iter().take(max_dynamic) {
+    let mut candidates = [(0usize, 0usize); MAX_OMNI_SHADOWS];
+    let mut len = 0usize;
+    for (slot, entry) in layout.iter().enumerate() {
+        let Some((light_idx, rank)) = *entry else {
+            continue;
+        };
+        if lights.get(light_idx).is_some_and(|l| l.char_shadow_enabled) {
+            candidates[len] = (rank, slot);
+            len += 1;
+        }
+    }
+    candidates[..len].sort_unstable();
+    for &(_, slot) in candidates[..len].iter().take(max_dynamic) {
         mask[slot] = true;
     }
     mask
@@ -117,66 +119,73 @@ pub fn rank_visible_shadow_candidates(
     rank_visible_shadow_candidates_with_hysteresis(lights, cam_pos, show_furniture, &[], &[], None)
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn rank_visible_shadow_candidates_for_env(
     lights: &[SceneLight],
     cam_pos: Vec3,
     show_furniture: bool,
     env: &EvaluatedEnv,
 ) -> Vec<usize> {
-    rank_visible_shadow_candidates_with_hysteresis(
+    let mut scratch = Vec::new();
+    let mut out = Vec::new();
+    rank_visible_shadow_candidates_into(
         lights,
         cam_pos,
         show_furniture,
-        &[],
-        &[],
+        &RankHysteresis::default(),
         Some(env),
-    )
+        &mut scratch,
+        &mut out,
+    );
+    out
 }
 
-/// Ranks visible local-shadow candidates with optional boundary hysteresis for lights that already
-/// held an active slot (`prev_active`) or Tier-0 slot (`prev_tier0`). Passing empty slices yields
-/// bit-identical cold ranking.
-pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
+#[derive(Clone, Copy, Default)]
+pub(super) struct RankHysteresis<'a> {
+    pub(super) prev_active: &'a [Option<usize>],
+    pub(super) prev_tier0: &'a [Option<usize>],
+}
+
+/// Ranks visible local-shadow candidates into reusable scratch buffers with optional hysteresis.
+pub(super) fn rank_visible_shadow_candidates_into(
     lights: &[SceneLight],
     cam_pos: Vec3,
     show_furniture: bool,
-    prev_active: &[Option<usize>],
-    prev_tier0: &[Option<usize>],
+    hysteresis: &RankHysteresis<'_>,
     env: Option<&EvaluatedEnv>,
-) -> Vec<usize> {
-    let mut ranked: Vec<(usize, f32)> = lights
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, l)| {
-            if !l.visible
-                || !l.bg_shadow_enabled
-                || !meets_retail_shadow_intensity_cutoff(l)
-                || (l.from_furniture && !show_furniture)
-                || env.is_some_and(|e| is_dormant_window_light(l, e))
-            {
-                return None;
-            }
-            if !matches!(
-                l.shape,
-                SceneLightShape::Point
-                    | SceneLightShape::Spot
-                    | SceneLightShape::Flat
-                    | SceneLightShape::Line
-            ) {
-                return None;
-            }
-            let dist = light_signed_distance(l, cam_pos);
-            if dist > MAX_LOCAL_SHADOW_DISTANCE {
-                return None;
-            }
-            Some((idx, dist))
-        })
-        .collect();
+    ranked: &mut Vec<(usize, f32)>,
+    out: &mut Vec<usize>,
+) {
+    ranked.clear();
+    ranked.extend(lights.iter().enumerate().filter_map(|(idx, l)| {
+        if !l.visible
+            || !l.bg_shadow_enabled
+            || !meets_retail_shadow_intensity_cutoff(l)
+            || (l.from_furniture && !show_furniture)
+            || env.is_some_and(|e| is_dormant_window_light(l, e))
+        {
+            return None;
+        }
+        if !matches!(
+            l.shape,
+            SceneLightShape::Point
+                | SceneLightShape::Spot
+                | SceneLightShape::Flat
+                | SceneLightShape::Line
+        ) {
+            return None;
+        }
+        let dist = light_signed_distance(l, cam_pos);
+        if dist > MAX_LOCAL_SHADOW_DISTANCE {
+            return None;
+        }
+        Some((idx, dist))
+    }));
 
-    let has_active_bias = prev_active.iter().any(Option::is_some);
-    let has_tier0_bias = prev_tier0.iter().any(Option::is_some);
+    let has_active_bias = hysteresis.prev_active.iter().any(Option::is_some);
+    let has_tier0_bias = hysteresis.prev_tier0.iter().any(Option::is_some);
     let active_score = |idx: usize, dist: f32| -> f32 {
-        if has_active_bias && prev_active.contains(&Some(idx)) {
+        if has_active_bias && hysteresis.prev_active.contains(&Some(idx)) {
             dist - SHADOW_RANK_HYSTERESIS_M
         } else {
             dist
@@ -192,7 +201,7 @@ pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
 
     if has_tier0_bias {
         let tier_score = |idx: usize, dist: f32| -> f32 {
-            if prev_tier0.contains(&Some(idx)) {
+            if hysteresis.prev_tier0.contains(&Some(idx)) {
                 dist - SHADOW_RANK_HYSTERESIS_M
             } else {
                 dist
@@ -205,7 +214,34 @@ pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
                 .then_with(|| a.0.cmp(&b.0))
         });
     }
-    ranked.into_iter().map(|(i, _)| i).collect()
+    out.clear();
+    out.extend(ranked.iter().map(|&(i, _)| i));
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
+    lights: &[SceneLight],
+    cam_pos: Vec3,
+    show_furniture: bool,
+    prev_active: &[Option<usize>],
+    prev_tier0: &[Option<usize>],
+    env: Option<&EvaluatedEnv>,
+) -> Vec<usize> {
+    let mut scratch = Vec::new();
+    let mut out = Vec::new();
+    rank_visible_shadow_candidates_into(
+        lights,
+        cam_pos,
+        show_furniture,
+        &RankHysteresis {
+            prev_active,
+            prev_tier0,
+        },
+        env,
+        &mut scratch,
+        &mut out,
+    );
+    out
 }
 
 /// Retail smooth fade (`0.0` = full shadow, `1.0` = faded out) over `0.4s` (`SM+0x40`).

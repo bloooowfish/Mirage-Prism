@@ -4,7 +4,7 @@ use glam::{Mat4, Vec3};
 
 use crate::housing_scene::ids::{ObjectId, SceneOwner};
 pub use crate::scene::picking::{
-    BVH_TRIANGLE_THRESHOLD, FlatBvh, OCCLUSION_DEPTH_EPS, PickMesh, PickRay, TriangleCull,
+    BVH_TRIANGLE_THRESHOLD, FastRay, FlatBvh, OCCLUSION_DEPTH_EPS, PickMesh, PickRay, TriangleCull,
     ray_aabb, ray_triangle, ray_triangle_culled,
 };
 use crate::scene::picking::{MarqueeFrustum, intersect_mesh_instance};
@@ -45,13 +45,48 @@ pub fn pick_viewport_sorted(
     instances: &[PickInstance],
     meshes: &HashMap<u32, PickMesh>,
 ) -> ViewportPickResult {
+    let Some(fast) = FastRay::from_ray(ray) else {
+        return ViewportPickResult::default();
+    };
+    let mut candidates: Vec<(f32, usize)> = Vec::with_capacity(instances.len().min(64));
+    for (idx, inst) in instances.iter().enumerate() {
+        if !inst.pickable {
+            continue;
+        }
+        if let Some(aabb_t) = fast.ray_aabb(inst.world_aabb.0, inst.world_aabb.1) {
+            candidates.push((aabb_t, idx));
+        }
+    }
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
     let mut per_placed: BTreeMap<ObjectId, PickHit> = BTreeMap::new();
     let mut first_shell_hit: Option<PickHit> = None;
     let mut nearest_occluder_t = f32::INFINITY;
 
-    for inst in instances {
-        if !inst.pickable || ray_aabb(ray, inst.world_aabb.0, inst.world_aabb.1).is_none() {
-            continue;
+    for (aabb_t, idx) in candidates {
+        let inst = &instances[idx];
+        let max_t = nearest_occluder_t + OCCLUSION_DEPTH_EPS;
+        if aabb_t > max_t {
+            if first_shell_hit.is_some_and(|h| aabb_t >= h.t) {
+                break;
+            }
+            if !inst.occludes_placed && matches!(inst.owner, SceneOwner::Placed(_)) {
+                continue;
+            }
+        }
+        if !inst.occludes_placed || aabb_t >= nearest_occluder_t {
+            match inst.owner {
+                SceneOwner::Placed(id) => {
+                    if per_placed.get(&id).is_some_and(|prev| aabb_t >= prev.t) {
+                        continue;
+                    }
+                }
+                SceneOwner::Shell | SceneOwner::Fixture(_) => {
+                    if first_shell_hit.is_some_and(|prev| aabb_t >= prev.t) {
+                        continue;
+                    }
+                }
+            }
         }
         let Some(mesh) = meshes.get(&inst.mesh_id) else {
             continue;
@@ -165,12 +200,13 @@ fn surface_raycast_impl(
     exclude_owners: &[SceneOwner],
     front_face_only: bool,
 ) -> Option<PickHit> {
+    let fast = FastRay::from_ray(ray)?;
     let mut candidates: Vec<(f32, &PickInstance)> = Vec::new();
     for inst in instances {
         if !inst.pickable || exclude_owners.contains(&inst.owner) {
             continue;
         }
-        if let Some(aabb_t) = ray_aabb(ray, inst.world_aabb.0, inst.world_aabb.1) {
+        if let Some(aabb_t) = fast.ray_aabb(inst.world_aabb.0, inst.world_aabb.1) {
             candidates.push((aabb_t, inst));
         }
     }

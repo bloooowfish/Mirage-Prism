@@ -1,7 +1,11 @@
+use windows::Win32::Graphics::Direct3D11::ID3D11ComputeShader;
+use windows::core::Interface;
+
 use super::*;
 
 pub(super) struct BatchBuckets {
     pub(super) opaque: Vec<usize>,
+    pub(super) dir_shadow_casters: Vec<usize>,
     pub(super) decal: Vec<usize>,
     pub(super) water: Vec<usize>,
     pub(super) water_g_semi: Vec<usize>,
@@ -13,6 +17,7 @@ pub(super) struct BatchBuckets {
 impl BatchBuckets {
     pub(super) fn from_batches(batches: &[PreparedBatch]) -> Self {
         let mut opaque = Vec::with_capacity(batches.len());
+        let mut dir_shadow_casters = Vec::with_capacity(batches.len());
         let mut decal = Vec::new();
         let mut water = Vec::new();
         let mut water_g_semi = Vec::new();
@@ -26,6 +31,9 @@ impl BatchBuckets {
             }
             if !batch.is_transparent && !batch.is_decal {
                 opaque.push(idx);
+            }
+            if !batch.is_transparent && batch.instances.iter().any(|i| i.cast_dir_shadow) {
+                dir_shadow_casters.push(idx);
             }
             if batch.is_decal {
                 decal.push(idx);
@@ -47,8 +55,19 @@ impl BatchBuckets {
             }
         }
 
+        dir_shadow_casters.sort_unstable_by_key(|&bi| {
+            let b = &batches[bi];
+            (
+                b.uses_discard,
+                b.two_sided,
+                b.vb.as_raw() as usize,
+                b.ib.as_raw() as usize,
+            )
+        });
+
         Self {
             opaque,
+            dir_shadow_casters,
             decal,
             water,
             water_g_semi,
@@ -63,6 +82,7 @@ pub(super) struct SceneGpuData {
     pub(super) shadow_changes: ShadowChanges,
     pub(super) last_sgb_anim_eval: Option<(bool, f32, f32, u16)>,
     pub(super) anim_motion_epoch: u64,
+    pub(super) dir_shadow_anim_epoch: u64,
     pub(super) batches: Vec<PreparedBatch>,
     pub(super) scene_lights: Vec<SceneLight>,
     pub(super) light_alive: Vec<bool>,
@@ -97,12 +117,20 @@ pub(crate) fn load_scene_cubemaps(
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     cube_paths: &[String],
+    cached_copy_cs: Option<&ID3D11ComputeShader>,
 ) -> Result<(
     ID3D11ShaderResourceView,
     ID3D11ShaderResourceView,
     gpu_cache::EnvSlicePlan,
 )> {
-    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
+    match gpu_cache::load_multi_cubemap_array_srv_with_cs(
+        device,
+        ctx,
+        assets,
+        linear_clamp,
+        cube_paths,
+        cached_copy_cs,
+    ) {
         Ok(result) => Ok(result),
         Err(err) => {
             tracing::warn!(target: "mirage_prism::renderer::d3d11",
@@ -145,10 +173,19 @@ pub(super) fn compute_light_flicker_amp(
     if near_vfx { 0.14 } else { 0.0 }
 }
 
-pub(super) fn light_flicker_amplitudes(scene: &Scene) -> Vec<f32> {
+pub(crate) fn light_flicker_amplitudes(scene: &Scene) -> Vec<f32> {
     scene
         .point_lights
         .iter()
         .map(|l| compute_light_flicker_amp(l, &scene.vfx_instances))
         .collect()
+}
+
+impl SceneGpuData {
+    pub(crate) fn bump_motion_epoch(&mut self, affects_dir_shadow: bool) {
+        self.anim_motion_epoch = self.anim_motion_epoch.wrapping_add(1);
+        if affects_dir_shadow {
+            self.dir_shadow_anim_epoch = self.dir_shadow_anim_epoch.wrapping_add(1);
+        }
+    }
 }

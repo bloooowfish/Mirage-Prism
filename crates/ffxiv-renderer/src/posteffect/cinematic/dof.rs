@@ -1,6 +1,7 @@
 use anyhow::Result;
 use bytemuck::cast_slice;
 use glam::Mat4;
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{ID3D11DeviceContext, ID3D11ShaderResourceView};
 
 use super::params::{
@@ -11,10 +12,21 @@ use crate::renderer::d3d_helpers::update_dynamic_buffer;
 
 impl CinematicPasses {
     pub(in crate::posteffect) fn update_dof_coc_lut(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         call: DofCocLutCall<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let key = [
+            call.focus_dist.to_bits(),
+            call.aperture_fstop.to_bits(),
+            call.cam_near.to_bits(),
+            call.cam_far.to_bits(),
+            self.targets.width,
+            self.targets.height,
+        ];
+        if self.last_coc_lut_key == Some(key) {
+            return Ok(false);
+        }
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let param = pack_dof_weight_param(
             call.focus_dist,
@@ -29,6 +41,10 @@ impl CinematicPasses {
         update_dynamic_buffer(ctx, &self.cb_dof_weight, &param)?;
         // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
+            ctx.OMSetDepthStencilState(call.ds_disabled, 0);
+            ctx.RSSetState(call.rs_cull_none);
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
             ctx.RSSetViewports(Some(&[fullscreen_viewport(256.0, 1.0)]));
             ctx.OMSetRenderTargets(Some(&[Some(self.dof_coc_lut_rtv.clone())]), None);
@@ -39,7 +55,8 @@ impl CinematicPasses {
             ctx.Draw(3, 0);
             ctx.OMSetRenderTargets(None, None);
         }
-        Ok(())
+        self.last_coc_lut_key = Some(key);
+        Ok(true)
     }
 
     pub(in crate::posteffect) fn run_dof(

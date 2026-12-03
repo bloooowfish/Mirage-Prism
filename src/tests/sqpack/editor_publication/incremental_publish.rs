@@ -305,6 +305,9 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
         sprint: Default::default(),
         previous_window: (false, None),
         settings_save_now: false,
+        last_title: String::new(),
+        had_toast_last_frame: false,
+        force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]

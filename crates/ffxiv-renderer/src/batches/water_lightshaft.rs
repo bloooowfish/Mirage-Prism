@@ -9,7 +9,8 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 use windows::core::Interface;
 
 use super::bind_cache::{
-    PipelineBindCache, PsResourceBindings, bind_vertex_buffers_raw, with_raw_com_slice,
+    InstancingBindings, PipelineBindCache, PsResourceBindings, bind_vertex_buffers_raw,
+    with_raw_com_slice,
 };
 use super::instance_pack::{
     InstancePackCtx, collect_filtered_indices, fill_instance_chunk, pack_lightshaft_instance_rows,
@@ -254,7 +255,13 @@ impl Renderer {
             Some(stage.ps),
             cache,
         );
-        self.bind_cb_list_cached(batch, stage.vs_cbs, Some(stage.ps_cbs), None, cache);
+        self.bind_cb_list_cached(
+            batch,
+            stage.vs_cbs,
+            Some(stage.ps_cbs),
+            InstancingBindings::default(),
+            cache,
+        );
         self.bind_vs_sys_srvs_cached(stage.vs_sys_srvs, cache);
         self.bind_ps_resources_cached(
             &PsResourceBindings {
@@ -540,13 +547,21 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        let bucket_len = self
-            .scratch
-            .buckets(&self.scene_gpu.batches)
-            .lightshaft
-            .len();
+        let use_cached = self.scratch.visible_lightshaft_cached;
+        let bucket_len = if use_cached {
+            self.scratch.visible_lightshaft_batches.len()
+        } else {
+            self.scratch
+                .buckets(&self.scene_gpu.batches)
+                .lightshaft
+                .len()
+        };
         for bi in 0..bucket_len {
-            let batch_idx = self.scratch.buckets(&self.scene_gpu.batches).lightshaft[bi];
+            let batch_idx = if use_cached {
+                self.scratch.visible_lightshaft_batches[bi]
+            } else {
+                self.scratch.buckets(&self.scene_gpu.batches).lightshaft[bi]
+            };
             let active_len = self.collect_batch_active_indices(
                 batch_idx,
                 frustum,

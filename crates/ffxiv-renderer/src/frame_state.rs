@@ -1,5 +1,47 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct StaticRenderKey {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) cam_pos_bits: [u32; 3],
+    pub(super) cam_fwd_bits: [u32; 3],
+    pub(super) cam_fov_bits: u32,
+    pub(super) options: RenderOptions,
+    pub(super) anim_motion_epoch: u64,
+    pub(super) batch_count: usize,
+    pub(super) draw_calls: usize,
+}
+
+impl StaticRenderKey {
+    pub(super) fn capture(
+        camera: &Camera,
+        options: RenderOptions,
+        width: u32,
+        height: u32,
+        anim_motion_epoch: u64,
+        batch_count: usize,
+        draw_calls: usize,
+    ) -> Self {
+        let fwd = camera.forward();
+        Self {
+            width,
+            height,
+            cam_pos_bits: [
+                camera.pos.x.to_bits(),
+                camera.pos.y.to_bits(),
+                camera.pos.z.to_bits(),
+            ],
+            cam_fwd_bits: [fwd.x.to_bits(), fwd.y.to_bits(), fwd.z.to_bits()],
+            cam_fov_bits: camera.fov_y_rad.to_bits(),
+            options,
+            anim_motion_epoch,
+            batch_count,
+            draw_calls,
+        }
+    }
+}
+
 pub(super) struct FrameClockAndHistory {
     force_camera_cut: bool,
     pub(super) prev_view: Option<Mat4>,
@@ -18,6 +60,10 @@ pub(super) struct FrameClockAndHistory {
     pub(super) prev_enable_sgb_anim: bool,
     pub(super) last_depth_valid: bool,
     pub(super) last_depth_show_furniture: bool,
+    pub(super) converged_static_frames: u32,
+    pub(super) last_static_key: Option<StaticRenderKey>,
+    pub(super) last_frame_had_water: bool,
+    pub(super) last_frame_precipitating: bool,
 }
 
 impl FrameClockAndHistory {
@@ -49,6 +95,10 @@ impl FrameClockAndHistory {
             prev_enable_sgb_anim: true,
             last_depth_valid: false,
             last_depth_show_furniture: true,
+            converged_static_frames: 0,
+            last_static_key: None,
+            last_frame_had_water: false,
+            last_frame_precipitating: false,
         }
     }
 }
@@ -86,10 +136,16 @@ impl FrameClockAndHistory {
         self.prev_waving_bytes = None;
         self.frame_index = 0;
         self.last_depth_valid = false;
+        self.reset_convergence();
     }
     pub(super) fn discard_incomplete_frame(&mut self) {
         self.force_camera_cut = true;
         self.last_depth_valid = false;
+        self.reset_convergence();
+    }
+    pub(super) fn reset_convergence(&mut self) {
+        self.converged_static_frames = 0;
+        self.last_static_key = None;
     }
 
     pub(super) fn matching_depth_view_and_proj(
@@ -168,6 +224,15 @@ impl FrameClockAndHistory {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.last_depth_valid = frame.options.scene.debug_mode != 7;
         self.last_depth_show_furniture = frame.options.scene.show_furniture;
+    }
+
+    pub(super) fn record_static_frame(&mut self, key: StaticRenderKey) {
+        if self.last_static_key == Some(key) {
+            self.converged_static_frames = self.converged_static_frames.saturating_add(1);
+        } else {
+            self.converged_static_frames = 0;
+            self.last_static_key = Some(key);
+        }
     }
 }
 

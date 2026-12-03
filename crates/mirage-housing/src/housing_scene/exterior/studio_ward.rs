@@ -22,14 +22,26 @@ pub(in crate::housing_scene) fn build_exterior_studio_scene(
     assets: &mut GameAssets,
     housing: &HousingAssetTables,
     input: &SceneInput,
+    mdl_meta_cache: Option<&mut HashMap<String, MdlQuickMeta>>,
 ) -> Result<Scene> {
     match input.exterior_surroundings {
-        ExteriorSurroundings::MeadowStudio => build_meadow_studio_scene(assets, housing, input),
-        ExteriorSurroundings::FlatStudio => build_flat_studio_scene(assets, housing, input),
+        ExteriorSurroundings::MeadowStudio => {
+            build_meadow_studio_scene(assets, housing, input, mdl_meta_cache)
+        }
+        ExteriorSurroundings::FlatStudio => {
+            build_flat_studio_scene(assets, housing, input, mdl_meta_cache)
+        }
         ExteriorSurroundings::Ward {
             district,
             plot_number,
-        } => build_ward_exterior_scene(assets, housing, input, district, plot_number),
+        } => build_ward_exterior_scene(
+            assets,
+            housing,
+            input,
+            district,
+            plot_number,
+            mdl_meta_cache,
+        ),
     }
 }
 
@@ -37,6 +49,7 @@ fn build_flat_studio_scene(
     assets: &mut GameAssets,
     housing: &HousingAssetTables,
     input: &SceneInput,
+    mdl_meta_cache: Option<&mut HashMap<String, MdlQuickMeta>>,
 ) -> Result<Scene> {
     let target_size = ExteriorEntrance::plot_size_index(input.size)
         .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
@@ -51,7 +64,10 @@ fn build_flat_studio_scene(
         .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
     ensure_studio_precipitation_weathers(assets, &mut env);
 
-    let mut builder = SceneBuilder::new(assets);
+    let mut builder = match mdl_meta_cache {
+        Some(cache) => SceneBuilder::with_mdl_meta_cache(assets, cache),
+        None => SceneBuilder::new(assets),
+    };
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(
@@ -87,6 +103,7 @@ fn build_meadow_studio_scene(
     assets: &mut GameAssets,
     housing: &HousingAssetTables,
     input: &SceneInput,
+    mdl_meta_cache: Option<&mut HashMap<String, MdlQuickMeta>>,
 ) -> Result<Scene> {
     let target_size = ExteriorEntrance::plot_size_index(input.size)
         .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
@@ -101,7 +118,10 @@ fn build_meadow_studio_scene(
         .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
     ensure_studio_precipitation_weathers(assets, &mut env);
 
-    let mut builder = SceneBuilder::new(assets);
+    let mut builder = match mdl_meta_cache {
+        Some(cache) => SceneBuilder::with_mdl_meta_cache(assets, cache),
+        None => SceneBuilder::new(assets),
+    };
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(
@@ -150,6 +170,7 @@ fn build_ward_exterior_scene(
     input: &SceneInput,
     district: HousingDistrict,
     plot_number: u8,
+    mdl_meta_cache: Option<&mut HashMap<String, MdlQuickMeta>>,
 ) -> Result<Scene> {
     let target_size = ExteriorEntrance::plot_size_index(input.size)
         .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
@@ -170,7 +191,10 @@ fn build_ward_exterior_scene(
         Some(&target_plot),
     )?;
 
-    let mut builder = SceneBuilder::new(assets);
+    let mut builder = match mdl_meta_cache {
+        Some(cache) => SceneBuilder::with_mdl_meta_cache(assets, cache),
+        None => SceneBuilder::new(assets),
+    };
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(
@@ -324,15 +348,23 @@ fn ensure_studio_precipitation_weathers(assets: &mut GameAssets, env: &mut ZoneE
             continue;
         }
         let donor_tid = donor_district.ward_territory_id();
+        if let Some(cached) = assets.cached_studio_precip(donor_tid, weather_id) {
+            if let Some(preset) = cached {
+                env.weather_presets.push(preset.clone());
+            }
+            continue;
+        }
         let Ok((bg_name, _, lgb_bytes, lgb)) = load_territory_lgb_bytes(assets, donor_tid) else {
+            assets.insert_studio_precip_cache(donor_tid, weather_id, None);
             continue;
         };
         let donor_env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
-        if let Some(preset) = donor_env
+        let found = donor_env
             .weather_presets
             .into_iter()
-            .find(|p| p.weather_id == weather_id)
-        {
+            .find(|p| p.weather_id == weather_id);
+        assets.insert_studio_precip_cache(donor_tid, weather_id, found.clone());
+        if let Some(preset) = found {
             env.weather_presets.push(preset);
         }
     }

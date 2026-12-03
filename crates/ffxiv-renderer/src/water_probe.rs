@@ -94,12 +94,6 @@ impl Renderer {
 
     pub fn stage3_water_draw_wanted(&self, camera: &Camera, use_hiz: bool) -> bool {
         let vp = camera.projection_matrix(160.0 / 96.0) * camera.view_matrix();
-        self.has_visible_forward_batches(
-            &Frustum::from_view_proj(vp),
-            camera.pos,
-            use_hiz,
-            true,
-            "water",
-        )
+        self.has_visible_water_batches(&Frustum::from_view_proj(vp), camera.pos, use_hiz, true)
     }
 }

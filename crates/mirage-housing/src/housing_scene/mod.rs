@@ -265,8 +265,17 @@ pub fn build_from_input_with_tables(
     housing: &HousingAssetTables,
     input: &SceneInput,
 ) -> Result<Scene> {
+    build_from_input_with_caches(assets, housing, input, None)
+}
+
+pub fn build_from_input_with_caches(
+    assets: &mut GameAssets,
+    housing: &HousingAssetTables,
+    input: &SceneInput,
+    mdl_meta_cache: Option<&mut HashMap<String, MdlQuickMeta>>,
+) -> Result<Scene> {
     if input.scope == ZoneScope::Exterior {
-        return exterior::build_exterior_studio_scene(assets, housing, input);
+        return exterior::build_exterior_studio_scene(assets, housing, input, mdl_meta_cache);
     }
 
     let (bg_name, lgb_path, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, input.territory_id)?;
@@ -280,7 +289,10 @@ pub fn build_from_input_with_tables(
     }
 
     let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
-    let mut builder = SceneBuilder::new(assets);
+    let mut builder = match mdl_meta_cache {
+        Some(cache) => SceneBuilder::with_mdl_meta_cache(assets, cache),
+        None => SceneBuilder::new(assets),
+    };
     builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
     let mut territory_hook = InteriorTerritoryHook {
         housing,

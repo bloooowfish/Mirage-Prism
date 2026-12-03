@@ -68,6 +68,12 @@ pub(super) struct InstancingRange<'a> {
     pub(super) num_consts: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct InstancingBindings<'a> {
+    pub(super) curr: Option<InstancingRange<'a>>,
+    pub(super) prev: Option<InstancingRange<'a>>,
+}
+
 /// Temporarily borrows a slice of raw nullable COM pointers as `&[Option<T>]` without AddRef/Release.
 ///
 /// # Safety
@@ -336,7 +342,7 @@ impl Renderer {
         &self,
         batch: &PreparedBatch,
         cbs: &[(u32, CbRole)],
-        inst_range: Option<InstancingRange<'_>>,
+        inst: InstancingBindings<'_>,
     ) -> CbStageBindings {
         let mut bind = CbStageBindings {
             raws: [null_mut::<c_void>(); 8],
@@ -348,7 +354,13 @@ impl Renderer {
             let s = slot as usize;
             if s < 8 {
                 if role == CbRole::Instancing
-                    && let Some(range) = inst_range
+                    && let Some(range) = inst.curr
+                {
+                    bind.raws[s] = range.buf.as_raw();
+                    bind.firsts[s] = range.first_const;
+                    bind.nums[s] = range.num_consts;
+                } else if role == CbRole::PrevInstancing
+                    && let Some(range) = inst.prev
                 {
                     bind.raws[s] = range.buf.as_raw();
                     bind.firsts[s] = range.first_const;
@@ -367,17 +379,19 @@ impl Renderer {
         batch: &PreparedBatch,
         vs_cbs: &[(u32, CbRole)],
         ps_cbs: Option<&[(u32, CbRole)]>,
-        inst_range: Option<InstancingRange<'_>>,
+        inst: InstancingBindings<'_>,
         cache: &mut PipelineBindCache,
     ) {
-        let ctx1 = inst_range.and_then(|_| self.scratch.device_context1(&self.gpu.ctx));
-        let vs_bind = self.build_cb_stage_bindings(batch, vs_cbs, inst_range);
+        let ctx1 = (inst.curr.is_some() || inst.prev.is_some())
+            .then(|| self.scratch.device_context1(&self.gpu.ctx))
+            .flatten();
+        let vs_bind = self.build_cb_stage_bindings(batch, vs_cbs, inst);
         if vs_bind.max_slot > 0 {
             apply_cb_stage_bindings(&self.gpu.ctx, ctx1, true, &vs_bind, &mut cache.vs_cbs);
         }
 
         if let Some(ps_list) = ps_cbs {
-            let ps_bind = self.build_cb_stage_bindings(batch, ps_list, inst_range);
+            let ps_bind = self.build_cb_stage_bindings(batch, ps_list, inst);
             if ps_bind.max_slot > 0 {
                 apply_cb_stage_bindings(&self.gpu.ctx, ctx1, false, &ps_bind, &mut cache.ps_cbs);
             }
@@ -567,7 +581,7 @@ impl Renderer {
         batch: &PreparedBatch,
         options: RenderOptions,
         bind_ps: bool,
-        inst_range: Option<InstancingRange<'_>>,
+        inst: InstancingBindings<'_>,
         cache: &mut PipelineBindCache,
     ) {
         let rs = if options.scene.debug_mode == 7 {
@@ -591,7 +605,7 @@ impl Renderer {
             batch,
             &batch.vs_cbs,
             bind_ps.then_some(&batch.ps_cbs[..]),
-            inst_range,
+            inst,
             cache,
         );
         self.bind_vs_sys_srvs_cached(&batch.vs_sys_srvs, cache);

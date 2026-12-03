@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result, anyhow};
 use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURECUBE, D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
@@ -11,8 +13,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 
-use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
+use crate::assets::{GameAssets, SqPackReaderPool, global_worker_pool};
 use crate::renderer::d3d_helpers::{
     create_black_cube_array_srv, create_dynamic_cb, update_dynamic_buffer,
 };
@@ -136,12 +138,28 @@ pub fn load_cubemap_array_srv(
 }
 
 /// Builds a multi-probe `TextureCubeArray` + primary `TextureCube` via retail `CopyEnvLocation.shcd`.
+#[cfg(test)]
 pub(crate) fn load_multi_cubemap_array_srv(
     device: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     paths: &[String],
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    EnvSlicePlan,
+)> {
+    load_multi_cubemap_array_srv_with_cs(device, ctx, assets, linear_clamp, paths, None)
+}
+
+pub(crate) fn load_multi_cubemap_array_srv_with_cs(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    paths: &[String],
+    cached_copy_cs: Option<&ID3D11ComputeShader>,
 ) -> Result<(
     ID3D11ShaderResourceView,
     ID3D11ShaderResourceView,
@@ -154,45 +172,57 @@ pub(crate) fn load_multi_cubemap_array_srv(
             .collect()
     } else {
         let fast = assets.fast_sqpack();
-        let results: Vec<Result<CubeViews>> = std::thread::scope(|s| {
-            let handles: Vec<_> = paths
-                .iter()
-                .map(|path| {
-                    let fast_ref = &fast;
-                    s.spawn(move || -> Result<CubeViews> {
-                        let mut pool = fast_ref.new_reader_pool();
-                        let norm = crate::assets::normalize_path(path);
-                        let bytes = fast_ref
-                            .read_with_pool(&norm, &mut pool)
-                            .with_context(|| format!("Reading cubemap TEX {path}"))?;
-                        create_cubemap_views_from_bytes(device, path, &bytes)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err(anyhow!("cubemap worker panicked")))
-                })
-                .collect()
-        });
-        results.into_iter().map(Result::ok).collect()
+        let tasks: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let dev = device.clone();
+                let fast_ref = Arc::clone(&fast);
+                let path = path.clone();
+                move |pool: &mut SqPackReaderPool| -> Result<CubeViews> {
+                    let norm = crate::assets::normalize_path(&path);
+                    let bytes = fast_ref
+                        .read_with_pool(&norm, pool)
+                        .with_context(|| format!("Reading cubemap TEX {path}"))?;
+                    create_cubemap_views_from_bytes(&dev, &path, &bytes)
+                }
+            })
+            .collect();
+        global_worker_pool()
+            .run_all(tasks)
+            .into_iter()
+            .map(Result::ok)
+            .collect()
     };
     let missing = loaded.iter().filter(|views| views.is_none()).count();
     if missing > 0 {
         tracing::warn!(target: "mirage_prism::renderer::d3d11",
             missing, total = paths.len(), "Scene cubemaps could not be loaded");
     }
-    assemble_cube_views(device, ctx, assets, linear_clamp, loaded)
+    assemble_cube_views_with_cs(device, ctx, assets, linear_clamp, loaded, cached_copy_cs)
 }
 
+#[cfg(test)]
 pub(super) fn assemble_cube_views(
     device: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     loaded: Vec<Option<CubeViews>>,
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    EnvSlicePlan,
+)> {
+    assemble_cube_views_with_cs(device, ctx, assets, linear_clamp, loaded, None)
+}
+
+pub(super) fn assemble_cube_views_with_cs(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    loaded: Vec<Option<CubeViews>>,
+    cached_copy_cs: Option<&ID3D11ComputeShader>,
 ) -> Result<(
     ID3D11ShaderResourceView,
     ID3D11ShaderResourceView,
@@ -210,7 +240,7 @@ pub(super) fn assemble_cube_views(
     cubes.extend(valid.map(|(_, cube)| cube));
     // Retail `sub_1404596D0` always runs `CopyEnvLocation.shcd` into the 128x128 8-mip
     // RGBA16F TextureCubeArray whenever `cube_count >= 1` (including single-probe zones).
-    match pack_cube_array(device, ctx, assets, linear_clamp, &cubes) {
+    match pack_cube_array(device, ctx, assets, linear_clamp, &cubes, cached_copy_cs) {
         Ok(array) => Ok((array, primary_cube, plan)),
         Err(err) => {
             tracing::warn!(target: "mirage_prism::renderer::d3d11",
@@ -228,17 +258,25 @@ fn pack_cube_array(
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     cube_srvs: &[ID3D11ShaderResourceView],
+    cached_copy_cs: Option<&ID3D11ComputeShader>,
 ) -> Result<ID3D11ShaderResourceView> {
-    let shcd_bytes = assets
-        .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
-        .context("Missing shader/sm5/compute/CopyEnvLocation.shcd")?;
-    let prog = ShcdProgram::parse("shader/sm5/compute/CopyEnvLocation.shcd", &shcd_bytes)?;
-    let mut cs: Option<ID3D11ComputeShader> = None;
-    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
-    unsafe {
-        device.CreateComputeShader(&prog.bytecode, None, Some(&mut cs))?;
-    }
-    let cs = cs.ok_or_else(|| anyhow!("CreateComputeShader (CopyEnvLocation) returned null"))?;
+    let owned_cs: ID3D11ComputeShader;
+    let cs = if let Some(cached) = cached_copy_cs {
+        cached
+    } else {
+        let shcd_bytes = assets
+            .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
+            .context("Missing shader/sm5/compute/CopyEnvLocation.shcd")?;
+        let prog = ShcdProgram::parse("shader/sm5/compute/CopyEnvLocation.shcd", &shcd_bytes)?;
+        let mut compiled: Option<ID3D11ComputeShader> = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
+        unsafe {
+            device.CreateComputeShader(&prog.bytecode, None, Some(&mut compiled))?;
+        }
+        owned_cs = compiled
+            .ok_or_else(|| anyhow!("CreateComputeShader (CopyEnvLocation) returned null"))?;
+        &owned_cs
+    };
 
     const CUBE_SIZE: u32 = 128;
     const MIP_LEVELS: u32 = 8;
@@ -292,7 +330,7 @@ fn pack_cube_array(
             update_dynamic_buffer(ctx, &cb_param, bytemuck::cast_slice(&params))?;
             // SAFETY: The SRV and UAV binding arrays stay live for each call; the output views belong to the dispatch device.
             unsafe {
-                ctx.CSSetShader(&cs, None);
+                ctx.CSSetShader(cs, None);
                 ctx.CSSetConstantBuffers(0, Some(&[Some(cb_param.clone())]));
                 ctx.CSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
                 ctx.CSSetShaderResources(0, Some(&[Some(src_cube.clone())]));

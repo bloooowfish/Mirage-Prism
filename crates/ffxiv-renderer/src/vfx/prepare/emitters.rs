@@ -268,6 +268,7 @@ impl SceneEmitters {
             phase: ctx.phase,
             seed: ctx.seed,
             pool,
+            cached_variants: [None; 3],
         });
     }
 
@@ -322,6 +323,7 @@ impl SceneEmitters {
             phase: ctx.phase,
             seed: ctx.seed,
             pool,
+            cached_variant: None,
         });
     }
 
@@ -379,6 +381,8 @@ impl SceneEmitters {
             phase: ctx.phase,
             seed: ctx.seed,
             pool,
+            cached_powder_variant: None,
+            cached_shape_variant: None,
         });
     }
 }

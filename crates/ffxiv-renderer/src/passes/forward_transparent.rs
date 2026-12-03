@@ -25,8 +25,7 @@ impl Renderer {
         self.profile_begin(ProfilePass::VfxForward);
         if options.postfx.enable_dof
             && (options.scene.debug_mode == 1 || options.scene.debug_mode == 7)
-        {
-            self.post.update_dof_coc_lut(
+            && self.post.update_dof_coc_lut(
                 &self.gpu.ctx,
                 &self.states.raster.cull_none,
                 DofCocLutParams {
@@ -35,7 +34,8 @@ impl Renderer {
                     focus_dist: options.postfx.dof_focus_dist,
                     aperture_fstop: options.postfx.dof_aperture,
                 },
-            )?;
+            )?
+        {
             let full_vp = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -118,6 +118,9 @@ impl Renderer {
         let chara_glass_draws = self.render_character_glass_pass(frame)?;
         self.scratch.transparent_draws += chara_glass_draws;
         self.scratch.last_draw_calls += chara_glass_draws;
+        if self.scratch.transparent_draws > 0 {
+            self.scratch.hdr_copy_dirty = true;
+        }
         self.profile_end(ProfilePass::Transparent);
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
@@ -153,7 +156,7 @@ impl Renderer {
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
             self.bind_dummy_vbs();
-            self.scratch.last_draw_calls += self.draw_lightshaft_batches(
+            let shaft_draws = self.draw_lightshaft_batches(
                 frustum,
                 camera.pos,
                 use_hiz,
@@ -161,6 +164,10 @@ impl Renderer {
                 elapsed_sec,
                 options.scene.show_furniture,
             )?;
+            self.scratch.last_draw_calls += shaft_draws;
+            if shaft_draws > 0 {
+                self.scratch.hdr_copy_dirty = true;
+            }
         }
         self.profile_end(ProfilePass::Lightshaft);
         Ok(())
@@ -272,6 +279,8 @@ impl Renderer {
                 enable_vignette: options.postfx.enable_vignette,
                 enable_motion_blur: options.postfx.enable_motion_blur,
                 motion_blur_strength: options.postfx.motion_blur_strength,
+                has_overlay_vfx: options.scene.enable_vfx
+                    && self.vfx.has_bucket(ApricotRenderBucket::Pass15Overlay),
             },
         )?;
         self.profile_end(ProfilePass::PostTonemap);

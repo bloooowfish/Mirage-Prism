@@ -9,7 +9,7 @@ mod textures;
 pub use env_slices::EnvSlicePlan;
 pub use material_build::GpuMaterial;
 pub use slots::{CbRole, MaterialPassBinding, SysTexRole, VsSrvRole};
-pub(crate) use textures::load_multi_cubemap_array_srv;
+pub(crate) use textures::load_multi_cubemap_array_srv_with_cs;
 #[cfg(test)]
 pub use textures::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
 pub use textures::{

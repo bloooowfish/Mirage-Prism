@@ -147,6 +147,7 @@ impl Renderer {
             self.scratch.last_draw_calls +=
                 self.render_character_composite_passes(frame, active_occlusion_srv)?;
         }
+        self.scratch.hdr_copy_dirty = true;
         self.profile_end(ProfilePass::Composite);
         Ok(())
     }
@@ -192,15 +193,7 @@ impl Renderer {
         let ssr_active =
             options.postfx.ssr_quality != SsrQuality::Off && options.scene.debug_mode == 1;
         if ssr_active {
-            unbind_ps_srvs(&self.gpu.ctx);
-            // SAFETY: Detaching HDR output permits a copy to its distinct, descriptor-matched SSR input
-            // texture.
-            unsafe {
-                self.gpu.ctx.OMSetRenderTargets(None, None);
-                self.gpu
-                    .ctx
-                    .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-            }
+            self.ensure_hdr_copy_synced();
             self.ssr.dispatch_hiz(
                 &self.gpu.ctx,
                 &self.gpu.targets.depth_copy_srv,
@@ -225,6 +218,7 @@ impl Renderer {
                     bs_ssr_merge: &self.states.bs_ssr_merge,
                 },
             )?;
+            self.scratch.hdr_copy_dirty = true;
 
             if has_water {
                 self.render_water_ssr_pass(frame)?;
@@ -279,7 +273,7 @@ impl Renderer {
                 let batches = &self.scene_gpu.batches;
                 let hiz_occ = &self.scene_gpu.hiz;
                 let active_indices = &mut self.scratch.active_indices_scratch;
-                self.scratch.last_draw_calls += self.water_caustics.render(
+                let caustics_draws = self.water_caustics.render(
                     &self.gpu.ctx,
                     CausticsFrame {
                         full_w: w,
@@ -316,14 +310,15 @@ impl Renderer {
                         })
                     },
                 )?;
+                self.scratch.last_draw_calls += caustics_draws;
+                if caustics_draws > 0 {
+                    self.scratch.hdr_copy_dirty = true;
+                }
             }
+            self.ensure_hdr_copy_synced();
             // SAFETY: Refraction reads the distinct HDR copy; the original HDR and matching frame depth
             // views are then rebound for the water surface.
             unsafe {
-                self.gpu.ctx.OMSetRenderTargets(None, None);
-                self.gpu
-                    .ctx
-                    .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
                 self.gpu.ctx.OMSetRenderTargets(
                     Some(&[Some(self.gpu.targets.hdr_rtv.clone())]),
                     Some(&self.gpu.targets.depth_dsv),
@@ -339,21 +334,18 @@ impl Renderer {
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
             self.bind_dummy_vbs();
-            self.scratch.last_draw_calls += self.draw_water_batches(frame, ssr_active)?;
+            let water_draws = self.draw_water_batches(frame, ssr_active)?;
+            self.scratch.last_draw_calls += water_draws;
+            if water_draws > 0 {
+                self.scratch.hdr_copy_dirty = true;
+                self.scratch.depth_copy_dirty = true;
+            }
         }
 
         if has_water
             && ((eval_env.fog_enabled && options.scene.debug_mode == 1) || options.scene.enable_vfx)
         {
-            // SAFETY: Water depth is detached before refreshing its matching sampling copy for fog and
-            // VFX.
-            unsafe {
-                self.gpu.ctx.OMSetRenderTargets(None, None);
-                self.gpu.ctx.CopyResource(
-                    &self.gpu.targets.depth_copy_tex,
-                    &self.gpu.targets.depth_tex,
-                );
-            }
+            self.ensure_depth_copy_synced();
         }
         self.profile_end(ProfilePass::Water);
         Ok(())
@@ -372,15 +364,7 @@ impl Renderer {
         // Pass 10a. RETAIL `Fog_GU.shcd` (before Forward Transparent / Main VFX)
         self.profile_begin(ProfilePass::Fog);
         if eval_env.fog_enabled && options.scene.debug_mode == 1 {
-            unbind_ps_srvs(&self.gpu.ctx);
-            // SAFETY: Fog samples the matching HDR copy after color output and PS input views have been
-            // unbound.
-            unsafe {
-                self.gpu.ctx.OMSetRenderTargets(None, None);
-                self.gpu
-                    .ctx
-                    .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-            }
+            self.ensure_hdr_copy_synced();
             self.post.run_fog_pass(
                 &self.gpu.ctx,
                 FogPassFrame {
@@ -399,6 +383,7 @@ impl Renderer {
                     is_indoor: options.atmosphere.is_indoor,
                 },
             )?;
+            self.scratch.hdr_copy_dirty = true;
         }
         self.profile_end(ProfilePass::Fog);
         Ok(())

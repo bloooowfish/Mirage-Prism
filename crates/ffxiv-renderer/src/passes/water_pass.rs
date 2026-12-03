@@ -20,13 +20,7 @@ impl Renderer {
             ..
         } = *frame;
 
-        // SAFETY: Water SSR samples a distinct, descriptor-matched copy of the full-resolution HDR
-        // scene captured after general SSR completes and render targets are detached.
-        unsafe {
-            self.gpu
-                .ctx
-                .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-        }
+        self.ensure_hdr_copy_synced();
         self.bind_dummy_vbs();
         let batches = &self.scene_gpu.batches;
         let hiz_occ = &self.scene_gpu.hiz;

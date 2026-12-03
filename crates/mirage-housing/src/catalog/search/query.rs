@@ -117,14 +117,34 @@ fn has_word_boundary_prefix(haystack: &str, needle: &str) -> bool {
 }
 
 fn chosung_contains_ignoring_spaces(haystack: &str, needle: &str) -> bool {
-    let needle_chars: Vec<char> = needle.chars().filter(|c| !c.is_whitespace()).collect();
-    if needle_chars.is_empty() {
+    let mut needle_iter = needle.chars().filter(|c| !c.is_whitespace());
+    let Some(first) = needle_iter.next() else {
         return false;
+    };
+    let rest_offset = needle
+        .char_indices()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map_or(needle.len(), |(idx, c)| idx + c.len_utf8());
+    let needle_rest = &needle[rest_offset..];
+    for (idx, hc) in haystack.char_indices() {
+        if hc != first {
+            continue;
+        }
+        let mut h_sub = haystack[idx + hc.len_utf8()..]
+            .chars()
+            .filter(|c| !c.is_whitespace());
+        let mut n_sub = needle_rest.chars().filter(|c| !c.is_whitespace());
+        loop {
+            match n_sub.next() {
+                None => return true,
+                Some(nc) => match h_sub.next() {
+                    Some(hc2) if hc2 == nc => continue,
+                    _ => break,
+                },
+            }
+        }
     }
-    let hay_chars: Vec<char> = haystack.chars().filter(|c| !c.is_whitespace()).collect();
-    hay_chars
-        .windows(needle_chars.len())
-        .any(|w| w == needle_chars.as_slice())
+    false
 }
 
 fn score_token(entry: &FurnitureEntry, token: &str) -> Option<u8> {
@@ -278,4 +298,53 @@ pub fn slice_vase_range(
     let start = entries.partition_point(|e| e.vase_flower_row_id < range_start);
     let end = entries.partition_point(|e| e.vase_flower_row_id <= range_end);
     &entries[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chosung_contains_ignoring_spaces;
+
+    fn reference_chosung_contains(haystack: &str, needle: &str) -> bool {
+        let needle_chars: Vec<char> = needle.chars().filter(|c| !c.is_whitespace()).collect();
+        if needle_chars.is_empty() {
+            return false;
+        }
+        let hay_chars: Vec<char> = haystack.chars().filter(|c| !c.is_whitespace()).collect();
+        hay_chars
+            .windows(needle_chars.len())
+            .any(|w| w == needle_chars.as_slice())
+    }
+
+    #[test]
+    fn streaming_chosung_matcher_matches_vec_reference() {
+        let haystacks = [
+            "",
+            "   ",
+            "ㄱ ㄱ ㄱ ㄴ ㄷ",
+            "ㄱㄴㄷㄹ",
+            "ㅍㅌㅅ ㅅㅋㄴ ㅅㄱ",
+            "abc ㄱㄱ ㄴ ㄹ",
+        ];
+        let needles = [
+            "",
+            "  ",
+            "ㄱ",
+            "ㄱㄱ",
+            "ㄱ ㄱ ㄴ",
+            "ㄱㄱㄴ",
+            "ㅅㅋ",
+            "ㅅ ㅅㅋ",
+            "ㄹㅁ",
+            "abcㄱ",
+        ];
+        for hay in haystacks {
+            for needle in needles {
+                assert_eq!(
+                    chosung_contains_ignoring_spaces(hay, needle),
+                    reference_chosung_contains(hay, needle),
+                    "hay={hay:?} needle={needle:?}"
+                );
+            }
+        }
+    }
 }

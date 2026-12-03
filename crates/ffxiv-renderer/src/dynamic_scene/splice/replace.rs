@@ -58,6 +58,7 @@ pub(in crate::dynamic_scene) fn replace_scene(
             assets,
             &renderer.states.linear_clamp,
             &new_cube_paths,
+            renderer.states.copy_env_location_cs.as_ref(),
         )?)
     } else {
         None
@@ -69,6 +70,8 @@ pub(in crate::dynamic_scene) fn replace_scene(
 
     let water_refl_bc = renderer.ssr.water_refl_vs_bytecode.clone();
     let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode().to_vec();
+
+    pre_upload_vram_gc(renderer, &scene);
 
     let (mut batches, initial_meta, light_gobo_srvs) = {
         let rt = renderer
@@ -213,7 +216,7 @@ fn commit_rebuilt_scene(
     renderer.scene_gpu.cached_dir_shadow = None;
     renderer.scene_gpu.last_sgb_anim_eval = None;
     renderer.scene_gpu.shadow_changes.clear();
-    renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
+    renderer.scene_gpu.bump_motion_epoch(true);
 
     sync_rebuilt_dynamic_index(
         renderer,
@@ -235,7 +238,8 @@ fn commit_rebuilt_scene(
         rt.gpu.clear_prefetch_cache();
     }
 
-    assets.clear_raw_cache();
+    assets.trim_raw_cache(256);
+    assets.clear_mdl_staging();
     assets.cap_reader_pool(8);
     renderer.omni_shadows.reset_all();
     renderer.scratch.invalidate_buckets();
@@ -245,6 +249,41 @@ fn commit_rebuilt_scene(
     renderer.history.reset_view();
     gc_gpu_cache_if_needed(renderer, GPU_CACHE_SOFT_CAP_TEX_BYTES);
     refresh_stats(renderer);
+}
+
+fn pre_upload_vram_gc(renderer: &mut Renderer, next_scene: &Scene) {
+    let soft_budget = GPU_CACHE_SOFT_CAP_TEX_BYTES / 2;
+    let Some(rt) = renderer.scene_gpu.dynamic_scene.as_ref() else {
+        return;
+    };
+    if rt.gpu.total_tex_bytes <= soft_budget {
+        return;
+    }
+
+    let mut active_mdls: HashSet<String> =
+        next_scene.prefetch_manifest.mdls.iter().cloned().collect();
+    let mut active_mtrls: HashSet<(String, bool, bool)> = HashSet::new();
+    let mut active_texs: HashSet<String> = HashSet::new();
+    for light in &next_scene.point_lights {
+        if let Some(path) = &light.texture_path {
+            active_texs.insert(path.clone());
+        }
+    }
+    if let Some(chara) = renderer.scene_gpu.characters.as_ref() {
+        chara.collect_pinned_asset_paths(&mut active_mdls, &mut active_mtrls, &mut active_texs);
+    }
+
+    let mdl_refs: HashSet<&str> = active_mdls.iter().map(String::as_str).collect();
+    let mtrl_refs: HashSet<(&str, bool, bool)> = active_mtrls
+        .iter()
+        .map(|(p, d, m)| (p.as_str(), *d, *m))
+        .collect();
+    let tex_refs: HashSet<&str> = active_texs.iter().map(String::as_str).collect();
+
+    if let Some(rt) = renderer.scene_gpu.dynamic_scene.as_mut() {
+        rt.gpu
+            .gc_unreferenced(&mdl_refs, &mtrl_refs, &tex_refs, soft_budget);
+    }
 }
 
 type RebuiltOwnerFlags<'a> = (

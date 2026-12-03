@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::Vec2;
 
@@ -512,29 +512,102 @@ fn check_pile_overlaps(
     report: &mut ValidationReport,
     pile_items: &[(&PlacedObject, &HousingPileLimitRow)],
 ) {
-    for i in 0..pile_items.len() {
-        let (obj_a, row_a) = pile_items[i];
-        for &(obj_b, row_b) in &pile_items[i + 1..] {
-            if pile_items_overlap(obj_a, row_a, obj_b, row_b) {
-                report.record_object(
-                    obj_a.id,
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::PileLimitOverlap {
-                        other_id: obj_b.id,
-                        other_catalog_id: obj_b.catalog_id,
-                    },
-                );
-                report.record_object(
-                    obj_b.id,
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::PileLimitOverlap {
-                        other_id: obj_a.id,
-                        other_catalog_id: obj_a.catalog_id,
-                    },
-                );
+    if pile_items.len() <= 16 {
+        for i in 0..pile_items.len() {
+            let (obj_a, row_a) = pile_items[i];
+            for &(obj_b, row_b) in &pile_items[i + 1..] {
+                if pile_items_overlap(obj_a, row_a, obj_b, row_b) {
+                    record_pile_overlap(report, obj_a, obj_b);
+                }
+            }
+        }
+        return;
+    }
+
+    const CELL_SIZE: f32 = 4.0;
+    const INV_CELL: f32 = 1.0 / CELL_SIZE;
+    const NORMAL_RADIUS_CAP: f32 = CELL_SIZE * 0.5;
+
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let mut normal_cells: Vec<(usize, (i32, i32))> = Vec::with_capacity(pile_items.len());
+    let mut oversized: Vec<usize> = Vec::new();
+
+    for (idx, (obj, row)) in pile_items.iter().enumerate() {
+        let x = obj.transform.pos[0];
+        let z = obj.transform.pos[2];
+        let hx = f32::from(row.width_cm) * 0.005;
+        let hz = f32::from(row.depth_cm) * 0.005;
+        let coarse_r = hx.max(hz) * 1.1;
+        if !x.is_finite() || !z.is_finite() || !coarse_r.is_finite() || coarse_r > NORMAL_RADIUS_CAP
+        {
+            oversized.push(idx);
+        } else {
+            let cell = ((x * INV_CELL).floor() as i32, (z * INV_CELL).floor() as i32);
+            grid.entry(cell).or_default().push(idx);
+            normal_cells.push((idx, cell));
+        }
+    }
+
+    let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+
+    let mut test_pair = |i: usize, j: usize| {
+        let pair = if i < j { (i, j) } else { (j, i) };
+        if !seen_pairs.insert(pair) {
+            return;
+        }
+        let (obj_a, row_a) = pile_items[pair.0];
+        let (obj_b, row_b) = pile_items[pair.1];
+        if pile_items_overlap(obj_a, row_a, obj_b, row_b) {
+            matches.push(pair);
+        }
+    };
+
+    for (i, (cx, cz)) in normal_cells {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if let Some(bucket) = grid.get(&(cx + dx, cz + dz)) {
+                    for &j in bucket {
+                        if j > i {
+                            test_pair(i, j);
+                        }
+                    }
+                }
             }
         }
     }
+
+    for &i in &oversized {
+        for j in 0..pile_items.len() {
+            if i != j {
+                test_pair(i, j);
+            }
+        }
+    }
+
+    matches.sort_unstable();
+    for (i, j) in matches {
+        record_pile_overlap(report, pile_items[i].0, pile_items[j].0);
+    }
+}
+
+fn record_pile_overlap(report: &mut ValidationReport, obj_a: &PlacedObject, obj_b: &PlacedObject) {
+    report.record_object(
+        obj_a.id,
+        ValidationSeverity::Error,
+        ValidationIssueKind::PileLimitOverlap {
+            other_id: obj_b.id,
+            other_catalog_id: obj_b.catalog_id,
+        },
+    );
+    report.record_object(
+        obj_b.id,
+        ValidationSeverity::Error,
+        ValidationIssueKind::PileLimitOverlap {
+            other_id: obj_a.id,
+            other_catalog_id: obj_a.catalog_id,
+        },
+    );
 }
 
 fn pile_pair_compatible(row_a: &HousingPileLimitRow, row_b: &HousingPileLimitRow) -> bool {
@@ -689,4 +762,108 @@ fn segments_intersect_2d(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
         || (d2.abs() <= eps && point_on_segment_2d(b1, a0, a1))
         || (d3.abs() <= eps && point_on_segment_2d(a0, b0, b1))
         || (d4.abs() <= eps && point_on_segment_2d(a1, b0, b1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spatial_hash_check_pile_overlaps_matches_brute_force() {
+        let row_normal = HousingPileLimitRow {
+            id: 1,
+            width_cm: 120,
+            depth_cm: 120,
+            height_cm: 100,
+            compat: [false; 5],
+        };
+        let row_compat = HousingPileLimitRow {
+            id: 2,
+            width_cm: 120,
+            depth_cm: 120,
+            height_cm: 100,
+            compat: [true, false, false, false, false],
+        };
+        let row_oversized = HousingPileLimitRow {
+            id: 3,
+            width_cm: 500,
+            depth_cm: 450,
+            height_cm: 150,
+            compat: [false; 5],
+        };
+
+        let mut objs = Vec::new();
+        let mut rows = Vec::new();
+        for idx in 0..72u64 {
+            // Cluster pairs around cell boundaries (multiples of 4.0) and negative coordinates.
+            let cell_x = ((idx % 6) as f32 - 3.0) * 4.0 + if idx % 2 == 0 { -0.35 } else { 0.35 };
+            let cell_z = ((idx / 6) as f32 - 5.0) * 2.0;
+            let y = if idx % 7 == 0 { 1.5 } else { 0.0 };
+            let obj = PlacedObject {
+                id: ObjectId::new(idx + 1).unwrap(),
+                catalog_id: (idx % 5 + 1) as u16,
+                transform: crate::editor::document::Transform3D {
+                    pos: [cell_x, y, cell_z],
+                    rotation_rad: (idx as f32) * 0.37,
+                },
+                ..Default::default()
+            };
+            let row = if idx % 17 == 0 {
+                &row_oversized
+            } else if idx % 9 == 0 {
+                &row_compat
+            } else {
+                &row_normal
+            };
+            objs.push(obj);
+            rows.push(row);
+        }
+        let items: Vec<(&PlacedObject, &HousingPileLimitRow)> =
+            objs.iter().zip(rows.iter().copied()).collect();
+
+        let mut spatial_report = ValidationReport::default();
+        check_pile_overlaps(&mut spatial_report, &items);
+
+        let mut brute_report = ValidationReport::default();
+        for i in 0..items.len() {
+            let (obj_a, row_a) = items[i];
+            for &(obj_b, row_b) in &items[i + 1..] {
+                if pile_items_overlap(obj_a, row_a, obj_b, row_b) {
+                    record_pile_overlap(&mut brute_report, obj_a, obj_b);
+                }
+            }
+        }
+
+        assert_eq!(
+            spatial_report.per_object.len(),
+            brute_report.per_object.len()
+        );
+        for (id, ov) in &brute_report.per_object {
+            let mut expected: Vec<(u64, u16)> = ov
+                .issues
+                .iter()
+                .map(|i| match &i.kind {
+                    ValidationIssueKind::PileLimitOverlap {
+                        other_id,
+                        other_catalog_id,
+                    } => (other_id.0.get(), *other_catalog_id),
+                    other => panic!("unexpected issue {other:?}"),
+                })
+                .collect();
+            expected.sort_unstable();
+            let mut actual: Vec<(u64, u16)> = spatial_report
+                .issues_for(*id)
+                .iter()
+                .map(|i| match &i.kind {
+                    ValidationIssueKind::PileLimitOverlap {
+                        other_id,
+                        other_catalog_id,
+                    } => (other_id.0.get(), *other_catalog_id),
+                    other => panic!("unexpected issue {other:?}"),
+                })
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "mismatch for object {id:?}");
+        }
+    }
 }

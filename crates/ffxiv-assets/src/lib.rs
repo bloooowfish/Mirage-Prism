@@ -33,9 +33,11 @@ pub mod skeleton;
 pub mod spm;
 pub mod tera;
 pub mod tex;
+pub mod worker_pool;
 
 pub use bytes::{
     normalize_path, read_cstr, read_f32, read_i32, read_u8, read_u16, read_u32, xiv_crc,
 };
 pub use game_assets::GameAssets;
 pub use sqpack::{FastSqPack, SqPackLocation, SqPackReaderPool};
+pub use worker_pool::{WorkerPool, global_worker_pool};

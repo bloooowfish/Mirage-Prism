@@ -94,6 +94,13 @@ cargo build --release
 - 설정 화면 또는 `MIRAGE_PRISM_LOG=warn,mirage_prism=debug` 환경 변수로 로그 수준을 조절할 수 있습니다.
 - 버그 제보 시 `mirage-prism-fatal-…` 또는 `mirage-prism-panic-…` 파일과 같은 세션 ID를 공유하는 분할 로그 파일을 함께 첨부해 주세요.
 
+## 셰이더 캐시
+
+다음 실행부터 셰이더 컴파일 시간을 줄이기 위해 컴파일된 내장 HLSL 셰이더를 `%LOCALAPPDATA%\Mirage Prism\shader-cache`에 저장합니다(`LOCALAPPDATA`를 사용할 수 없으면 `%TEMP%\mirage-prism-shader-cache`에 저장).
+
+- 각 캐시 파일은 셰이더 소스와 컴파일러 버전을 해시로 구분하며, 총용량이 `64 MiB`를 넘으면 오래된 항목부터 자동으로 정리합니다.
+- **옵션 → 인터페이스 → 진단 및 캐시**에서 `셰이더 캐시 폴더 열기` / `셰이더 캐시 비우기`로 관리하거나 폴더를 직접 삭제할 수 있습니다. 삭제해도 다음 실행이나 로드 시 자동으로 다시 생성됩니다.
+
 ## 크레딧 및 서드파티 라이선스
 
 Mirage Prism은 아래 오픈소스 라이브러리를 기반으로 작성되었습니다.

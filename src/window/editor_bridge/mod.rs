@@ -44,10 +44,9 @@ pub(crate) use crate::editor::fixture_sync::{
 };
 
 use super::arbitration::{EditTool, GhostState, InputArbitrator, InteractionState, WorkspaceMode};
-use super::autosave::{AutosaveEvent, AutosaveTracker};
+use super::autosave::{AutosaveEvent, AutosaveJob, AutosaveTracker, AutosaveWorker};
 use super::recovery_state::SceneRecovery;
-use crate::assets::tex::downscale_box_premul;
-use crate::assets::{GameAssets, SqPackReaderPool};
+use crate::assets::GameAssets;
 use crate::catalog::{CatalogLoadState, CatalogLoader};
 use crate::editor::EditorSession;
 use crate::editor::designs::DesignRepository;
@@ -69,7 +68,7 @@ use crate::ui::editor::EditorUiState;
 #[cfg(test)]
 use crate::ui::editor::PendingUnsavedAction;
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
-use crate::ui::icon_loader::decode_icon_rgba8;
+use crate::ui::icon_loader::AsyncIconDecoder;
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
 const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
@@ -80,7 +79,6 @@ pub(super) struct EditorRuntime {
     pub(super) preview: crate::launch::PreviewOverrides,
     pub session: EditorSession,
     pub(in crate::window) recovery: Option<SceneRecovery>,
-    gesture_checkpoint: Option<EditorSession>,
     pub library: PresetLibraryState,
     pub assets: CatalogAssetState,
     pub(in crate::window) live: HousingLiveRuntime,
@@ -161,13 +159,13 @@ impl EditorRuntime {
             preview: Default::default(),
             session,
             recovery: None,
-            gesture_checkpoint: None,
             library: PresetLibraryState {
                 repo,
                 design_repo,
                 designs,
                 designs_tab_was_open: false,
                 autosave,
+                autosave_worker: AutosaveWorker::new(),
                 pending_preset: None,
             },
             assets: CatalogAssetState {
@@ -175,7 +173,7 @@ impl EditorRuntime {
                 extra_sqpacks,
                 catalog: None,
                 icon_atlas: IconAtlasCache::new(),
-                icon_reader_pool: SqPackReaderPool::default(),
+                icon_decoder: None,
                 excel_dropped: false,
             },
             live,
@@ -212,6 +210,7 @@ impl EditorRuntime {
                 active_gesture_ids: Vec::new(),
                 active_gesture_initial: Vec::new(),
                 moved_ids_pending_wall_attach: HashSet::new(),
+                cached_ghost_specs: None,
             },
         };
         runtime.refresh_detected_ffxiv_cfgs();
@@ -271,6 +270,33 @@ impl EditorRuntime {
         (at.elapsed() < Duration::from_secs(ttl)).then_some((msg.as_str(), *is_warning))
     }
 
+    pub(super) fn next_toast_remaining(&self) -> Option<Duration> {
+        let (_, is_warning, at) = self.status_toast.as_ref()?;
+        let ttl = Duration::from_secs(if *is_warning {
+            TOAST_WARNING_TTL_SECS
+        } else {
+            TOAST_TTL_SECS
+        });
+        ttl.checked_sub(at.elapsed()).filter(|d| !d.is_zero())
+    }
+
+    pub(super) fn has_pending_async_work(&mut self) -> bool {
+        self.assets.icon_atlas.pending_count() > 0
+            || self
+                .assets
+                .icon_decoder
+                .as_ref()
+                .is_some_and(AsyncIconDecoder::has_work)
+            || !matches!(
+                self.assets.catalog_loader.poll(),
+                CatalogLoadState::Ready(_)
+            )
+            || self.library.pending_preset.is_some()
+            || self.viewport.active_gizmo_drag.is_some()
+            || self.viewport.active_marquee.is_some()
+            || self.active_ghost().is_some()
+    }
+
     pub(super) fn active_ghost(&self) -> Option<GhostState> {
         match self.viewport.arbitrator.state() {
             InteractionState::PlacementGhost(g) => Some(g),
@@ -287,39 +313,53 @@ impl EditorRuntime {
     }
 
     fn tick_autosave(&mut self) {
-        let session = self.gesture_checkpoint.as_ref().unwrap_or(&self.session);
+        let now = Instant::now();
+        if let Some((written_rev, res)) = self.library.autosave_worker.poll_result() {
+            match self
+                .library
+                .autosave
+                .on_write_result_kind(now, written_rev, res)
+            {
+                Some(AutosaveEvent::Failed(error_kind)) => {
+                    tracing::warn!(target: "mirage_prism::editor::io", revision = written_rev, error_kind, retry_secs = 5, "Autosave failed");
+                }
+                Some(AutosaveEvent::Recovered {
+                    failures,
+                    suppressed,
+                }) => {
+                    tracing::info!(target: "mirage_prism::editor::io", revision = written_rev, failures, suppressed, "Autosave recovered");
+                }
+                None => {}
+            }
+        }
+        if self.library.autosave_worker.is_busy() {
+            return;
+        }
+        let session = &self.session;
         let revision = session.history.current_revision();
-        let event = self.library.autosave.tick(
-            Instant::now(),
+        if self.library.autosave.due_for_write(
+            now,
             revision,
             session.is_dirty(),
             session.history.gesture_active(),
-            || {
-                if self.ui_state.modals.recovery_prompt.is_some() {
-                    self.library.repo.hold_recovery(&session.document.meta.id)?;
-                }
-                self.library
-                    .repo
-                    .write_autosave(&session.document, current_unix_seconds())?;
-                Ok(())
-            },
-        );
-        match event {
-            Some(AutosaveEvent::Failed(error_kind)) => {
-                tracing::warn!(target: "mirage_prism::editor::io", revision, error_kind, retry_secs = 5, "Autosave failed");
-            }
-            Some(AutosaveEvent::Recovered {
-                failures,
-                suppressed,
-            }) => {
-                tracing::info!(target: "mirage_prism::editor::io", revision, failures, suppressed, "Autosave recovered");
-            }
-            None => {}
+        ) {
+            let (root, autosave_gen, saved_at) =
+                self.library.repo.autosave_params(&session.document.meta.id);
+            self.library.autosave_worker.enqueue(AutosaveJob {
+                root,
+                autosave_gen,
+                saved_at,
+                hold_existing: self.ui_state.modals.recovery_prompt.is_some(),
+                doc: session.document.clone(),
+                revision,
+                now_unix: current_unix_seconds(),
+            });
         }
     }
 
-    pub(super) fn tick(&mut self, assets: &mut GameAssets) {
+    pub(super) fn tick(&mut self, assets: &mut GameAssets) -> bool {
         self.frame_index = self.frame_index.wrapping_add(1);
+        let mut updated = false;
         if let CatalogLoadState::Ready(cat) = self.assets.catalog_loader.poll()
             && self
                 .assets
@@ -337,14 +377,17 @@ impl EditorRuntime {
                 assets.drop_excel_reader();
                 self.assets.excel_dropped = true;
             }
+            updated = true;
         }
         let designs_open = self.ui_state.dock.bottom_dock_open
             && self.ui_state.dock.bottom_tab == crate::ui::editor::BottomDockTab::Designs;
         if designs_open && !self.library.designs_tab_was_open {
             self.refresh_designs();
+            updated = true;
         }
         self.library.designs_tab_was_open = designs_open;
         self.tick_autosave();
+        updated
     }
 
     pub(super) fn pump_icon_atlas(
@@ -353,40 +396,47 @@ impl EditorRuntime {
         ui: &UiOverlay,
         ctx: &ID3D11DeviceContext,
     ) -> Result<()> {
-        if self.assets.icon_atlas.pending_count() == 0 {
+        const MAX_IN_FLIGHT_ICONS: usize = 16;
+        if self.assets.icon_atlas.pending_count() == 0
+            && self
+                .assets
+                .icon_decoder
+                .as_ref()
+                .is_none_or(|d| !d.has_work())
+        {
             return Ok(());
         }
-        let fast = assets.fast_sqpack();
+        let decoder = self
+            .assets
+            .icon_decoder
+            .get_or_insert_with(|| AsyncIconDecoder::new(assets.fast_sqpack()));
         let start = Instant::now();
         let budget = Duration::from_micros(ICON_UPLOAD_BUDGET_US);
         for idx in 0..MAX_ICON_UPLOADS_PER_FRAME {
             if idx > 0 && start.elapsed() >= budget {
                 break;
             }
-            let ops = self.assets.icon_atlas.plan_uploads(1);
-            let Some(op) = ops.into_iter().next() else {
+            let Some(cell) = decoder.pop_ready() else {
                 break;
             };
-            if let Some(decoded) =
-                decode_icon_rgba8(&fast, &mut self.assets.icon_reader_pool, op.icon_id)
-            {
-                let fitted = if decoded.width == ICON_SIZE && decoded.height == ICON_SIZE {
-                    decoded
-                } else {
-                    downscale_box_premul(&decoded, ICON_SIZE, ICON_SIZE)
-                };
-                ui.upload_icon_atlas_cell(
-                    ctx,
-                    op.dst_px,
-                    [ICON_SIZE, ICON_SIZE],
-                    &fitted.premul_rgba,
-                )?;
-                self.assets
-                    .icon_atlas
-                    .mark_uploaded(op.icon_id, op.slot, self.frame_index);
+            if let Some(rgba) = cell.premul_rgba {
+                ui.upload_icon_atlas_cell(ctx, cell.op.dst_px, [ICON_SIZE, ICON_SIZE], &rgba)?;
+                self.assets.icon_atlas.mark_uploaded(
+                    cell.op.icon_id,
+                    cell.op.slot,
+                    self.frame_index,
+                );
             } else {
-                self.assets.icon_atlas.mark_missing(op.icon_id);
+                self.assets.icon_atlas.mark_missing(cell.op.icon_id);
             }
+        }
+        let queued = decoder.in_flight_count();
+        if queued < MAX_IN_FLIGHT_ICONS && self.assets.icon_atlas.pending_count() > 0 {
+            let ops = self
+                .assets
+                .icon_atlas
+                .plan_uploads(MAX_IN_FLIGHT_ICONS - queued);
+            decoder.submit(&ops);
         }
         Ok(())
     }

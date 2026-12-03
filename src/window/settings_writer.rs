@@ -25,6 +25,10 @@ impl SettingsWriter {
         self.retry_after.is_some()
     }
 
+    pub(super) fn has_dirty_pending(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
     pub(crate) fn flush(
         &mut self,
         settings: &AppSettings,

@@ -94,6 +94,13 @@ Mirage Prism writes diagnostic logs to `logs/` next to the executable (falling b
 - Adjust log verbosity in Settings or via `MIRAGE_PRISM_LOG=warn,mirage_prism=debug`.
 - When reporting a bug, attach any `mirage-prism-fatal-…` or `mirage-prism-panic-…` file along with numbered log segments sharing the same session ID.
 
+## Shader Cache
+
+Compiled built-in HLSL shaders are cached on disk at `%LOCALAPPDATA%\Mirage Prism\shader-cache` (falling back to `%TEMP%\mirage-prism-shader-cache` if `LOCALAPPDATA` is unavailable) so subsequent launches skip shader compilation.
+
+- Each entry is keyed by shader source and compiler version, and the cache automatically trims older entries when total size exceeds `64 MiB`.
+- You can inspect or clear the cache in **Options → Interface → Diagnostics & Cache** (`Open shader cache folder` / `Clear shader cache`), or delete the folder manually—cached shaders regenerate automatically on the next launch or load.
+
 ## Credits & Third-Party Licenses
 
 Mirage Prism is built on the following open-source libraries:

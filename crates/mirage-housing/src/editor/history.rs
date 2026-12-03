@@ -151,9 +151,7 @@ impl UndoHistory {
             bail!("No active interactive gesture");
         };
         let (inverse, deltas) = apply_op_list(doc, &ops)?;
-        gesture.forward_steps.extend(ops);
-        // Keep preview inverses in chronological order while dragging. Reverse once on finish.
-        gesture.inverse_steps.extend(inverse.into_iter().rev());
+        coalesce_or_push_gesture_steps(gesture, ops, inverse);
         self.active_scope = doc.shell.active_scope;
         Ok(deltas)
     }
@@ -196,6 +194,26 @@ impl UndoHistory {
         self.gesture = None;
         self.active_scope = doc.shell.active_scope;
         Ok(deltas)
+    }
+
+    pub fn confirmed_document_snapshot<'a>(
+        &self,
+        doc: &'a PresetDocument,
+    ) -> Result<std::borrow::Cow<'a, PresetDocument>> {
+        let Some(gesture) = &self.gesture else {
+            return Ok(std::borrow::Cow::Borrowed(doc));
+        };
+        let mut confirmed = doc.clone();
+        let inverse: Vec<_> = gesture.inverse_steps.iter().rev().cloned().collect();
+        apply_op_list(&mut confirmed, &inverse)?;
+        Ok(std::borrow::Cow::Owned(confirmed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_gesture_step_counts(&self) -> Option<(usize, usize)> {
+        self.gesture
+            .as_ref()
+            .map(|g| (g.forward_steps.len(), g.inverse_steps.len()))
     }
 
     pub fn undo(
@@ -265,4 +283,83 @@ fn apply_op_list(
             Ok((inverse, deltas))
         }
     }
+}
+
+fn coalesce_or_push_gesture_steps(
+    gesture: &mut ActiveGesture,
+    mut ops: Vec<EditOp>,
+    inverse: Vec<EditOp>,
+) {
+    if ops.len() == 1
+        && inverse.len() == 1
+        && let Some(EditOp::SetTransforms {
+            scope,
+            entries,
+            teleport,
+        }) = ops.first_mut()
+        && let Some(EditOp::SetTransforms {
+            scope: prev_scope,
+            entries: prev_fwd,
+            teleport: prev_tp,
+        }) = gesture.forward_steps.last_mut()
+        && *prev_scope == *scope
+        && *prev_tp == *teleport
+        && let Some(EditOp::SetTransforms {
+            scope: inv_prev_scope,
+            entries: prev_inv,
+            teleport: inv_prev_tp,
+        }) = gesture.inverse_steps.last_mut()
+        && *inv_prev_scope == *scope
+        && *inv_prev_tp == *teleport
+    {
+        if prev_fwd.len() > 16 || entries.len() > 16 {
+            let mut fwd_idx: std::collections::HashMap<_, usize> = prev_fwd
+                .iter()
+                .enumerate()
+                .map(|(idx, (oid, _))| (*oid, idx))
+                .collect();
+            for (id, new_tf) in entries.drain(..) {
+                if let Some(&idx) = fwd_idx.get(&id) {
+                    prev_fwd[idx].1 = new_tf;
+                } else {
+                    let idx = prev_fwd.len();
+                    prev_fwd.push((id, new_tf));
+                    fwd_idx.insert(id, idx);
+                }
+            }
+        } else {
+            for (id, new_tf) in entries.drain(..) {
+                if let Some(existing) = prev_fwd.iter_mut().find(|(oid, _)| *oid == id) {
+                    existing.1 = new_tf;
+                } else {
+                    prev_fwd.push((id, new_tf));
+                }
+            }
+        }
+        if let Some(EditOp::SetTransforms {
+            entries: new_inv_entries,
+            ..
+        }) = inverse.into_iter().next()
+        {
+            if prev_inv.len() > 16 || new_inv_entries.len() > 16 {
+                let mut inv_seen: std::collections::HashSet<_> =
+                    prev_inv.iter().map(|(oid, _)| *oid).collect();
+                for (id, old_tf) in new_inv_entries {
+                    if inv_seen.insert(id) {
+                        prev_inv.push((id, old_tf));
+                    }
+                }
+            } else {
+                for (id, old_tf) in new_inv_entries {
+                    if !prev_inv.iter().any(|(oid, _)| *oid == id) {
+                        prev_inv.push((id, old_tf));
+                    }
+                }
+            }
+        }
+        return;
+    }
+    gesture.forward_steps.extend(ops);
+    // Keep preview inverses in chronological order while dragging. Reverse once on finish.
+    gesture.inverse_steps.extend(inverse.into_iter().rev());
 }

@@ -11,7 +11,7 @@ use crate::renderer::d3d_helpers::update_dynamic_buffer;
 impl PostEffectPipeline {
     /// Pass 10 `Fog_GU.shcd`: exponential height + distance LUT fog (`!env.fog_enabled` is zero-cost no-op).
     pub(super) fn run_fog_pass_impl(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         frame: FogPassFrame<'_>,
     ) -> Result<()> {
@@ -36,7 +36,17 @@ impl PostEffectPipeline {
             .fog_fade_distance
             .max(fog.fog_start_distance + 10.0)
             .max(50.0);
-        update_fog_lut(ctx, &self.color.fog_lut_tex, fog, max_d)?;
+        let lut_key = [
+            fog.fog_fade_distance.to_bits(),
+            fog.fog_start_distance.to_bits(),
+            fog.fog_intensity_0.to_bits(),
+            fog.fog_blend.to_bits(),
+            max_d.to_bits(),
+        ];
+        if self.last_fog_lut_key != Some(lut_key) {
+            update_fog_lut(ctx, &self.color.fog_lut_tex, fog, max_d)?;
+            self.last_fog_lut_key = Some(lut_key);
+        }
         self.write_fog_constant_buffers(ctx, &frame, max_d)?;
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
@@ -87,14 +97,17 @@ impl PostEffectPipeline {
     }
 
     fn write_fog_constant_buffers(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         frame: &FogPassFrame<'_>,
         max_d: f32,
     ) -> Result<()> {
         let fog = &frame.env.fog;
-        let drs_cb: [[f32; 4]; 2] = [[1.0; 4], [1.0; 4]];
-        update_dynamic_buffer(ctx, &self.buffers.cb_fog_drs, cast_slice(&drs_cb))?;
+        if !self.fog_drs_written {
+            let drs_cb: [[f32; 4]; 2] = [[1.0; 4], [1.0; 4]];
+            update_dynamic_buffer(ctx, &self.buffers.cb_fog_drs, cast_slice(&drs_cb))?;
+            self.fog_drs_written = true;
+        }
 
         let near = frame.cam_near.max(0.01);
         let far = frame.cam_far.max(near + 1.0);

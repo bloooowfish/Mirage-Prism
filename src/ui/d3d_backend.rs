@@ -44,6 +44,7 @@ struct UiScreenCb {
 }
 
 pub(super) struct UiD3dBackend {
+    device: ID3D11Device,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
@@ -199,6 +200,7 @@ impl UiD3dBackend {
         }
 
         Ok(Self {
+            device: device.clone(),
             vs,
             ps,
             layout,
@@ -367,11 +369,7 @@ impl UiD3dBackend {
     }
 
     /// Returns whether there is mesh geometry to upload for this frame.
-    fn prepare_mesh_buffers(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        primitives: &[egui::ClippedPrimitive],
-    ) -> Result<bool> {
+    fn prepare_mesh_buffers(&mut self, primitives: &[egui::ClippedPrimitive]) -> Result<bool> {
         let mut total_verts = 0usize;
         let mut total_indices = 0usize;
         for clipped in primitives {
@@ -384,12 +382,10 @@ impl UiD3dBackend {
             return Ok(false);
         }
 
-        // SAFETY: The borrowed COM context stays alive while acquiring its device reference.
-        let device = unsafe { ctx.GetDevice()? };
         if total_verts > self.vb_cap {
             self.vb_cap = (total_verts * 2).max(8192);
             self.vb = create_dyn_buffer(
-                &device,
+                &self.device,
                 self.vb_cap * size_of::<UiVertex>(),
                 D3D11_BIND_VERTEX_BUFFER.0 as u32,
             )?;
@@ -397,7 +393,7 @@ impl UiD3dBackend {
         if total_indices > self.ib_cap {
             self.ib_cap = (total_indices * 2).max(16384);
             self.ib = create_dyn_buffer(
-                &device,
+                &self.device,
                 self.ib_cap * size_of::<u32>(),
                 D3D11_BIND_INDEX_BUFFER.0 as u32,
             )?;
@@ -450,30 +446,32 @@ impl UiD3dBackend {
 
             let mut v_off = 0usize;
             let mut i_off = 0usize;
+            self.scratch_verts.clear();
             for clipped in primitives {
                 if let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive {
-                    self.scratch_verts.clear();
-                    for v in &mesh.vertices {
-                        self.scratch_verts.push(UiVertex {
+                    self.scratch_verts
+                        .extend(mesh.vertices.iter().map(|v| UiVertex {
                             pos: [v.pos.x, v.pos.y],
                             uv: [v.uv.x, v.uv.y],
                             color: v.color.to_array(),
-                        });
-                    }
-                    std::ptr::copy_nonoverlapping(
-                        self.scratch_verts.as_ptr(),
-                        vb_dst.add(v_off),
-                        self.scratch_verts.len(),
-                    );
+                        }));
                     std::ptr::copy_nonoverlapping(
                         mesh.indices.as_ptr(),
                         ib_dst.add(i_off),
                         mesh.indices.len(),
                     );
-                    v_off += mesh.vertices.len();
                     i_off += mesh.indices.len();
                 }
             }
+            if !self.scratch_verts.is_empty() {
+                std::ptr::copy_nonoverlapping(
+                    self.scratch_verts.as_ptr(),
+                    vb_dst.add(v_off),
+                    self.scratch_verts.len(),
+                );
+                v_off += self.scratch_verts.len();
+            }
+            let _ = v_off;
             ctx.Unmap(&self.vb, 0);
             ctx.Unmap(&self.ib, 0);
         }
@@ -489,7 +487,7 @@ impl UiD3dBackend {
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
     ) -> Result<()> {
-        if !self.prepare_mesh_buffers(ctx, primitives)? {
+        if !self.prepare_mesh_buffers(primitives)? {
             return Ok(());
         }
 
@@ -535,6 +533,8 @@ impl UiD3dBackend {
 
             let mut v_cursor = 0i32;
             let mut i_cursor = 0u32;
+            let mut last_scissor: Option<RECT> = None;
+            let mut last_tex: Option<TextureId> = None;
             for clipped in primitives {
                 let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
                     continue;
@@ -548,13 +548,20 @@ impl UiD3dBackend {
                     && bottom > top
                     && let Some((_, srv)) = self.textures.get(&mesh.texture_id)
                 {
-                    ctx.RSSetScissorRects(Some(&[RECT {
+                    let scissor = RECT {
                         left,
                         top,
                         right,
                         bottom,
-                    }]));
-                    ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                    };
+                    if last_scissor != Some(scissor) {
+                        ctx.RSSetScissorRects(Some(&[scissor]));
+                        last_scissor = Some(scissor);
+                    }
+                    if last_tex != Some(mesh.texture_id) {
+                        ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                        last_tex = Some(mesh.texture_id);
+                    }
                     ctx.DrawIndexed(mesh.indices.len() as u32, i_cursor, v_cursor);
                 }
                 v_cursor += mesh.vertices.len() as i32;
@@ -568,21 +575,24 @@ impl UiD3dBackend {
     }
 }
 
-fn image_data_to_rgba(img: &ImageData) -> ([usize; 2], Vec<u8>) {
+fn image_data_to_rgba(img: &ImageData) -> ([usize; 2], std::borrow::Cow<'_, [u8]>) {
     match img {
         ImageData::Color(c) => {
-            let mut out = Vec::with_capacity(c.pixels.len() * 4);
-            for px in &c.pixels {
-                out.extend_from_slice(&px.to_array());
+            const {
+                assert!(size_of::<egui::Color32>() == 4 && align_of::<egui::Color32>() == 1);
             }
-            (c.size, out)
+            // SAFETY: egui::Color32 is a packed 4-byte RGBA pixel (size 4, align 1 verified at compile time) and the slice borrows c.pixels.
+            let raw = unsafe {
+                std::slice::from_raw_parts(c.pixels.as_ptr().cast::<u8>(), c.pixels.len() * 4)
+            };
+            (c.size, std::borrow::Cow::Borrowed(raw))
         }
         ImageData::Font(f) => {
             let mut out = Vec::with_capacity(f.pixels.len() * 4);
             for px in f.srgba_pixels(None) {
                 out.extend_from_slice(&px.to_array());
             }
-            (f.size, out)
+            (f.size, std::borrow::Cow::Owned(out))
         }
     }
 }
@@ -723,3 +733,28 @@ float4 PSMain(VSOut i) : SV_Target0 {
     return tAtlas.Sample(sLin, i.uv) * i.color;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::image_data_to_rgba;
+
+    #[test]
+    fn color_image_data_slice_matches_color32_bytes() {
+        let pixels = vec![
+            egui::Color32::from_rgba_premultiplied(10, 20, 30, 40),
+            egui::Color32::from_rgba_premultiplied(200, 150, 100, 255),
+        ];
+        let mut expected = Vec::new();
+        for px in &pixels {
+            expected.extend_from_slice(&px.to_array());
+        }
+        let img = egui::ImageData::Color(std::sync::Arc::new(egui::ColorImage {
+            size: [2, 1],
+            pixels,
+        }));
+        let (size, bytes) = image_data_to_rgba(&img);
+        assert_eq!(size, [2, 1]);
+        assert!(matches!(bytes, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(bytes.as_ref(), expected.as_slice());
+    }
+}

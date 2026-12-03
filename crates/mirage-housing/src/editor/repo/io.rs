@@ -77,7 +77,26 @@ impl PresetRepository {
         catalog: Option<&HousingCatalog>,
         now_unix: u64,
     ) -> Result<PathBuf> {
-        let target = self.save_body(doc, catalog, now_unix)?;
+        let mut proposed = doc.clone();
+        let target = self.save_body_owned(&mut proposed, &doc.meta.id, catalog, now_unix)?;
+        *doc = proposed;
+        self.finish_save(&target);
+        Ok(target)
+    }
+
+    pub fn save_owned_with_catalog(
+        &mut self,
+        mut doc: PresetDocument,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<(PresetDocument, PathBuf)> {
+        let prev_id = doc.meta.id.clone();
+        let target = self.save_body_owned(&mut doc, &prev_id, catalog, now_unix)?;
+        self.finish_save(&target);
+        Ok((doc, target))
+    }
+
+    fn finish_save(&mut self, target: &Path) {
         if let Err(err) = self.write_index() {
             // A replaced JSON can have the old length and the same filesystem timestamp.
             if let Some(parent) = target.parent()
@@ -90,16 +109,15 @@ impl PresetRepository {
             self.index_warning = None;
         }
         tracing::info!(target: "mirage_prism::editor::io", operation = "preset_save", "Preset saved");
-        Ok(target)
     }
 
-    fn save_body(
+    fn save_body_owned(
         &mut self,
-        doc: &mut PresetDocument,
+        proposed: &mut PresetDocument,
+        prev_id: &PresetId,
         catalog: Option<&HousingCatalog>,
         now_unix: u64,
     ) -> Result<PathBuf> {
-        let mut proposed = doc.clone();
         proposed.validate_and_sanitize()?;
         if proposed.meta.created_at_unix == 0 {
             proposed.meta.created_at_unix = now_unix;
@@ -108,29 +126,29 @@ impl PresetRepository {
         let target = self.preset_path_for(&proposed.meta.id, proposed.shell.size);
         let old_path = self
             .entries
-            .get(&doc.meta.id)
+            .get(prev_id)
             .map(|s| self.root.join(&s.relative_path));
-        let json = encode_preset_json(&proposed, catalog)?;
+        let json = encode_preset_json(proposed, catalog)?;
         write_atomic(&target, json.as_bytes())?;
-        *doc = proposed;
         if let Some(prev) = old_path
             && prev != target
             && prev.exists()
         {
             let _ = fs::remove_file(prev);
         }
-        let legacy_same_size = self.legacy_preset_path_for(&doc.meta.id, doc.shell.size);
+        let legacy_same_size = self.legacy_preset_path_for(&proposed.meta.id, proposed.shell.size);
         if legacy_same_size != target && legacy_same_size.exists() {
             let _ = fs::remove_file(legacy_same_size);
         }
 
-        let _ = self.clear_current_autosave(&doc.meta.id);
+        let _ = self.clear_current_autosave(&proposed.meta.id);
         let (len, mtime) = file_len_mtime(&target);
         let rel = rel_string(&self.root, &target);
         self.entries.insert(
-            doc.meta.id.clone(),
-            PresetSummary::from_doc(doc, rel, len, mtime),
+            proposed.meta.id.clone(),
+            PresetSummary::from_doc(proposed, rel, len, mtime),
         );
+        self.revision = self.revision.wrapping_add(1);
         Ok(target)
     }
 
@@ -154,8 +172,8 @@ impl PresetRepository {
         clone.meta.id = self.allocate_unique_id(&new_name);
         clone.meta.name = new_name;
         clone.meta.created_at_unix = now_unix;
-        self.save_with_catalog(&mut clone, catalog, now_unix)?;
-        Ok(clone)
+        let (saved, _) = self.save_owned_with_catalog(clone, catalog, now_unix)?;
+        Ok(saved)
     }
 
     pub fn duplicate(
@@ -179,8 +197,8 @@ impl PresetRepository {
         doc.meta.id = self.allocate_unique_id(&name);
         doc.meta.name = name;
         doc.meta.created_at_unix = now_unix;
-        self.save_with_catalog(&mut doc, catalog, now_unix)?;
-        Ok(doc)
+        let (saved, _) = self.save_owned_with_catalog(doc, catalog, now_unix)?;
+        Ok(saved)
     }
 
     pub fn update_metadata(
@@ -262,9 +280,11 @@ impl PresetRepository {
         }
         doc.meta.source = Some(PresetSource::ImportedFile);
         let target = self.preset_path_for(&doc.meta.id, doc.shell.size);
-        self.save_body(doc, catalog, now_unix)?;
+        let prev_id = doc.meta.id.clone();
+        self.save_body_owned(doc, &prev_id, catalog, now_unix)?;
         if let Err(err) = self.write_index() {
             if self.entries.remove(&doc.meta.id).is_some() {
+                self.revision = self.revision.wrapping_add(1);
                 fs::remove_file(&target).with_context(|| {
                     format!("Rolling back import {} after {err:#}", target.display())
                 })?;
@@ -318,7 +338,7 @@ pub(super) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     {
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        f.flush()?;
     }
     let mut last_err = None;
     for attempt in 0..3 {

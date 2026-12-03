@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11PixelShader, ID3D
 use super::scene_keys::{
     APRICOT_PASS_0, ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
 };
-use crate::assets::FastSqPack;
 use crate::assets::shpk::{NodePass, ShpkPackage};
+use crate::assets::{FastSqPack, SqPackReaderPool, global_worker_pool};
 use crate::renderer::d3d_helpers::dxbc_ps_output_count;
 
 pub const APRICOT_SHPK_PATHS: [&str; 4] = [
@@ -157,8 +157,17 @@ impl LoadedApricotPackage {
         path: &'static str,
     ) -> Result<Self> {
         let mut pool = fast.new_reader_pool();
+        Self::load_from_fast_with_pool(device, fast, &mut pool, path)
+    }
+
+    pub(crate) fn load_from_fast_with_pool(
+        device: &ID3D11Device,
+        fast: &FastSqPack,
+        pool: &mut SqPackReaderPool,
+        path: &'static str,
+    ) -> Result<Self> {
         let bytes = fast
-            .read_with_pool(path, &mut pool)
+            .read_with_pool(path, pool)
             .with_context(|| format!("missing retail Apricot shader package: {path}"))?;
         let pkg = ShpkPackage::parse_shared(path, Arc::from(bytes))?;
         let pass = pkg
@@ -251,7 +260,7 @@ impl LoadedApricotPackage {
         })
     }
 
-    pub fn resolve_and_compile(
+    pub(crate) fn resolve_and_compile(
         &mut self,
         device: &ID3D11Device,
         kind: ApricotShpkKind,
@@ -390,28 +399,23 @@ pub(super) fn load_apricot_packages(
     needed: ApricotNeededKinds,
 ) -> Result<[Option<LoadedApricotPackage>; 6]> {
     let flags = needed.as_flags();
-    let loaded_results: [Option<Result<LoadedApricotPackage>>; 6] = std::thread::scope(|s| {
-        let handles: [Option<_>; 6] = std::array::from_fn(|idx| {
-            if flags[idx] {
-                let fast_ref = fast;
-                let path = ALL_APRICOT_PATHS[idx];
-                Some(s.spawn(move || LoadedApricotPackage::load_from_fast(device, fast_ref, path)))
-            } else {
-                None
-            }
-        });
-        handles.map(|opt| {
-            opt.map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(anyhow!("Apricot shader loader panicked")))
-            })
-        })
-    });
-    let mut slots: [Option<LoadedApricotPackage>; 6] = [None, None, None, None, None, None];
-    for (slot, res) in slots.iter_mut().zip(loaded_results) {
-        if let Some(pkg) = res {
-            *slot = Some(pkg?);
+    let mut indices = Vec::with_capacity(6);
+    let mut tasks = Vec::with_capacity(6);
+    for (idx, flag) in flags.into_iter().enumerate() {
+        if flag {
+            let dev = device.clone();
+            let fast_ref = Arc::clone(fast);
+            let path = ALL_APRICOT_PATHS[idx];
+            indices.push(idx);
+            tasks.push(move |pool: &mut SqPackReaderPool| {
+                LoadedApricotPackage::load_from_fast_with_pool(&dev, &fast_ref, pool, path)
+            });
         }
+    }
+    let loaded = global_worker_pool().run_all(tasks);
+    let mut slots: [Option<LoadedApricotPackage>; 6] = [None, None, None, None, None, None];
+    for (idx, res) in indices.into_iter().zip(loaded) {
+        slots[idx] = Some(res?);
     }
     Ok(slots)
 }

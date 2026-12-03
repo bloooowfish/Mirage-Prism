@@ -4,6 +4,7 @@ mod dxbc_isgn;
 mod input_layouts;
 
 pub use builtin_hlsl::compile_hlsl;
+pub use disk_cache::{ShaderCacheClearReport, clear_shader_cache, shader_cache_dir};
 pub use dxbc_isgn::{DxbcInputElement, parse_dxbc_isgn};
 pub use input_layouts::{vertex_type_to_dxgi, vertex_usage_to_semantic};
 
@@ -44,36 +45,31 @@ pub struct ShaderCache {
 
 impl ShaderCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let (
-            shadow_vs_bc,
-            shadow_cutout_vs_bc,
-            shadow_cutout_ps_bc,
-            csm_vs_bc,
-            csm_ps_bc,
-            pr_vs_bc,
-            pr_ps_bc,
-        ) = std::thread::scope(|s| -> Result<_> {
-            let t0 = s.spawn(|| compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0"));
-            let t1 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0"));
-            let t2 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0"));
-            let t3 = s.spawn(|| compile_hlsl(DIR_SHADOW_CSM_HLSL, "VSMain", "vs_5_0"));
-            let t4 = s.spawn(|| compile_hlsl(DIR_SHADOW_CSM_HLSL, "PSMain", "ps_5_0"));
-            let t5 = s.spawn(|| compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0"));
-            let pr_ps = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
-            let join = |h: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>>>| -> Result<Vec<u8>> {
-                h.join()
-                    .map_err(|_| anyhow!("HLSL compile worker panicked"))?
-            };
-            Ok((
-                join(t0)?,
-                join(t1)?,
-                join(t2)?,
-                join(t3)?,
-                join(t4)?,
-                join(t5)?,
-                pr_ps,
-            ))
-        })?;
+        let jobs: [(&'static str, &'static str, &'static str); 7] = [
+            (SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0"),
+            (SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0"),
+            (SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0"),
+            (DIR_SHADOW_CSM_HLSL, "VSMain", "vs_5_0"),
+            (DIR_SHADOW_CSM_HLSL, "PSMain", "ps_5_0"),
+            (PRESENT_HLSL, "VSMain", "vs_5_0"),
+            (PRESENT_HLSL, "PSMain", "ps_5_0"),
+        ];
+        let tasks: Vec<_> = jobs
+            .into_iter()
+            .map(|(src, entry, target)| {
+                move |_: &mut crate::assets::SqPackReaderPool| compile_hlsl(src, entry, target)
+            })
+            .collect();
+        let mut compiled = crate::assets::global_worker_pool()
+            .run_all(tasks)
+            .into_iter();
+        let shadow_vs_bc = compiled.next().expect("slot 0")?;
+        let shadow_cutout_vs_bc = compiled.next().expect("slot 1")?;
+        let shadow_cutout_ps_bc = compiled.next().expect("slot 2")?;
+        let csm_vs_bc = compiled.next().expect("slot 3")?;
+        let csm_ps_bc = compiled.next().expect("slot 4")?;
+        let pr_vs_bc = compiled.next().expect("slot 5")?;
+        let pr_ps_bc = compiled.next().expect("slot 6")?;
 
         let mut shadow_depth_vs = None;
         let mut shadow_cutout_vs = None;

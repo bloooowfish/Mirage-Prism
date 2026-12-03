@@ -1,5 +1,7 @@
 use super::*;
-use windows::Win32::Graphics::Direct3D11::D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, ID3D11ComputeShader,
+};
 
 pub(super) struct RenderPipelineStates {
     pub(super) raster: RasterizerStates,
@@ -41,6 +43,7 @@ pub(super) struct RenderPipelineStates {
     pub(super) cb_cloud_zero: ID3D11Buffer,
     pub(super) cb_shadow_bias: ID3D11Buffer,
     pub(super) cb_bg_ambient: ID3D11Buffer,
+    pub(super) copy_env_location_cs: Option<ID3D11ComputeShader>,
     active_anisotropy: TextureAnisotropy,
     aniso_sampler_tables: [Option<[ID3D11SamplerState; 16]>; 3],
 }
@@ -262,6 +265,9 @@ impl RenderPipelineStates {
         let ds_composite_bg = create_composite_bg_ds(device)?;
         let ds_depth_read_only = create_depth_read_only_ds(device)?;
         let ds_water_surface = create_water_surface_ds(device)?;
+        let copy_env_location_cs =
+            d3d_helpers::load_shcd_cs(device, assets, "shader/sm5/compute/CopyEnvLocation.shcd")
+                .ok();
         let (
             cb_pbr_zero,
             cb_dir_draw_zero,
@@ -311,6 +317,7 @@ impl RenderPipelineStates {
             cb_cloud_zero,
             cb_shadow_bias,
             cb_bg_ambient,
+            copy_env_location_cs,
             active_anisotropy: TextureAnisotropy::X16,
             aniso_sampler_tables: [None, None, None],
         })

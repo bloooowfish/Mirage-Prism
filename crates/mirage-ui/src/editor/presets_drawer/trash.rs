@@ -1,7 +1,5 @@
 use egui::{CornerRadius, Pos2, Rect, RichText, Sense, Vec2};
 
-use mirage_housing::editor::repo::TrashEntry;
-
 use super::super::icons::{IconKind, paint_icon};
 use super::super::theme::{self, ButtonTone};
 use super::super::{
@@ -157,11 +155,12 @@ fn draw_trash_body(
 
     ui.add_space(theme::sp::S);
     let row_h = theme::row_h(ui);
-    let entries: Vec<TrashEntry> = state.presets.trash_cache.clone();
+    let entries = std::mem::take(&mut state.presets.trash_cache);
+    let mut needs_refresh = false;
     theme::VScroll::new("mp_trash_scroll")
         .max_height(120.0)
-        .show(ui, |ui| {
-            for entry in entries {
+        .show_rows(ui, row_h, entries.len(), |ui, row_range| {
+            for entry in &entries[row_range] {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::sp::S;
                     let text_w = (ui.available_width() - 120.0).max(60.0);
@@ -201,7 +200,7 @@ fn draw_trash_body(
                                 }
                                 .into(),
                             );
-                            state.presets.trash_needs_refresh = true;
+                            needs_refresh = true;
                         }
                         if theme::toned_button(
                             ui,
@@ -219,10 +218,14 @@ fn draw_trash_body(
                                 }
                                 .into(),
                             );
-                            state.presets.trash_needs_refresh = true;
+                            needs_refresh = true;
                         }
                     });
                 });
             }
         });
+    state.presets.trash_cache = entries;
+    if needs_refresh {
+        state.presets.trash_needs_refresh = true;
+    }
 }

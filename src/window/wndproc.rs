@@ -130,6 +130,7 @@ pub(super) struct Messages {
     pub(super) destroyed: Cell<bool>,
     pub(super) active: Cell<bool>,
     pub(super) resize: Cell<Option<(u32, u32)>>,
+    pub(super) bounds_dirty: Cell<bool>,
     pub(super) wants_keyboard: Cell<bool>,
     pub(super) dpi_scale: Cell<f32>,
     pub(super) cursor_icon: Cell<CursorIcon>,
@@ -146,6 +147,7 @@ impl Default for Messages {
             destroyed: Cell::new(false),
             active: Cell::new(false),
             resize: Cell::new(None),
+            bounds_dirty: Cell::new(true),
             wants_keyboard: Cell::new(false),
             dpi_scale: Cell::new(1.0),
             cursor_icon: Cell::new(CursorIcon::Default),
@@ -364,7 +366,12 @@ impl Messages {
                 if w > 0 && h > 0 {
                     self.resize.set(Some((w, h)));
                 }
+                self.bounds_dirty.set(true);
                 Some(LRESULT(0))
+            }
+            WM_MOVE | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE => {
+                self.bounds_dirty.set(true);
+                None
             }
             WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT && !self.drag.is_locked() => {
                 apply_win32_cursor(self.cursor_icon.get());

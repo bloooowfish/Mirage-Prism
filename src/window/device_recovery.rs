@@ -149,6 +149,7 @@ fn replace_device(
     state.debug_compare.restore_graphics(device)?;
     state.ui = ui;
     state.editor.assets.icon_atlas = Default::default();
+    state.editor.assets.icon_decoder = None;
     state.editor.reset_graphics_for_new_device(&scene);
     state.editor.viewport.last_viewport_size = [w, h];
     *renderer = next;

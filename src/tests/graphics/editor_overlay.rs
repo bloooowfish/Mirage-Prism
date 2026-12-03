@@ -476,7 +476,7 @@ struct OutlineTestFrame {
 fn render_outline_frame(
     harness: &TestGpuHarness,
     shaders: &ShaderCache,
-    outline: &OutlinePass,
+    outline: &mut OutlinePass,
     draws: &[OutlineBatchDraw<'_>],
     inst_scratch: &mut [f32],
     frame: &OutlineTestFrame,
@@ -499,6 +499,7 @@ fn render_outline_frame(
         proj_unjittered: frame.proj_unjittered,
         proj_jittered: frame.proj_jittered,
         viewport: harness.viewport(),
+        anim_motion_epoch: if frame.clear_depth > 0.0 { 1 } else { 0 },
     };
     outline
         .render_draws(&mut ctx, draws)
@@ -509,7 +510,7 @@ fn render_outline_frame(
 fn verify_outline_aa_and_stability(
     harness: &TestGpuHarness,
     shaders: &ShaderCache,
-    outline: &OutlinePass,
+    outline: &mut OutlinePass,
     camera: &Camera,
     outline_draws: &[OutlineBatchDraw<'_>],
     mats: (Mat4, Mat4, Mat4),
@@ -612,7 +613,7 @@ fn verify_outline_aa_and_stability(
 fn verify_outline_passes(
     harness: &TestGpuHarness,
     shaders: &ShaderCache,
-    overlay: &EditorOverlayRenderer,
+    overlay: &mut EditorOverlayRenderer,
     camera: &Camera,
     cube: (&ID3D11Buffer, &ID3D11Buffer, &ID3D11InputLayout, u32),
     mats: (Mat4, Mat4, Mat4),
@@ -642,7 +643,7 @@ fn verify_outline_passes(
     let vis_pixels = render_outline_frame(
         harness,
         shaders,
-        &overlay.outline,
+        &mut overlay.outline,
         &outline_draws,
         &mut inst_scratch,
         &OutlineTestFrame {
@@ -670,7 +671,7 @@ fn verify_outline_passes(
     let occ_pixels = render_outline_frame(
         harness,
         shaders,
-        &overlay.outline,
+        &mut overlay.outline,
         &outline_draws,
         &mut inst_scratch,
         &OutlineTestFrame {
@@ -692,7 +693,7 @@ fn verify_outline_passes(
     verify_outline_aa_and_stability(
         harness,
         shaders,
-        &overlay.outline,
+        &mut overlay.outline,
         camera,
         &outline_draws,
         mats,
@@ -894,7 +895,7 @@ fn editor_overlay_lazy_contract_and_d3d11_passes() {
     verify_outline_passes(
         &harness,
         &shaders,
-        &overlay,
+        &mut overlay,
         &camera,
         (&cube_vb, &cube_ib, &shadow_layout, cube_indices),
         (view, proj, cube_world),
