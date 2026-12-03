@@ -68,6 +68,7 @@ impl EditorRuntime {
         if id != &self.session.document.meta.id {
             return Ok(());
         }
+        self.library.autosave_worker.flush();
         let Some((held_path, rec)) = self.library.repo.hold_recovery(id)? else {
             return Ok(());
         };

@@ -13,7 +13,7 @@ use crate::editor::transforms::{CoordSpace, SnapToggleMemory};
 use crate::housing_scene::ids::{ObjectId, SceneOwner};
 use crate::ui::icon_atlas::IconAtlasCache;
 use crate::window::arbitration::{GizmoHandle, InputArbitrator};
-use crate::window::autosave::AutosaveTracker;
+use crate::window::autosave::{AutosaveTracker, AutosaveWorker};
 
 pub(super) struct GizmoDragSession {
     pub tx_id: u64,
@@ -49,6 +49,7 @@ pub(in crate::window) struct PresetLibraryState {
     pub designs: Vec<DesignSummary>,
     pub(super) designs_tab_was_open: bool,
     pub(super) autosave: AutosaveTracker,
+    pub(super) autosave_worker: AutosaveWorker,
     pub(super) pending_preset: Option<super::preset_import::PendingPreset>,
 }
 

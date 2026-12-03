@@ -396,6 +396,10 @@ impl Renderer {
         tier1::apply_set_transform(self, owner, new_world, teleport);
     }
 
+    pub fn set_owner_transforms_batch(&mut self, updates: &[(OwnerTag, Mat4, bool)]) {
+        tier1::apply_set_transforms_batch(self, updates);
+    }
+
     pub fn set_owner_hidden(&mut self, owner: OwnerTag, hidden: bool) {
         tier1::apply_set_hidden(self, owner, hidden);
     }
@@ -410,6 +414,10 @@ impl Renderer {
 
     pub fn remove_owner(&mut self, owner: OwnerTag) -> bool {
         splice::remove_owner(self, owner)
+    }
+
+    pub fn remove_owners_batch(&mut self, owners: &[OwnerTag]) -> usize {
+        splice::remove_owners_batch(self, owners)
     }
 
     pub fn replace_scene(&mut self, assets: &mut GameAssets, scene: Scene) -> Result<()> {

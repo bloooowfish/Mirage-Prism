@@ -127,6 +127,8 @@ impl EditFixture {
         self.editor.library.autosave.last_edit_at = Some(past);
         self.editor.library.autosave.first_dirty_at = Some(past);
         self.editor.tick(&mut self.assets);
+        self.editor.library.autosave_worker.flush();
+        self.editor.tick(&mut self.assets);
     }
 
     pub(super) fn owners(&self) -> Vec<(ObjectId, Option<(glam::Vec3, glam::Vec3)>)> {

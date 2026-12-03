@@ -20,20 +20,64 @@ pub(in crate::dynamic_scene) fn remove_owner(renderer: &mut Renderer, owner: Own
     remove_owner_inner(renderer, owner, false)
 }
 
-fn remove_owner_inner(
+pub(in crate::dynamic_scene) fn remove_owners_batch(
     renderer: &mut Renderer,
-    owner: OwnerTag,
-    keep_character_actor: bool,
-) -> bool {
-    let Some(mut handle) = renderer
-        .scene_gpu
-        .dynamic_scene
-        .as_mut()
-        .and_then(|rt| rt.index.handles.remove(&owner))
-    else {
-        return false;
-    };
+    owners: &[OwnerTag],
+) -> usize {
+    if owners.is_empty() {
+        return 0;
+    }
+    if owners.len() == 1 {
+        return usize::from(remove_owner(renderer, owners[0]));
+    }
+    let mut removed = 0usize;
+    let mut buckets_dirty = false;
+    let mut removed_lights = std::collections::HashSet::new();
+    let mut vfx_owners = std::collections::HashSet::new();
+    for &owner in owners {
+        let Some(handle) = renderer
+            .scene_gpu
+            .dynamic_scene
+            .as_mut()
+            .and_then(|rt| rt.index.handles.remove(&owner))
+        else {
+            continue;
+        };
+        removed += 1;
+        if handle.has_vfx {
+            vfx_owners.insert(owner);
+        }
+        teardown_removed_handle(
+            renderer,
+            handle,
+            false,
+            &mut buckets_dirty,
+            Some(&mut removed_lights),
+        );
+    }
+    if removed == 0 {
+        return 0;
+    }
+    if !removed_lights.is_empty() {
+        renderer
+            .scene_gpu
+            .animated_lights
+            .retain(|idx| !removed_lights.contains(idx));
+    }
+    if !vfx_owners.is_empty() {
+        renderer.vfx.remove_owners(&vfx_owners);
+    }
+    finalize_owner_removals(renderer, buckets_dirty);
+    removed
+}
 
+fn teardown_removed_handle(
+    renderer: &mut Renderer,
+    mut handle: super::super::handles::OwnerGpuHandle,
+    keep_character_actor: bool,
+    buckets_dirty: &mut bool,
+    mut batch_removed_lights: Option<&mut std::collections::HashSet<usize>>,
+) {
     if !keep_character_actor && let Some(ch) = handle.character_handle {
         renderer.remove_character(ch);
     }
@@ -49,7 +93,6 @@ fn remove_owner_inner(
         .instances
         .sort_unstable_by_key(|iref| (iref.batch_idx, Reverse(iref.inst_idx)));
 
-    let mut buckets_dirty = false;
     {
         let scene_gpu = &mut renderer.scene_gpu;
         if let Some(rt) = scene_gpu.dynamic_scene.as_mut() {
@@ -71,7 +114,7 @@ fn remove_owner_inner(
                         .get(iref.batch_idx)
                         .is_some_and(|b| b.instances.is_empty())
                 {
-                    buckets_dirty = true;
+                    *buckets_dirty = true;
                 }
             }
         }
@@ -95,15 +138,18 @@ fn remove_owner_inner(
         if let Some(amp) = renderer.scene_gpu.light_flicker_amp.get_mut(li) {
             *amp = 0.0;
         }
-        renderer.scene_gpu.animated_lights.retain(|&idx| idx != li);
+        if let Some(set) = batch_removed_lights.as_deref_mut() {
+            set.insert(li);
+        } else {
+            renderer.scene_gpu.animated_lights.retain(|&idx| idx != li);
+        }
         renderer.omni_shadows.evict_light(li);
         renderer.scene_gpu.shadow_changes.lights.push(li);
         renderer.omni_shadows.light_cache.mark_dirty(li);
     }
+}
 
-    if handle.has_vfx {
-        renderer.vfx.remove_owner(owner);
-    }
+fn finalize_owner_removals(renderer: &mut Renderer, buckets_dirty: bool) {
     if buckets_dirty {
         renderer.scratch.invalidate_buckets();
     }
@@ -113,6 +159,36 @@ fn remove_owner_inner(
     renderer.post.reset_history();
     renderer.gtao.reset_history();
     refresh_stats(renderer);
+}
+
+fn remove_owner_inner(
+    renderer: &mut Renderer,
+    owner: OwnerTag,
+    keep_character_actor: bool,
+) -> bool {
+    let Some(handle) = renderer
+        .scene_gpu
+        .dynamic_scene
+        .as_mut()
+        .and_then(|rt| rt.index.handles.remove(&owner))
+    else {
+        return false;
+    };
+
+    let has_vfx = handle.has_vfx;
+    let mut buckets_dirty = false;
+    teardown_removed_handle(
+        renderer,
+        handle,
+        keep_character_actor,
+        &mut buckets_dirty,
+        None,
+    );
+
+    if has_vfx {
+        renderer.vfx.remove_owner(owner);
+    }
+    finalize_owner_removals(renderer, buckets_dirty);
     true
 }
 

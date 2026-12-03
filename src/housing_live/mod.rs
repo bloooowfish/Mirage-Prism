@@ -49,13 +49,16 @@ pub(crate) const fn wall_or_floor_category(slot: FixtureSlot) -> Option<u8> {
     }
 }
 
+const CATALOG_RADIUS_CACHE_CAP: usize = 2048;
+
 /// App-side housing orchestrator for live scene edits, CPU ray picking, collision-radius
 /// resolution, fixture mounts, and pending atmosphere updates.
 pub struct HousingLiveRuntime {
     pub(crate) housing_assets: HousingAssetTables,
     pub(crate) pick_cache: PickMeshCache,
     pick_candidates_scratch: Vec<PickInstance>,
-    pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
+    pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), (f32, u64)>,
+    catalog_radius_clock: u64,
     pub(crate) fixture_mounts: Vec<FixtureMount>,
     pub(crate) shell_collision: ShellCollisionData,
     pub(crate) active_scope: ZoneScope,
@@ -179,6 +182,7 @@ impl HousingLiveRuntime {
             pick_cache: PickMeshCache::new(),
             pick_candidates_scratch: Vec::new(),
             catalog_radius_cache: HashMap::new(),
+            catalog_radius_clock: 0,
             fixture_mounts,
             shell_collision: ShellCollisionData::default(),
             active_scope: ZoneScope::Interior,
@@ -226,7 +230,9 @@ impl HousingLiveRuntime {
         scope: ZoneScope,
         catalog_id: u16,
     ) -> Option<f32> {
-        self.catalog_radius_cache.get(&(scope, catalog_id)).copied()
+        self.catalog_radius_cache
+            .get(&(scope, catalog_id))
+            .map(|&(r, _)| r)
     }
 
     pub fn resolve_catalog_collision_radius(
@@ -237,7 +243,12 @@ impl HousingLiveRuntime {
         catalog_id: u16,
     ) -> f32 {
         let key = (scope, catalog_id);
-        if let Some(&r) = self.catalog_radius_cache.get(&key) {
+        if let Some(&(r, _)) = self.catalog_radius_cache.get(&key) {
+            self.catalog_radius_clock = self.catalog_radius_clock.wrapping_add(1);
+            let tick = self.catalog_radius_clock;
+            if let Some(entry) = self.catalog_radius_cache.get_mut(&key) {
+                entry.1 = tick;
+            }
             return r;
         }
         let Some((light_clips, mdl_meta_cache)) = renderer.dynamic_scene_caches_mut() else {
@@ -302,10 +313,19 @@ impl HousingLiveRuntime {
             })
             .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS)
         };
-        if self.catalog_radius_cache.len() >= 512 {
-            self.catalog_radius_cache.clear();
+        if self.catalog_radius_cache.len() >= CATALOG_RADIUS_CACHE_CAP
+            && !self.catalog_radius_cache.contains_key(&key)
+            && let Some(&oldest_key) = self
+                .catalog_radius_cache
+                .iter()
+                .min_by_key(|&(_, &(_, tick))| tick)
+                .map(|(k, _)| k)
+        {
+            self.catalog_radius_cache.remove(&oldest_key);
         }
-        self.catalog_radius_cache.insert(key, r);
+        self.catalog_radius_clock = self.catalog_radius_clock.wrapping_add(1);
+        self.catalog_radius_cache
+            .insert(key, (r, self.catalog_radius_clock));
         r
     }
 
@@ -378,9 +398,7 @@ impl HousingLiveRuntime {
                     crate::renderer::dynamic_scene::test_failures::FailurePoint::Delta(i),
                 )?;
             }
-            for delta in deltas {
-                self.publish_simple_delta(renderer, assets, delta);
-            }
+            self.publish_simple_deltas_batched(renderer, assets, deltas);
             return Ok(());
         }
         let result = self.prepare_and_publish(renderer, assets, deltas);
@@ -543,6 +561,60 @@ impl HousingLiveRuntime {
             patch: Box::new(patch),
             shell_collision: Some((owner, shell_collision)),
         })
+    }
+
+    fn publish_simple_deltas_batched(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &GameAssets,
+        deltas: &[SceneDelta],
+    ) {
+        let mut removed = Vec::new();
+        let mut transforms = Vec::new();
+        for delta in deltas {
+            match delta {
+                SceneDelta::SetTransform {
+                    id,
+                    transform,
+                    teleport,
+                    ..
+                } => {
+                    if !removed.is_empty() {
+                        renderer.remove_owners_batch(&removed);
+                        removed.clear();
+                    }
+                    transforms.push((
+                        SceneOwner::Placed(*id).to_owner_tag(),
+                        transform.to_mat4(),
+                        *teleport,
+                    ));
+                }
+                SceneDelta::RemoveObject { id, .. } => {
+                    if !transforms.is_empty() {
+                        renderer.set_owner_transforms_batch(&transforms);
+                        transforms.clear();
+                    }
+                    removed.push(SceneOwner::Placed(*id).to_owner_tag());
+                }
+                _ => {
+                    if !transforms.is_empty() {
+                        renderer.set_owner_transforms_batch(&transforms);
+                        transforms.clear();
+                    }
+                    if !removed.is_empty() {
+                        renderer.remove_owners_batch(&removed);
+                        removed.clear();
+                    }
+                    self.publish_simple_delta(renderer, assets, delta);
+                }
+            }
+        }
+        if !transforms.is_empty() {
+            renderer.set_owner_transforms_batch(&transforms);
+        }
+        if !removed.is_empty() {
+            renderer.remove_owners_batch(&removed);
+        }
     }
 
     fn publish_simple_delta(

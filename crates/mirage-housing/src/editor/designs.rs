@@ -233,14 +233,27 @@ pub fn instantiate_design_item_transform(
 }
 
 #[derive(Clone, Debug)]
+struct CachedDesignSummary {
+    file_len: u64,
+    mtime_nanos: u128,
+    has_catalog: bool,
+    summary: DesignSummary,
+}
+
+#[derive(Clone, Debug)]
 pub struct DesignRepository {
     root: PathBuf,
+    summary_cache:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, CachedDesignSummary>>>,
 }
 
 impl DesignRepository {
     pub fn open(presets_root: &Path) -> Self {
         Self {
             root: presets_root.join(DESIGNS_DIR_NAME),
+            summary_cache: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 
@@ -298,18 +311,52 @@ impl DesignRepository {
                 other_paths.push(path);
             }
         }
+        let has_catalog = catalog.is_some();
+        let mut live_paths = HashSet::new();
         let mut seen_ids = HashSet::new();
         let mut out = Vec::new();
         for path in native_paths.into_iter().chain(other_paths) {
-            let Ok(design) = read_and_validate_design(&path, catalog) else {
-                continue;
+            live_paths.insert(path.clone());
+            let stamp = file_len_mtime_nanos(&path);
+            let cached = stamp.and_then(|(len, mtime_nanos)| {
+                let guard = self.summary_cache.lock().ok()?;
+                let entry = guard.get(&path)?;
+                (entry.file_len == len
+                    && entry.mtime_nanos == mtime_nanos
+                    && entry.has_catalog == has_catalog)
+                    .then(|| entry.summary.clone())
+            });
+            let summary = if let Some(hit) = cached {
+                hit
+            } else {
+                let Ok(design) = read_and_validate_design(&path, catalog) else {
+                    continue;
+                };
+                let summary = design.summary();
+                if let Some((file_len, mtime_nanos)) = stamp
+                    && let Ok(mut guard) = self.summary_cache.lock()
+                {
+                    guard.insert(
+                        path.clone(),
+                        CachedDesignSummary {
+                            file_len,
+                            mtime_nanos,
+                            has_catalog,
+                            summary: summary.clone(),
+                        },
+                    );
+                }
+                summary
             };
-            if !seen_ids.insert(design.id.clone()) {
+            if !seen_ids.insert(summary.id.clone()) {
                 continue;
             }
-            if scope.is_none_or(|s| design.scope == s) {
-                out.push(design.summary());
+            if scope.is_none_or(|s| summary.scope == s) {
+                out.push(summary);
             }
+        }
+        if let Ok(mut guard) = self.summary_cache.lock() {
+            guard.retain(|p, _| live_paths.contains(p));
         }
         out.sort_by(|a, b| {
             b.updated_at_unix
@@ -370,6 +417,9 @@ impl DesignRepository {
         let target = self.design_path(&design.id);
         let bytes = serde_json::to_vec_pretty(design)?;
         write_atomic(&target, &bytes)?;
+        if let Ok(mut guard) = self.summary_cache.lock() {
+            guard.remove(&target);
+        }
         Ok(target)
     }
 
@@ -438,7 +488,11 @@ impl DesignRepository {
                 id.as_str(),
                 path.display()
             )
-        })
+        })?;
+        if let Ok(mut guard) = self.summary_cache.lock() {
+            guard.remove(&path);
+        }
+        Ok(())
     }
 
     pub fn import_design_file(
@@ -521,6 +575,16 @@ fn file_mtime_unix(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn file_len_mtime_nanos(path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), mtime_nanos))
+}
+
 fn read_and_validate_design(path: &Path, catalog: Option<&HousingCatalog>) -> Result<CustomDesign> {
     let raw =
         fs::read(path).with_context(|| format!("Reading custom design {}", path.display()))?;
@@ -570,7 +634,7 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     {
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        f.flush()?;
     }
     let mut last_err = None;
     for attempt in 0..3 {

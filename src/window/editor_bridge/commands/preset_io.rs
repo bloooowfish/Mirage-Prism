@@ -83,26 +83,29 @@ impl EditorRuntime {
 
     fn save_preset_as(&mut self, new_name: String, now_unix: u64) {
         let lang = self.ui_state.prefs.ui_lang;
-        let mut cloned = self
-            .gesture_checkpoint
-            .as_ref()
-            .unwrap_or(&self.session)
-            .document
-            .clone();
+        self.library.autosave_worker.flush();
+        let mut cloned = match self
+            .session
+            .history
+            .confirmed_document_snapshot(&self.session.document)
+        {
+            Ok(doc) => doc.into_owned(),
+            Err(err) => {
+                crate::logging::report_input_error("preset_save", &err);
+                self.show_warning_toast(lang.t("bridge.save_failed"));
+                return;
+            }
+        };
         cloned.meta.id = self.library.repo.allocate_unique_id(&new_name);
         cloned.meta.name = new_name;
         cloned.meta.created_at_unix = now_unix;
-        match self.library.repo.save_with_catalog(
-            &mut cloned,
+        match self.library.repo.save_owned_with_catalog(
+            cloned,
             self.assets.catalog.as_deref(),
             now_unix,
         ) {
-            Ok(_) => {
-                if let Some(checkpoint) = &mut self.gesture_checkpoint {
-                    checkpoint.document.meta = cloned.meta.clone();
-                    checkpoint.mark_saved();
-                }
-                self.session.document.meta = cloned.meta;
+            Ok((saved, _)) => {
+                self.session.document.meta = saved.meta;
                 self.session.mark_saved();
                 let name = self.session.document.meta.name.clone();
                 let interior = self.session.budget_status(ZoneScope::Interior);

@@ -156,9 +156,29 @@ impl SelectionState {
             return seed.to_vec();
         }
         let objects = doc.scope_objects(scope);
+        let groups = doc.scope_groups(scope);
+        if groups.is_empty() {
+            return seed.to_vec();
+        }
+        let parent_by_group: std::collections::HashMap<GroupId, Option<GroupId>> =
+            groups.iter().map(|g| (g.id, g.parent_id)).collect();
+        let obj_group: std::collections::HashMap<ObjectId, Option<GroupId>> =
+            objects.iter().map(|o| (o.id, o.group_id)).collect();
+        let resolve_root = |id: ObjectId| -> Option<GroupId> {
+            let mut cur = obj_group.get(&id).copied().flatten()?;
+            let mut visited = 0usize;
+            while let Some(Some(parent)) = parent_by_group.get(&cur).copied() {
+                visited += 1;
+                if parent == cur || visited > parent_by_group.len() {
+                    break;
+                }
+                cur = parent;
+            }
+            Some(cur)
+        };
         let mut target_roots = HashSet::new();
         for &id in seed {
-            if let Some(root) = Self::root_group_of(doc, scope, id) {
+            if let Some(root) = resolve_root(id) {
                 target_roots.insert(root);
             }
         }
@@ -169,7 +189,7 @@ impl SelectionState {
         let mut seen: HashSet<ObjectId> = seed.iter().copied().collect();
         for obj in objects {
             if !obj.hidden
-                && let Some(root) = Self::root_group_of(doc, scope, obj.id)
+                && let Some(root) = resolve_root(obj.id)
                 && target_roots.contains(&root)
                 && seen.insert(obj.id)
             {
@@ -203,6 +223,8 @@ impl SelectionState {
         scope: ZoneScope,
     ) -> (Vec<ObjectId>, usize) {
         let objects = doc.scope_objects(scope);
+        let obj_by_id: std::collections::HashMap<ObjectId, &crate::editor::document::PlacedObject> =
+            objects.iter().map(|o| (o.id, o)).collect();
         let locked_groups: HashSet<GroupId> = doc
             .scope_groups(scope)
             .iter()
@@ -212,7 +234,7 @@ impl SelectionState {
         let mut editable = Vec::with_capacity(self.order.len());
         let mut skipped_locked = 0usize;
         for &id in &self.order {
-            if let Some(obj) = objects.iter().find(|o| o.id == id) {
+            if let Some(&obj) = obj_by_id.get(&id) {
                 let group_locked = obj.group_id.is_some_and(|g| locked_groups.contains(&g));
                 if obj.locked || group_locked {
                     skipped_locked += 1;
@@ -248,27 +270,30 @@ impl SelectionGroupSummary {
         let objects = doc.scope_objects(scope);
         let valid_groups: HashSet<GroupId> = doc.scope_groups(scope).iter().map(|g| g.id).collect();
         let selected_set: HashSet<ObjectId> = selected_ids.iter().copied().collect();
+        let obj_group: std::collections::HashMap<ObjectId, Option<GroupId>> =
+            objects.iter().map(|o| (o.id, o.group_id)).collect();
         let mut out = Self::default();
+        let mut seen_groups: HashSet<GroupId> = HashSet::new();
         for &id in selected_ids {
-            let Some(obj) = objects.iter().find(|o| o.id == id) else {
+            let Some(&gid_opt) = obj_group.get(&id) else {
                 continue;
             };
-            if let Some(gid) = obj.group_id
+            if let Some(gid) = gid_opt
                 && valid_groups.contains(&gid)
             {
                 out.grouped_count += 1;
-                if !out.selected_groups.contains(&gid) {
+                if seen_groups.insert(gid) {
                     out.selected_groups.push(gid);
                 }
             } else {
                 out.ungrouped_count += 1;
             }
         }
-        out.is_partial_group_selection = out.selected_groups.iter().any(|&gid| {
-            objects
-                .iter()
-                .any(|o| o.group_id == Some(gid) && !selected_set.contains(&o.id))
-        });
+        out.is_partial_group_selection = !seen_groups.is_empty()
+            && objects.iter().any(|o| {
+                o.group_id.is_some_and(|gid| seen_groups.contains(&gid))
+                    && !selected_set.contains(&o.id)
+            });
         out
     }
 

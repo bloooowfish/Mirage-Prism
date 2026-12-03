@@ -3,7 +3,7 @@ mod replace;
 mod transaction;
 mod vram_gc;
 
-pub(super) use self::owner_patch::remove_owner;
+pub(super) use self::owner_patch::{remove_owner, remove_owners_batch};
 pub(super) use self::replace::replace_scene;
 pub use self::transaction::{
     DynamicSceneTransaction, OwnerPatchPrepareSpec, PreparedMaterialSwap, PreparedOwnerPatch,

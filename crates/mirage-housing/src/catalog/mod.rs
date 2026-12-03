@@ -77,6 +77,16 @@ pub struct HousingCatalog {
     pub pile_limits: Vec<HousingPileLimitRow>,
     pub employment_npc_lists: HashMap<u32, Vec<EmploymentNpcRaceOption>>,
     furniture_index: HashMap<(ZoneScope, u16), usize>,
+    furniture_item_index: HashMap<(ZoneScope, u32), usize>,
+    pile_limit_index: [Option<u16>; 256],
+    material_key_index: HashMap<u16, usize>,
+    material_item_index: HashMap<u32, usize>,
+    fixture_id_index: HashMap<(FixtureSlotKind, u32), usize>,
+    fixture_item_index: HashMap<(FixtureSlotKind, u32), usize>,
+    indexed_pile_len: usize,
+    indexed_furniture_len: usize,
+    indexed_material_len: usize,
+    indexed_fixture_len: usize,
     stain_index: [Option<u16>; 256],
     vase_ranges: HashMap<u8, (u16, u16)>,
 }
@@ -101,11 +111,7 @@ impl HousingCatalog {
         furniture: Vec<FurnitureEntry>,
         pile_limits: Vec<HousingPileLimitRow>,
     ) -> Self {
-        let mut furniture_index = HashMap::with_capacity(furniture.len());
-        for (idx, entry) in furniture.iter().enumerate() {
-            furniture_index.insert((entry.domain, entry.catalog_id), idx);
-        }
-        Self {
+        let mut cat = Self {
             active_lang: ExhLang::None,
             alias_lang: None,
             available_langs: Vec::new(),
@@ -120,10 +126,85 @@ impl HousingCatalog {
             presets: Vec::new(),
             pile_limits,
             employment_npc_lists: HashMap::new(),
-            furniture_index,
+            furniture_index: HashMap::new(),
+            furniture_item_index: HashMap::new(),
+            pile_limit_index: [None; 256],
+            material_key_index: HashMap::new(),
+            material_item_index: HashMap::new(),
+            fixture_id_index: HashMap::new(),
+            fixture_item_index: HashMap::new(),
+            indexed_pile_len: 0,
+            indexed_furniture_len: 0,
+            indexed_material_len: 0,
+            indexed_fixture_len: 0,
             stain_index: [None; 256],
             vase_ranges: HashMap::new(),
+        };
+        cat.rebuild_lookup_indices();
+        cat
+    }
+
+    pub(crate) fn rebuild_lookup_indices(&mut self) {
+        self.furniture_index.clear();
+        self.furniture_item_index.clear();
+        self.furniture_index.reserve(self.furniture.len());
+        self.furniture_item_index.reserve(self.furniture.len());
+        for (idx, entry) in self.furniture.iter().enumerate() {
+            self.furniture_index
+                .insert((entry.domain, entry.catalog_id), idx);
+            if entry.item_id != 0 {
+                self.furniture_item_index
+                    .entry((entry.domain, entry.item_id))
+                    .or_insert(idx);
+            }
         }
+        self.indexed_furniture_len = self.furniture.len();
+
+        self.pile_limit_index = [None; 256];
+        for (idx, row) in self.pile_limits.iter().enumerate() {
+            let slot = usize::from(row.id);
+            if self.pile_limit_index[slot].is_none()
+                && let Ok(idx_u16) = u16::try_from(idx)
+            {
+                self.pile_limit_index[slot] = Some(idx_u16);
+            }
+        }
+        self.indexed_pile_len = self.pile_limits.len();
+
+        self.material_key_index.clear();
+        self.material_item_index.clear();
+        self.material_key_index.reserve(self.material_choices.len());
+        self.material_item_index
+            .reserve(self.material_choices.len());
+        for (idx, mat) in self.material_choices.iter().enumerate() {
+            if mat.vase_flower_row_id != 0 {
+                self.material_key_index
+                    .entry(mat.vase_flower_row_id)
+                    .or_insert(idx);
+            }
+            if mat.item_id != 0 {
+                self.material_item_index.entry(mat.item_id).or_insert(idx);
+            }
+        }
+        self.indexed_material_len = self.material_choices.len();
+
+        self.fixture_id_index.clear();
+        self.fixture_item_index.clear();
+        self.fixture_id_index.reserve(self.fixtures.len());
+        self.fixture_item_index.reserve(self.fixtures.len());
+        for (idx, fix) in self.fixtures.iter().enumerate() {
+            if fix.fixture_id != 0 {
+                self.fixture_id_index
+                    .entry((fix.kind, fix.fixture_id))
+                    .or_insert(idx);
+            }
+            if fix.item_id != 0 {
+                self.fixture_item_index
+                    .entry((fix.kind, fix.item_id))
+                    .or_insert(idx);
+            }
+        }
+        self.indexed_fixture_len = self.fixtures.len();
     }
 
     pub fn employment_npc_options(&self, npc_list_id: u32) -> &[EmploymentNpcRaceOption] {
@@ -145,7 +226,13 @@ impl HousingCatalog {
         if id == 0 {
             return None;
         }
-        self.pile_limits.iter().find(|row| row.id == id)
+        if let Some(idx) = self.pile_limit_index[usize::from(id)]
+            && let Some(row) = self.pile_limits.get(usize::from(idx))
+        {
+            return Some(row);
+        }
+        let tail = self.indexed_pile_len.min(self.pile_limits.len());
+        self.pile_limits[tail..].iter().find(|row| row.id == id)
     }
 
     pub const fn language_code(&self) -> &'static str {
@@ -161,15 +248,26 @@ impl HousingCatalog {
         scope: ZoneScope,
         catalog_id: u16,
     ) -> Option<&FurnitureEntry> {
-        let &idx = self.furniture_index.get(&(scope, catalog_id))?;
-        self.furniture.get(idx)
+        if let Some(&idx) = self.furniture_index.get(&(scope, catalog_id)) {
+            return self.furniture.get(idx);
+        }
+        let tail = self.indexed_furniture_len.min(self.furniture.len());
+        self.furniture[tail..]
+            .iter()
+            .find(|e| e.domain == scope && e.catalog_id == catalog_id)
     }
 
     pub fn furniture_by_item_id(&self, scope: ZoneScope, item_id: u32) -> Option<&FurnitureEntry> {
         if item_id == 0 {
             return None;
         }
-        self.furniture
+        if let Some(&idx) = self.furniture_item_index.get(&(scope, item_id))
+            && let Some(entry) = self.furniture.get(idx)
+        {
+            return Some(entry);
+        }
+        let tail = self.indexed_furniture_len.min(self.furniture.len());
+        self.furniture[tail..]
             .iter()
             .find(|e| e.domain == scope && e.item_id == item_id)
     }
@@ -217,7 +315,13 @@ impl HousingCatalog {
         if vase_flower_row_id == 0 {
             return None;
         }
-        self.material_choices
+        if let Some(&idx) = self.material_key_index.get(&vase_flower_row_id)
+            && let Some(mat) = self.material_choices.get(idx)
+        {
+            return Some(mat);
+        }
+        let tail = self.indexed_material_len.min(self.material_choices.len());
+        self.material_choices[tail..]
             .iter()
             .find(|m| m.vase_flower_row_id == vase_flower_row_id)
     }
@@ -226,14 +330,28 @@ impl HousingCatalog {
         if item_id == 0 {
             return None;
         }
-        self.material_choices.iter().find(|m| m.item_id == item_id)
+        if let Some(&idx) = self.material_item_index.get(&item_id)
+            && let Some(mat) = self.material_choices.get(idx)
+        {
+            return Some(mat);
+        }
+        let tail = self.indexed_material_len.min(self.material_choices.len());
+        self.material_choices[tail..]
+            .iter()
+            .find(|m| m.item_id == item_id)
     }
 
     pub fn fixture_by_id(&self, kind: FixtureSlotKind, fixture_id: u32) -> Option<&FixtureEntry> {
         if fixture_id == 0 {
             return None;
         }
-        self.fixtures
+        if let Some(&idx) = self.fixture_id_index.get(&(kind, fixture_id))
+            && let Some(fix) = self.fixtures.get(idx)
+        {
+            return Some(fix);
+        }
+        let tail = self.indexed_fixture_len.min(self.fixtures.len());
+        self.fixtures[tail..]
             .iter()
             .find(|f| f.kind == kind && f.fixture_id == fixture_id)
     }
@@ -242,7 +360,13 @@ impl HousingCatalog {
         if item_id == 0 {
             return None;
         }
-        self.fixtures
+        if let Some(&idx) = self.fixture_item_index.get(&(kind, item_id))
+            && let Some(fix) = self.fixtures.get(idx)
+        {
+            return Some(fix);
+        }
+        let tail = self.indexed_fixture_len.min(self.fixtures.len());
+        self.fixtures[tail..]
             .iter()
             .find(|f| f.kind == kind && f.item_id == item_id)
     }

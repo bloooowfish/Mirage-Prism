@@ -201,37 +201,39 @@ impl VfxRenderer {
         self.scene_state.owner_map.contains_key(&owner)
     }
 
-    pub(crate) fn set_owner_transform(&mut self, owner: OwnerTag, new_owner_world: Mat4) {
-        let Some(slots) = self.scene_state.owner_map.get(&owner) else {
-            return;
-        };
+    pub(crate) fn set_owner_transforms_batch(&mut self, updates: &[(OwnerTag, Mat4)]) {
         let mut touched_anim = false;
-        for &pidx in &slots.parent_anims {
-            let pa = &mut self.parent_anims[pidx];
-            if pa.alive {
-                pa.root_world = new_owner_world * pa.local_root_in_owner;
-                touched_anim = true;
+        for &(owner, new_owner_world) in updates {
+            let Some(slots) = self.scene_state.owner_map.get(&owner) else {
+                continue;
+            };
+            for &pidx in &slots.parent_anims {
+                let pa = &mut self.parent_anims[pidx];
+                if pa.alive {
+                    pa.root_world = new_owner_world * pa.local_root_in_owner;
+                    touched_anim = true;
+                }
             }
-        }
-        for &idx in &slots.models {
-            let md = &mut self.scene_state.model_draws[idx];
-            if md.parent_anim_idx.is_none() {
-                let eff_world = new_owner_world * md.local_in_owner;
-                update_model_from_eff_world(md, eff_world);
+            for &idx in &slots.models {
+                let md = &mut self.scene_state.model_draws[idx];
+                if md.parent_anim_idx.is_none() {
+                    let eff_world = new_owner_world * md.local_in_owner;
+                    update_model_from_eff_world(md, eff_world);
+                }
             }
-        }
-        for &idx in &slots.quads {
-            let em = &mut self.quad_emitters[idx];
-            if em.parent_anim_idx.is_none() {
-                let eff_world = new_owner_world * em.local_in_owner;
-                update_quad_from_eff_world(em, eff_world);
+            for &idx in &slots.quads {
+                let em = &mut self.quad_emitters[idx];
+                if em.parent_anim_idx.is_none() {
+                    let eff_world = new_owner_world * em.local_in_owner;
+                    update_quad_from_eff_world(em, eff_world);
+                }
             }
-        }
-        for &idx in &slots.decals {
-            let dd = &mut self.decal_draws[idx];
-            if dd.parent_anim_idx.is_none() {
-                let eff_world = new_owner_world * dd.local_in_owner;
-                update_decal_from_eff_world(dd, eff_world);
+            for &idx in &slots.decals {
+                let dd = &mut self.decal_draws[idx];
+                if dd.parent_anim_idx.is_none() {
+                    let eff_world = new_owner_world * dd.local_in_owner;
+                    update_decal_from_eff_world(dd, eff_world);
+                }
             }
         }
         if touched_anim {
@@ -291,6 +293,39 @@ impl VfxRenderer {
         self.refresh_live_metadata();
         self.scene_state.last_parent_anim_eval = None;
         true
+    }
+
+    pub(crate) fn remove_owners(&mut self, owners: &std::collections::HashSet<OwnerTag>) -> usize {
+        if owners.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        for &owner in owners {
+            let Some(slots) = self.scene_state.owner_map.remove(&owner) else {
+                continue;
+            };
+            removed += 1;
+            for pidx in slots.parent_anims {
+                let pa = &mut self.parent_anims[pidx];
+                if pa.alive {
+                    pa.alive = false;
+                    pa.visible = false;
+                    pa.anim_chain.clear();
+                    self.scene_state.free_parent_anims.push(pidx);
+                }
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        self.scene_state
+            .model_draws
+            .retain(|md| !owners.contains(&md.owner));
+        self.quad_emitters.retain(|em| !owners.contains(&em.owner));
+        self.decal_draws.retain(|dd| !owners.contains(&dd.owner));
+        self.refresh_live_metadata();
+        self.scene_state.last_parent_anim_eval = None;
+        removed
     }
 
     pub(crate) fn next_seed_index(&self) -> usize {

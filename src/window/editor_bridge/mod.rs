@@ -44,7 +44,7 @@ pub(crate) use crate::editor::fixture_sync::{
 };
 
 use super::arbitration::{EditTool, GhostState, InputArbitrator, InteractionState, WorkspaceMode};
-use super::autosave::{AutosaveEvent, AutosaveTracker};
+use super::autosave::{AutosaveEvent, AutosaveJob, AutosaveTracker, AutosaveWorker};
 use super::recovery_state::SceneRecovery;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{GameAssets, SqPackReaderPool};
@@ -80,7 +80,6 @@ pub(super) struct EditorRuntime {
     pub(super) preview: crate::launch::PreviewOverrides,
     pub session: EditorSession,
     pub(in crate::window) recovery: Option<SceneRecovery>,
-    gesture_checkpoint: Option<EditorSession>,
     pub library: PresetLibraryState,
     pub assets: CatalogAssetState,
     pub(in crate::window) live: HousingLiveRuntime,
@@ -161,13 +160,13 @@ impl EditorRuntime {
             preview: Default::default(),
             session,
             recovery: None,
-            gesture_checkpoint: None,
             library: PresetLibraryState {
                 repo,
                 design_repo,
                 designs,
                 designs_tab_was_open: false,
                 autosave,
+                autosave_worker: AutosaveWorker::new(),
                 pending_preset: None,
             },
             assets: CatalogAssetState {
@@ -310,34 +309,47 @@ impl EditorRuntime {
     }
 
     fn tick_autosave(&mut self) {
-        let session = self.gesture_checkpoint.as_ref().unwrap_or(&self.session);
+        let now = Instant::now();
+        if let Some((written_rev, res)) = self.library.autosave_worker.poll_result() {
+            match self
+                .library
+                .autosave
+                .on_write_result_kind(now, written_rev, res)
+            {
+                Some(AutosaveEvent::Failed(error_kind)) => {
+                    tracing::warn!(target: "mirage_prism::editor::io", revision = written_rev, error_kind, retry_secs = 5, "Autosave failed");
+                }
+                Some(AutosaveEvent::Recovered {
+                    failures,
+                    suppressed,
+                }) => {
+                    tracing::info!(target: "mirage_prism::editor::io", revision = written_rev, failures, suppressed, "Autosave recovered");
+                }
+                None => {}
+            }
+        }
+        if self.library.autosave_worker.is_busy() {
+            return;
+        }
+        let session = &self.session;
         let revision = session.history.current_revision();
-        let event = self.library.autosave.tick(
-            Instant::now(),
+        if self.library.autosave.due_for_write(
+            now,
             revision,
             session.is_dirty(),
             session.history.gesture_active(),
-            || {
-                if self.ui_state.modals.recovery_prompt.is_some() {
-                    self.library.repo.hold_recovery(&session.document.meta.id)?;
-                }
-                self.library
-                    .repo
-                    .write_autosave(&session.document, current_unix_seconds())?;
-                Ok(())
-            },
-        );
-        match event {
-            Some(AutosaveEvent::Failed(error_kind)) => {
-                tracing::warn!(target: "mirage_prism::editor::io", revision, error_kind, retry_secs = 5, "Autosave failed");
-            }
-            Some(AutosaveEvent::Recovered {
-                failures,
-                suppressed,
-            }) => {
-                tracing::info!(target: "mirage_prism::editor::io", revision, failures, suppressed, "Autosave recovered");
-            }
-            None => {}
+        ) {
+            let (root, autosave_gen, saved_at) =
+                self.library.repo.autosave_params(&session.document.meta.id);
+            self.library.autosave_worker.enqueue(AutosaveJob {
+                root,
+                autosave_gen,
+                saved_at,
+                hold_existing: self.ui_state.modals.recovery_prompt.is_some(),
+                doc: session.document.clone(),
+                revision,
+                now_unix: current_unix_seconds(),
+            });
         }
     }
 

@@ -156,26 +156,18 @@ impl EditorRuntime {
             return false;
         }
         let mut preview = self.preview;
-        let mut proposed = None;
-        if let Some(next) =
-            preview.user_atmosphere_edit(self.session.document.atmosphere, before, after)
-        {
-            let mut session = self.session.clone();
-            if let Err(err) = session.set_atmosphere(next, merge, self.now_ms()) {
-                tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&err), "Atmosphere edit failed");
-                self.show_warning_toast(
-                    self.ui_state
-                        .prefs
-                        .ui_lang
-                        .t("publish.atmosphere_edit_failed"),
-                );
-                return false;
-            }
-            proposed = Some(session);
+        let next = preview.user_atmosphere_edit(self.session.document.atmosphere, before, after);
+        if next.is_some() && self.session.history.gesture_active() {
+            tracing::warn!(target: "mirage_prism::editor::commands", "Atmosphere edit rejected during active gesture");
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("publish.atmosphere_edit_failed"),
+            );
+            return false;
         }
-        let authored = proposed
-            .as_ref()
-            .map_or(self.session.document.atmosphere, |s| s.document.atmosphere);
+        let authored = next.unwrap_or(self.session.document.atmosphere);
         let live = crate::editor::document::AtmosphereSettings {
             light_level: after.atmosphere.light_level,
             eorzea_hour: after.atmosphere.eorzea_hour,
@@ -192,8 +184,17 @@ impl EditorRuntime {
             return false;
         }
         self.live.take_pending_atmosphere();
-        if let Some(session) = proposed {
-            self.session = session;
+        if let Some(next_atmo) = next
+            && let Err(err) = self.session.set_atmosphere(next_atmo, merge, self.now_ms())
+        {
+            tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&err), "Atmosphere edit failed");
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("publish.atmosphere_edit_failed"),
+            );
+            return false;
         }
         self.preview = preview;
         true
@@ -333,25 +334,26 @@ impl EditorRuntime {
         if !self.scene_ready() || self.session.history.gesture_active() {
             return false;
         }
-        let mut proposed = self.session.clone();
-        if proposed
+        if self
+            .session
             .history
-            .begin_gesture(label, &proposed.selection)
+            .begin_gesture(label, &self.session.selection)
             .is_err()
         {
             return false;
         }
         let begin = [SceneDelta::BeginDrag {
-            scope: proposed.active_scope(),
+            scope: self.session.active_scope(),
             ids: ids.to_vec(),
         }];
-        if let Err(error) =
-            self.sync_scene_deltas(&proposed.document, renderer, assets, options, &begin)
-        {
+        if let Err(error) = self.sync_session_deltas(renderer, assets, options, &begin) {
+            let _ = self
+                .session
+                .history
+                .cancel_gesture(&mut self.session.document, &mut self.session.selection);
             self.reject_scene_edit(error);
             return false;
         }
-        self.gesture_checkpoint = Some(std::mem::replace(&mut self.session, proposed));
         true
     }
 
@@ -362,7 +364,7 @@ impl EditorRuntime {
         options: &mut RenderOptions,
         entries: Vec<(ObjectId, Transform3D)>,
     ) {
-        if self.gesture_checkpoint.is_none() {
+        if !self.session.history.gesture_active() {
             return;
         }
         let scope = self.session.active_scope();
@@ -398,9 +400,10 @@ impl EditorRuntime {
     }
 
     fn restore_gesture_checkpoint(&mut self) {
-        if let Some(confirmed) = self.gesture_checkpoint.take() {
-            self.session = confirmed;
-        }
+        let _ = self
+            .session
+            .history
+            .cancel_gesture(&mut self.session.document, &mut self.session.selection);
         self.viewport.active_gizmo_drag = None;
         self.viewport.active_gesture_ids.clear();
         self.viewport.active_gesture_initial.clear();

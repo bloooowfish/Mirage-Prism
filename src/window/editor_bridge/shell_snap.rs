@@ -362,7 +362,6 @@ impl EditorRuntime {
             .and_then(|deltas| self.sync_session_deltas(renderer, assets, options, &deltas));
         match result {
             Ok(()) => {
-                self.gesture_checkpoint = None;
                 self.viewport.moved_ids_pending_wall_attach = pending_attach;
             }
             Err(error) => self.abandon_transform(renderer, assets, error),
