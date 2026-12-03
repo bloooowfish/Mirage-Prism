@@ -695,6 +695,8 @@
   "options.scale.auto": "자동",
   "options.scale.font_size": "글꼴 크기",
   "options.scale.info_summary": "{width}×{height} · OS {os_pct}% · 적용 배율 {effective_pct}%",
+  "options.scale.panel_opacity": "패널 불투명도",
+  "options.scale.panel_opacity_tip": "플로팅 HUD 패널과 드로어의 배경 불투명도를 조절합니다 (65%~100%).",
   "options.scale.section": "글꼴 · 화면 배율",
   "options.scale.ui_scale": "UI 배율",
   "options.title": "설정",

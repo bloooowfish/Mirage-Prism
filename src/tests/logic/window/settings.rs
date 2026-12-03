@@ -188,6 +188,22 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
 }
 
 #[test]
+fn app_settings_legacy_json_defaults() {
+    let legacy_display: DisplaySettings =
+        serde_json::from_str(r#"{"limit_inactive_fps":false}"#).unwrap();
+    assert!(!legacy_display.limit_inactive_fps);
+    assert!(legacy_display.limit_idle_fps);
+
+    let old: InterfaceSettings = serde_json::from_str(r#"{"font_size_px":14.0}"#).unwrap();
+    assert!(!old.verbose_logging);
+    assert!((old.panel_opacity - 0.88).abs() < 1e-6);
+
+    let defaults = AppSettings::default();
+    assert!(defaults.display.limit_idle_fps);
+    assert!((defaults.interface.panel_opacity - 0.88).abs() < 1e-6);
+}
+
+#[test]
 fn app_settings_defaults_and_json_roundtrip() {
     let tmp = TempTestDir::new("roundtrip");
     let defaults = AppSettings::default();
@@ -200,18 +216,11 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(defaults.display.windowed_height, 900);
     assert_eq!(defaults.display.max_fps, 0);
     assert!(defaults.display.limit_inactive_fps);
-    assert!(defaults.display.limit_idle_fps);
-    let legacy_display: DisplaySettings =
-        serde_json::from_str(r#"{"limit_inactive_fps":false}"#).unwrap();
-    assert!(!legacy_display.limit_inactive_fps);
-    assert!(legacy_display.limit_idle_fps);
     assert_eq!(defaults.interface.ui_language, None);
     assert_eq!(defaults.interface.game_language, None);
     assert_eq!(defaults.interface.ui_scale_override, None);
     assert!(defaults.interface.show_validation_highlights);
     assert!(!defaults.interface.verbose_logging);
-    let old: InterfaceSettings = serde_json::from_str(r#"{"font_size_px":14.0}"#).unwrap();
-    assert!(!old.verbose_logging);
     assert_eq!(defaults.camera.wheel_mode, WheelMode::FlySpeed);
     assert_eq!(defaults.camera.hfov_deg, None);
     assert_eq!(
@@ -269,6 +278,7 @@ fn app_settings_defaults_and_json_roundtrip() {
             game_language: Some(ExhLang::De),
             font_size_px: 16.0,
             ui_scale_override: Some(1.25),
+            panel_opacity: 0.92,
             favorite_stains: vec![4, 12],
             favorite_furniture: FurnitureFavorites::from_legacy(vec![101, 202]),
             show_validation_highlights: false,
@@ -340,6 +350,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             game_language: Some(ExhLang::None),
             font_size_px: 99.0,
             ui_scale_override: Some(9.0),
+            panel_opacity: 0.1,
             favorite_stains: vec![0, 5, 5, 9],
             favorite_furniture: FurnitureFavorites {
                 entries: Vec::new(),
@@ -366,6 +377,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     assert_eq!(dirty.interface.game_language, None);
     assert!((dirty.interface.font_size_px - 20.0).abs() < 1e-6);
     assert_eq!(dirty.interface.ui_scale_override, Some(2.5));
+    assert!((dirty.interface.panel_opacity - crate::settings::MIN_PANEL_OPACITY).abs() < 1e-6);
     assert_eq!(dirty.interface.favorite_stains, vec![5, 9]);
     assert_eq!(
         dirty.interface.favorite_furniture.pending_legacy_ids,

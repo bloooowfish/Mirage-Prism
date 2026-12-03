@@ -7,8 +7,8 @@ use crate::scene::render_types::{
 use crate::ui::{UiActions, WindowCommand};
 
 use super::super::theme::{
-    self, ButtonTone, GLASS_ACCENT, GLASS_ACCENT_TEXT, GLASS_ACCENT_TINT, GLASS_FILL_SUBTLE,
-    GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
+    self, ButtonTone, GLASS_ACCENT, GLASS_ACCENT_TEXT, GLASS_ACCENT_TINT, GLASS_DISABLED,
+    GLASS_FILL_SUBTLE, GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
 };
 use super::{
     OptionsDisplayInfo, OptionsModalArgs, SliderSpec, draw_options_section, draw_row_header,
@@ -116,26 +116,34 @@ fn draw_display_mode_card(
                 actions.window_cmd = Some(WindowCommand::SetBorderlessFullscreen(borderless));
             }
 
+            let is_windowed = !display.is_borderless;
+            let windowed_lbl_col = if is_windowed {
+                GLASS_MUTED
+            } else {
+                GLASS_DISABLED
+            };
+
             ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.t("options.display.resolution_presets"))
                     .small()
-                    .color(GLASS_MUTED),
+                    .color(windowed_lbl_col),
             );
             ui.add_space(sp::S);
-            draw_resolution_preset_grid(ui, display, actions);
+            draw_resolution_preset_grid(ui, display, is_windowed, actions);
 
             ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.t("options.display.fit_aspect"))
                     .small()
-                    .color(GLASS_MUTED),
+                    .color(windowed_lbl_col),
             );
             ui.add_space(sp::S);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
                 for (label, aspect) in ASPECT_PRESETS {
-                    if theme::toned_button(ui, label, ButtonTone::Secondary, false, true).clicked()
+                    if theme::toned_button(ui, label, ButtonTone::Secondary, false, is_windowed)
+                        .clicked()
                     {
                         actions.window_cmd = Some(WindowCommand::FitWindowedAspect(aspect));
                     }
@@ -148,13 +156,15 @@ fn draw_display_mode_card(
 fn draw_resolution_preset_grid(
     ui: &mut egui::Ui,
     display: OptionsDisplayInfo,
+    is_windowed: bool,
     actions: &mut UiActions,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
         for &(w, h, label) in &RESOLUTION_PRESETS {
-            let active = !display.is_borderless && display.width == w && display.height == h;
-            if theme::toned_button(ui, label, ButtonTone::Secondary, active, true).clicked() {
+            let active = is_windowed && display.width == w && display.height == h;
+            if theme::toned_button(ui, label, ButtonTone::Secondary, active, is_windowed).clicked()
+            {
                 actions.window_cmd = Some(WindowCommand::SetWindowedResolution(w, h));
             }
         }

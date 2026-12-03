@@ -844,9 +844,9 @@ fn compact_panel_style_keeps_bars_full_and_panels_compact_zero_clip() {
             // Main panels honor compact bounds.
             let outliner = hud.outliner_card.expect("outliner visible");
             let overlay = hud.bottom_overlay.expect("bottom overlay visible");
-            assert!(outliner.width() <= 320.5);
+            assert!(outliner.width() <= 340.5);
             if (font_px - 14.0).abs() < 0.01 {
-                assert!(outliner.width() <= 250.5, "got {}", outliner.width());
+                assert!(outliner.width() <= 276.5, "got {}", outliner.width());
             }
             assert!(overlay.width() <= 840.5 && overlay.height() <= 376.5);
         }

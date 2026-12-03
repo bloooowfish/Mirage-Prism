@@ -392,6 +392,7 @@ pub struct UiPrefsState {
     pub effective_ui_scale: f32,
     pub font_size_px: f32,
     pub ui_scale_override: Option<f32>,
+    pub panel_opacity: f32,
     pub wheel_mode: WheelMode,
     pub keybinds: crate::keybinds::KeyBindings,
     pub capturing_keybind: Option<crate::keybinds::ShortcutAction>,
@@ -406,6 +407,7 @@ impl UiPrefsState {
             effective_ui_scale: 1.0,
             font_size_px: DEFAULT_FONT_SIZE_PX,
             ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
+            panel_opacity: crate::settings::DEFAULT_PANEL_OPACITY,
             wheel_mode: WheelMode::FlySpeed,
             keybinds: crate::keybinds::KeyBindings::default(),
             capturing_keybind: None,
@@ -529,6 +531,10 @@ impl EditorUiState {
 
     pub fn set_font_size_px(&mut self, px: f32) {
         self.prefs.font_size_px = clamp_font_size(px);
+    }
+
+    pub fn set_panel_opacity(&mut self, opacity: f32) {
+        self.prefs.panel_opacity = crate::settings::clamp_panel_opacity(opacity);
     }
 
     pub fn toggle_favorite_stain(&mut self, stain_id: u8) {

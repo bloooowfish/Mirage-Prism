@@ -17,10 +17,10 @@ pub mod radius {
 }
 
 // Surfaces
-pub const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 190);
+pub const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 224);
 #[cfg(test)]
 pub(crate) const GLASS_PANEL_BG: Color32 = GLASS_HUD_BG;
-pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 212);
+pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 236);
 pub(crate) const GLASS_POPUP_BG: Color32 = rgba_glass(14, 17, 25, 246);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(255, 255, 255, 10);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
@@ -35,7 +35,7 @@ pub(crate) const GLASS_BTN_BG: Color32 = rgba_glass(42, 50, 68, 220);
 pub(crate) const GLASS_BTN_HOVER: Color32 = rgba_glass(58, 70, 94, 238);
 pub(crate) const GLASS_BTN_ACTIVE: Color32 = rgba_glass(72, 88, 118, 245);
 pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 42);
-pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 206);
+pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 232);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
 
 // Borderless button language: buttons are expressed by fill, never by an outline.
@@ -98,6 +98,19 @@ pub const fn thumb(kind: Thumb) -> f32 {
     }
 }
 
+pub fn hud_bg_with_opacity(opacity: f32) -> Color32 {
+    let a = (crate::settings::clamp_panel_opacity(opacity) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    rgba_glass(12, 15, 22, a)
+}
+
+pub fn overlay_bg_with_opacity(opacity: f32) -> Color32 {
+    let eff = (crate::settings::clamp_panel_opacity(opacity) + 0.05).min(0.98);
+    let a = (eff * 255.0).round().clamp(0.0, 255.0) as u8;
+    rgba_glass(11, 14, 21, a)
+}
+
 pub fn shell_frame() -> Frame {
     Frame::new()
         .fill(GLASS_HUD_BG)
@@ -106,12 +119,20 @@ pub fn shell_frame() -> Frame {
         .inner_margin(Margin::same(sp::L as i8))
 }
 
+pub fn shell_frame_with_opacity(opacity: f32) -> Frame {
+    shell_frame().fill(hud_bg_with_opacity(opacity))
+}
+
 pub fn overlay_frame() -> Frame {
     Frame::new()
         .fill(GLASS_OVERLAY_BG)
         .stroke(Stroke::new(1.0, GLASS_BORDER))
         .corner_radius(CornerRadius::same(radius::SHELL))
         .inner_margin(Margin::same(sp::L as i8))
+}
+
+pub fn overlay_frame_with_opacity(opacity: f32) -> Frame {
+    overlay_frame().fill(overlay_bg_with_opacity(opacity))
 }
 
 pub fn section_frame() -> Frame {

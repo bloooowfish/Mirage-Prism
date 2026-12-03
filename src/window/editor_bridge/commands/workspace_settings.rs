@@ -191,6 +191,8 @@ impl EditorRuntime {
         self.ui_state
             .set_font_size_px(defaults.interface.font_size_px);
         self.ui_state.prefs.ui_scale_override = defaults.interface.ui_scale_override;
+        self.ui_state
+            .set_panel_opacity(defaults.interface.panel_opacity);
         self.ui_state.prefs.wheel_mode = defaults.camera.wheel_mode;
         self.ui_state.prefs.keybinds = defaults.keybinds.clone();
         self.ui_state.prefs.capturing_keybind = None;

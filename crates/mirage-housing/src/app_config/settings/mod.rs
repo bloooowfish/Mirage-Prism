@@ -18,6 +18,17 @@ use crate::ui_prefs::{
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
 pub const SETTINGS_FILE: &str = "settings.json";
+pub const DEFAULT_PANEL_OPACITY: f32 = 0.88;
+pub const MIN_PANEL_OPACITY: f32 = 0.65;
+pub const MAX_PANEL_OPACITY: f32 = 1.00;
+
+pub fn clamp_panel_opacity(val: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(MIN_PANEL_OPACITY, MAX_PANEL_OPACITY)
+    } else {
+        DEFAULT_PANEL_OPACITY
+    }
+}
 
 const DEFAULT_WINDOWED_WIDTH: u32 = 1600;
 const DEFAULT_WINDOWED_HEIGHT: u32 = 900;
@@ -126,6 +137,7 @@ pub struct InterfaceSettings {
     pub game_language: Option<ExhLang>,
     pub font_size_px: f32,
     pub ui_scale_override: Option<f32>,
+    pub panel_opacity: f32,
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: FurnitureFavorites,
     pub show_validation_highlights: bool,
@@ -140,6 +152,7 @@ impl Default for InterfaceSettings {
             game_language: None,
             font_size_px: DEFAULT_FONT_SIZE_PX,
             ui_scale_override: None,
+            panel_opacity: DEFAULT_PANEL_OPACITY,
             favorite_stains: Vec::new(),
             favorite_furniture: FurnitureFavorites::default(),
             show_validation_highlights: true,
@@ -159,6 +172,7 @@ impl InterfaceSettings {
                 .ui_scale_override
                 .filter(|s| s.is_finite())
                 .map(|s| s.clamp(MIN_UI_SCALE, MAX_UI_SCALE)),
+            panel_opacity: clamp_panel_opacity(self.panel_opacity),
             favorite_stains: sanitize_favorite_stains(self.favorite_stains),
             favorite_furniture: self.favorite_furniture.sanitized(),
             show_validation_highlights: self.show_validation_highlights,

@@ -695,6 +695,8 @@
   "options.scale.auto": "Auto",
   "options.scale.font_size": "Font Size",
   "options.scale.info_summary": "{width}×{height} · OS {os_pct}% · Effective Scale {effective_pct}%",
+  "options.scale.panel_opacity": "Panel Opacity",
+  "options.scale.panel_opacity_tip": "Adjusts the background opacity of floating HUD panels and drawers (65%–100%).",
   "options.scale.section": "Font & UI Scale",
   "options.scale.ui_scale": "UI Scale",
   "options.title": "Settings",

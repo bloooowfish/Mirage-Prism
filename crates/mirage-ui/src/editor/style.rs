@@ -85,8 +85,8 @@ pub fn apply_font_size_to_context(ctx: &egui::Context, font_size_px: f32) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("mp_applied_font_px"), clamped));
 }
 
-pub(crate) fn panel_frame() -> Frame {
-    theme::shell_frame()
+pub(crate) fn panel_frame_with_opacity(opacity: f32) -> Frame {
+    theme::shell_frame_with_opacity(opacity)
 }
 
 pub(crate) fn pill_frame(border: Color32) -> Frame {

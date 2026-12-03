@@ -131,15 +131,20 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
         .find(|(t, _, _)| t.contains("적용 중인 일체형 외벽"))
         .map(|(_, r, _)| *r)
         .expect("right card heading rendered");
-    let picker_lbl_rect_active = texts
+    let left_col_plot = texts
         .iter()
-        .find(|(t, _, _)| t.contains("일체형 외벽 프리셋"))
+        .find(|(t, _, _)| t.contains("주변 환경"))
         .map(|(_, r, _)| *r)
-        .expect("left column united preset label rendered");
+        .expect("left column plot/surroundings heading rendered");
     assert!(
-        picker_lbl_rect_active.left() < 300.0
-            && active_united_heading.left() > picker_lbl_rect_active.right(),
-        "united exterior preset picker ({picker_lbl_rect_active:?}) must stay in column 1 to the left of active card ({active_united_heading:?})"
+        left_col_plot.left() < 300.0 && active_united_heading.left() > left_col_plot.right(),
+        "plot/surroundings card ({left_col_plot:?}) must stay in column 1 to the left of active card ({active_united_heading:?})"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|(t, _, _)| t.contains("일체형 외벽 프리셋")),
+        "duplicate left-column united preset picker must be omitted while united exterior is active"
     );
     assert!(texts.iter().any(|(t, _, _)| t.contains("카페 외벽 (대형)")));
     assert!(texts.iter().any(|(t, _, _)| t.contains("일체형 외벽 잠금")));
@@ -179,9 +184,9 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
         .map(|(_, r, _)| *r)
         .expect("restored left column united preset label rendered");
     assert!(
-        (picker_lbl_rect_active.left() - picker_lbl_rect_restored.left()).abs() < 4.0,
-        "united exterior picker left position shifted from {} to {}",
-        picker_lbl_rect_active.left(),
+        (left_col_plot.left() - picker_lbl_rect_restored.left()).abs() < 4.0,
+        "column 1 left position shifted from {} to {}",
+        left_col_plot.left(),
         picker_lbl_rect_restored.left()
     );
     assert!(

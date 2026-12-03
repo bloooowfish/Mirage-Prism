@@ -146,6 +146,8 @@ fn update_window_settings_with_bounds(
     next.display.limit_idle_fps = state.limit_idle_fps;
     next.interface.font_size_px = clamp_font_size(state.editor.ui_state.prefs.font_size_px);
     next.interface.ui_scale_override = state.editor.ui_state.prefs.ui_scale_override;
+    next.interface.panel_opacity =
+        crate::settings::clamp_panel_opacity(state.editor.ui_state.prefs.panel_opacity);
     if next.interface.favorite_stains != state.editor.ui_state.prefs.favorite_stains {
         next.interface.favorite_stains = state.editor.ui_state.prefs.favorite_stains.clone();
     }

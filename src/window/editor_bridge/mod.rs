@@ -130,6 +130,7 @@ impl EditorRuntime {
         ui_state.prefs.ui_lang = settings.resolved_ui_language();
         ui_state.set_font_size_px(settings.interface.font_size_px);
         ui_state.prefs.ui_scale_override = settings.interface.ui_scale_override;
+        ui_state.set_panel_opacity(settings.interface.panel_opacity);
         ui_state.prefs.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.prefs.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.prefs.wheel_mode = settings.camera.wheel_mode;

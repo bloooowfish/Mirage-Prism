@@ -37,7 +37,7 @@ pub fn draw_floating_top_left_bar(
     let title_max_w = if compact {
         (clamped_w - 738.0).clamp(58.0, 118.0)
     } else {
-        (clamped_w - 658.0).clamp(80.0, 166.0)
+        (clamped_w - 658.0).clamp(80.0, 260.0)
     };
 
     ui.scope(|ui| {
@@ -99,17 +99,11 @@ fn draw_preset_menu(
     let lang = state.prefs.ui_lang;
     let dirty = data.session.is_dirty();
     let name = &data.session.document.meta.name;
-    let title = if dirty {
-        format!("{name} *")
-    } else {
-        name.clone()
-    };
-    let title_color = if dirty { GLASS_AMBER } else { GLASS_TEXT };
     let popup_id = ui.make_persistent_id("mp_preset_menu_popup");
     let resp = dropdown_title_button(
         ui,
-        &title,
-        title_color,
+        name,
+        GLASS_TEXT,
         title_max_w,
         lang.t("topbar.preset_menu_tip"),
     );
@@ -161,6 +155,10 @@ fn save_text_button(ui: &mut egui::Ui, label: &str, dirty: bool) -> egui::Respon
     let painter = ui.painter();
     let bg = if resp.is_pointer_button_down_on() {
         theme::GLASS_FILL_PRESSED
+    } else if dirty && resp.hovered() {
+        GLASS_AMBER.gamma_multiply(0.24)
+    } else if dirty {
+        GLASS_AMBER.gamma_multiply(0.14)
     } else if resp.hovered() {
         theme::GLASS_FILL_HOVER
     } else {
@@ -175,8 +173,10 @@ fn save_text_button(ui: &mut egui::Ui, label: &str, dirty: bool) -> egui::Respon
     }
     let fg = if resp.hovered() {
         Color32::WHITE
-    } else {
+    } else if dirty {
         GLASS_TEXT
+    } else {
+        GLASS_MUTED
     };
     let pos = Pos2::new(
         rect.left() + pad_x + dot_slot,
@@ -860,6 +860,12 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
         tip.push('\n');
         tip.push_str(&lang.tf("topbar.slots.hidden_count", &[("count", &hidden)]));
     }
-    ui.label(RichText::new(text).small().strong().color(color))
-        .on_hover_text(tip);
+    ui.label(
+        RichText::new(text)
+            .small()
+            .strong()
+            .monospace()
+            .color(color),
+    )
+    .on_hover_text(tip);
 }

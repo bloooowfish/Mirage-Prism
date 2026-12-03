@@ -312,8 +312,8 @@ fn theme_tokens_and_sizing_contract() {
     );
 
     for (color, expected_alpha) in [
-        (theme::GLASS_HUD_BG, 190),
-        (theme::GLASS_OVERLAY_BG, 212),
+        (theme::GLASS_HUD_BG, 224),
+        (theme::GLASS_OVERLAY_BG, 236),
         (theme::GLASS_SECTION_BG, 10),
         (theme::GLASS_INPUT_BG, 225),
         (theme::GLASS_INPUT_HOVER_BG, 240),
@@ -334,6 +334,10 @@ fn theme_tokens_and_sizing_contract() {
         assert_eq!(color.a(), expected_alpha);
     }
     assert_eq!(theme::GLASS_PANEL_BG, theme::GLASS_HUD_BG);
+    assert_eq!(
+        theme::hud_bg_with_opacity(crate::settings::DEFAULT_PANEL_OPACITY),
+        theme::GLASS_HUD_BG
+    );
 
     assert_ne!(theme::GLASS_TEXT, theme::GLASS_TEXT_DIM);
     assert_ne!(theme::GLASS_TEXT_DIM, theme::GLASS_MUTED);

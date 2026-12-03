@@ -695,6 +695,8 @@
   "options.scale.auto": "自動",
   "options.scale.font_size": "フォントサイズ",
   "options.scale.info_summary": "{width}×{height} · OS {os_pct}% · 適用倍率 {effective_pct}%",
+  "options.scale.panel_opacity": "パネル不透明度",
+  "options.scale.panel_opacity_tip": "フローティング HUD パネルとドロワーの背景不透明度を調整します（65%〜100%）。",
   "options.scale.section": "フォント・UI倍率",
   "options.scale.ui_scale": "UI倍率",
   "options.title": "設定",

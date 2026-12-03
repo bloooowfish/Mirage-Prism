@@ -173,6 +173,6 @@ pub(super) fn draw_hud_header_shell(
     close_clicked
 }
 
-pub(super) fn overlay_panel_frame() -> Frame {
-    theme::overlay_frame()
+pub(super) fn overlay_panel_frame_with_opacity(opacity: f32) -> Frame {
+    theme::overlay_frame_with_opacity(opacity)
 }

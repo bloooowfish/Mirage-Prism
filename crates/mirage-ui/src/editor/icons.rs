@@ -288,29 +288,24 @@ fn paint_padlock(painter: &egui::Painter, c: &IconCanvas, color: Color32, locked
 
 fn paint_pin(painter: &egui::Painter, c: &IconCanvas, color: Color32, filled: bool) {
     let poly = vec![
-        c.pt(0.31, 0.18),
-        c.pt(0.69, 0.18),
-        c.pt(0.62, 0.46),
-        c.pt(0.76, 0.58),
-        c.pt(0.24, 0.58),
-        c.pt(0.38, 0.46),
+        c.pt(0.58, 0.16),
+        c.pt(0.84, 0.42),
+        c.pt(0.68, 0.52),
+        c.pt(0.64, 0.68),
+        c.pt(0.32, 0.36),
+        c.pt(0.48, 0.32),
     ];
-    if filled {
-        painter.add(Shape::Path(PathShape {
-            points: poly.clone(),
-            closed: true,
-            fill: color.gamma_multiply(0.35),
-            stroke: c.stroke.into(),
-        }));
-    } else {
-        painter.add(Shape::Path(PathShape {
-            points: poly,
-            closed: true,
-            fill: Color32::TRANSPARENT,
-            stroke: c.stroke.into(),
-        }));
-    }
-    painter.line_segment([c.pt(0.50, 0.58), c.pt(0.50, 0.88)], c.stroke);
+    painter.add(Shape::Path(PathShape {
+        points: poly,
+        closed: true,
+        fill: if filled {
+            color.gamma_multiply(0.35)
+        } else {
+            Color32::TRANSPARENT
+        },
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.48, 0.52), c.pt(0.18, 0.82)], c.stroke);
 }
 
 fn paint_sun(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
