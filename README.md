@@ -26,7 +26,7 @@ Mirage Prism is an offline housing tool built to let you preview and design FFXI
 
 - **FFXIV-faithful rendering**: Reproduces in-game lighting, shadows, effects, weather and time of day, and furnishing/door animations from your local client data.
 - **Interior & exterior editing**: Design Small, Medium, and Large houses, Apartments, and FC Private Rooms, including floor fixtures, renovation styles, yards, and residential ward backdrops, all in one place.
-- **Layout tools & interactive furnishings**: Gizmos, snapping (with a global wall-snap toggle), grouping, alignment, custom designs, placement checks, and shopping lists, plus dyeing, wallpapers/paintings, aquariums, employment NPCs, switches, and open/closed door states.
+- **Layout tools & interactive furnishings**: Gizmos, snapping (with a global wall-snap toggle), grouping, alignment, custom designs, placement checks, and shopping lists (one-click **FFXIV Teamcraft** import plus interactive HTML & TXT checklists), plus dyeing, wallpapers/paintings, aquariums, employment NPCs, switches, and open/closed door states.
 - **`ReMakePlacePlugin` interoperability**: Focuses on round-trip placement compatibility so your layouts place accurately via in-game **ReMakePlacePlugin** and re-exported edits load cleanly back in Mirage Prism.
 - **Multi-language support**: Supports English, Korean, and Japanese UI, and lets you add extra regional FFXIV client folders to search furnishings and dyes in other languages.
 
@@ -125,6 +125,7 @@ Mirage Prism is built on the following open-source libraries:
 
 - **MakePlace / ReMakePlace and ReMakePlacePlugin** — for pioneering the FFXIV housing simulation ecosystem and designing and maintaining the JSON layout format that Mirage Prism targets for in-game placement compatibility.
 - **FFXIVClientStructs** and the FFXIV open-source community — for client data structure research and format documentation.
+- [**FFXIV Teamcraft**](https://ffxivteamcraft.com/) — for providing the community crafting and shopping list ecosystem and `/import` list format that Mirage Prism links to for one-click shopping lists.
 
 ### Support
 
