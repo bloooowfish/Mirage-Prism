@@ -4,8 +4,6 @@ mod layout_solver;
 
 use egui::{Frame, Rect};
 
-use crate::i18n::UiLanguage;
-
 use super::icons::IconKind;
 use super::theme::{self, ButtonTone};
 use super::{
@@ -183,13 +181,14 @@ pub(crate) fn draw_floating_hud_measured(
     rects
 }
 
+/// Panel header with a trailing close button; `close_tip` says what the
+/// button (and Esc) actually does for this panel.
 pub(super) fn draw_hud_header_shell(
     ui: &mut egui::Ui,
-    lang: UiLanguage,
+    close_tip: &str,
     add_left: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut close_clicked = false;
-    let close_tip = lang.t("hud.close_esc");
     egui::Sides::new().show(ui, add_left, |ui| {
         if theme::icon_btn(ui, IconKind::Close, ButtonTone::Ghost, true, close_tip).clicked() {
             close_clicked = true;

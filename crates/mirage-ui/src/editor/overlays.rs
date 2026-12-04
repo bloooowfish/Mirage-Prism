@@ -3,11 +3,12 @@ use egui::{CornerRadius, Frame, Margin, Pos2, Rect, Stroke, Vec2};
 use mirage_housing::editor::modes::{GhostState, WorkspaceMode};
 
 use super::command::{CatalogCmd, EditorUiCommand, PresetCmd, WorkspaceCmd};
+use super::icons::IconKind;
 use super::state::{EditorUiState, RecoveryPromptState};
 use super::style::{apply_font_size_to_context, pill_frame, rgba_glass, top_bar_height};
 use super::theme::{
-    self, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_DANGER,
-    GLASS_TEXT,
+    self, ButtonTone, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG, GLASS_BTN_STROKE,
+    GLASS_DANGER, GLASS_TEXT,
 };
 use super::{EditorUiContext, floating_hud, relative_age_text};
 use crate::housing_scene::ids::ZoneScope;
@@ -50,7 +51,7 @@ pub(crate) fn draw_viewport_overlays(
     if let Some(toast) = data.status_toast
         && !toast.message.is_empty()
     {
-        draw_status_toast(ctx, viewport_rect, hud, toast);
+        draw_status_toast(ctx, viewport_rect, hud, toast, state, commands);
     }
 }
 
@@ -281,6 +282,8 @@ pub(crate) fn draw_view_mode_overlay(
             viewport_rect,
             &floating_hud::FloatingHudRects::default(),
             toast,
+            state,
+            commands,
         );
     }
 
@@ -332,6 +335,8 @@ fn draw_status_toast(
     viewport_rect: Rect,
     hud: &floating_hud::FloatingHudRects,
     toast: StatusToast<'_>,
+    state: &EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
 ) {
     let left_floor = hud
         .category_rail
@@ -364,7 +369,14 @@ fn draw_status_toast(
     let pad_y = f32::from(frame.inner_margin.top)
         + f32::from(frame.inner_margin.bottom)
         + frame.stroke.width * 2.0;
-    let max_text_w = (max_toast_w - pad_x).max(120.0);
+    // Warnings stay up longer and may hide what is behind them, so they get a
+    // close button; reserve its width so the text never runs under it.
+    let close_w = if toast.is_warning {
+        ctx.style().spacing.interact_size.y.clamp(18.0, 24.0) + theme::sp::S
+    } else {
+        0.0
+    };
+    let max_text_w = (max_toast_w - pad_x - close_w).max(120.0);
     let font_id = ctx
         .style()
         .text_styles
@@ -372,7 +384,7 @@ fn draw_status_toast(
         .cloned()
         .unwrap_or_default();
     let galley = ctx.fonts(|f| f.layout(toast.message.to_owned(), font_id, text_color, max_text_w));
-    let toast_w = (galley.size().x + pad_x).min(max_toast_w);
+    let toast_w = (galley.size().x + pad_x + close_w).min(max_toast_w);
     let toast_h = galley.size().y + pad_y;
     let pos = Pos2::new(
         (anchor_x - toast_w).max(left_floor),
@@ -382,10 +394,24 @@ fn draw_status_toast(
         .pivot(egui::Align2::LEFT_TOP)
         .fixed_pos(pos)
         .constrain_to(viewport_rect)
-        .interactable(false)
+        .interactable(toast.is_warning)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.add(egui::Label::new(galley).selectable(false));
+                ui.horizontal_top(|ui| {
+                    ui.add(egui::Label::new(galley).selectable(false));
+                    if toast.is_warning
+                        && theme::icon_btn(
+                            ui,
+                            IconKind::Close,
+                            ButtonTone::Ghost,
+                            true,
+                            state.prefs.ui_lang.t("editor_ui.toast_dismiss"),
+                        )
+                        .clicked()
+                    {
+                        commands.push(WorkspaceCmd::DismissToast.into());
+                    }
+                });
             });
         });
 }

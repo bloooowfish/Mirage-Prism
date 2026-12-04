@@ -54,6 +54,7 @@ impl EditorRuntime {
             WorkspaceCmd::Redo => self.step_history(false, 1, env),
             WorkspaceCmd::UndoSteps(steps) => self.step_history(true, steps, env),
             WorkspaceCmd::RedoSteps(steps) => self.step_history(false, steps, env),
+            WorkspaceCmd::DismissToast => self.toasts.dismiss(std::time::Instant::now()),
         }
     }
 

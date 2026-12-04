@@ -56,7 +56,7 @@ impl EditorRuntime {
             };
             self.show_toast(msg);
         } else {
-            self.status_toast = None;
+            self.toasts.clear();
         }
     }
 

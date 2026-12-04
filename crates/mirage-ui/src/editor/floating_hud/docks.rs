@@ -146,7 +146,9 @@ fn draw_floating_panel_header(
     lang: UiLanguage,
     on_close: impl FnOnce(),
 ) {
-    if draw_hud_header_shell(ui, lang, |ui| {
+    // Auxiliary right panels fall back to the Outliner rather than closing
+    // the whole dock, so the button is labelled for what it does.
+    if draw_hud_header_shell(ui, lang.t("hud.back_to_outliner_esc"), |ui| {
         ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
     }) {
         on_close();
@@ -283,7 +285,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
     let mut next_tab = None;
     let mut clear_fav = false;
     let mut clear_role = false;
-    if draw_hud_header_shell(ui, lang, |ui| {
+    if draw_hud_header_shell(ui, lang.t("hud.close_esc"), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = row_h;
             ui.spacing_mut().item_spacing.x = theme::sp::S;

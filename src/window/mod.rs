@@ -18,6 +18,7 @@ pub(crate) mod recovery_state;
 pub(crate) mod settings_writer;
 mod timing;
 mod title;
+pub(crate) mod toasts;
 mod wndproc;
 
 use std::path::{Path, PathBuf};

@@ -1,4 +1,4 @@
-use egui::{Align2, CornerRadius, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, RichText, Stroke, Vec2};
 
 use crate::catalog::types::renovation_row_size;
 use crate::housing_scene::ids::HouseSize;
@@ -33,6 +33,41 @@ pub fn draw_modals(
     }
 }
 
+/// Blocking dialog: dims the scene and blocks the HUD and drawers until it is
+/// answered, like the Options modal. Esc is routed through
+/// `EditorUiState::dismiss_top_modal`, so a stray backdrop click does not
+/// throw away what was typed.
+fn show_dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    font_size_px: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::Modal::new(egui::Id::new(id))
+        .frame(theme::modal_frame())
+        .backdrop_color(Color32::from_black_alpha(110))
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), font_size_px);
+            ui.label(RichText::new(title).strong().color(theme::GLASS_TEXT));
+            ui.add_space(theme::sp::M);
+            add_contents(ui)
+        })
+        .inner
+}
+
+/// Keeps keyboard focus in a dialog's name field (so typing works as soon as
+/// the dialog opens) and reports Enter pressed inside it as "confirm".
+fn autofocus_and_enter(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    // Check Enter first: a single-line field gives up focus on Enter, and
+    // grabbing it back before this check would hide that.
+    let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if !submitted && ui.memory(|m| m.focused().is_none()) {
+        resp.request_focus();
+    }
+    submitted
+}
+
 fn draw_new_preset_modal(
     ctx: &egui::Context,
     state: &mut EditorUiState,
@@ -40,14 +75,14 @@ fn draw_new_preset_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
-    egui::Window::new(lang.t("presets.new_modal_title"))
-        .id(egui::Id::new("mp_modal_new_preset"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .frame(theme::modal_frame())
-        .show(ctx, |ui| {
-            super::apply_panel_compact_style(ui.style_mut(), state.prefs.font_size_px);
+    let font_px = state.prefs.font_size_px;
+    let mut submit_by_enter = false;
+    show_dialog(
+        ctx,
+        "mp_modal_new_preset",
+        lang.t("presets.new_modal_title"),
+        font_px,
+        |ui| {
             theme::apply_recessed_input_visuals(ui);
             ui.set_min_width(340.0);
             egui::Grid::new("mp_new_preset_grid")
@@ -55,10 +90,11 @@ fn draw_new_preset_modal(
                 .spacing([theme::sp::L, theme::sp::L])
                 .show(ui, |ui| {
                     ui.label(lang.t("presets.new_modal_name"));
-                    ui.add(
+                    let name_resp = ui.add(
                         egui::TextEdit::singleline(&mut state.modals.new_preset_modal.name)
                             .desired_width(210.0),
                     );
+                    submit_by_enter = autofocus_and_enter(ui, &name_resp);
                     ui.end_row();
 
                     ui.label(lang.t("presets.new_modal_size"));
@@ -132,15 +168,15 @@ fn draw_new_preset_modal(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let valid = !state.modals.new_preset_modal.name.trim().is_empty();
-                    if theme::toned_button(
+                    let create_clicked = theme::toned_button(
                         ui,
                         lang.t("presets.create"),
                         ButtonTone::Primary,
                         false,
                         valid,
                     )
-                    .clicked()
-                    {
+                    .clicked();
+                    if valid && (create_clicked || submit_by_enter) {
                         commands.push(
                             PresetCmd::CreateBlankPreset {
                                 name: state.modals.new_preset_modal.name.trim().to_owned(),
@@ -165,7 +201,8 @@ fn draw_new_preset_modal(
                     }
                 });
             });
-        });
+        },
+    );
 }
 
 fn draw_renovation_combo(
@@ -217,35 +254,35 @@ fn draw_save_as_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
-    egui::Window::new(lang.t("presets.save_as_title"))
-        .id(egui::Id::new("mp_modal_save_as"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .frame(theme::modal_frame())
-        .show(ctx, |ui| {
-            super::apply_panel_compact_style(ui.style_mut(), state.prefs.font_size_px);
+    let font_px = state.prefs.font_size_px;
+    show_dialog(
+        ctx,
+        "mp_modal_save_as",
+        lang.t("presets.save_as_title"),
+        font_px,
+        |ui| {
             theme::apply_recessed_input_visuals(ui);
             ui.set_min_width(300.0);
             ui.label(lang.t("presets.save_as_name_label"));
-            ui.add(
+            let name_resp = ui.add(
                 egui::TextEdit::singleline(&mut state.modals.save_as_modal.name)
                     .desired_width(280.0),
             );
+            let submit_by_enter = autofocus_and_enter(ui, &name_resp);
             ui.add_space(theme::sp::L);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let valid = !state.modals.save_as_modal.name.trim().is_empty();
-                    if theme::toned_button(
+                    let save_clicked = theme::toned_button(
                         ui,
                         lang.t("presets.save"),
                         ButtonTone::Primary,
                         false,
                         valid,
                     )
-                    .clicked()
-                    {
+                    .clicked();
+                    if valid && (save_clicked || submit_by_enter) {
                         commands.push(
                             PresetCmd::SavePresetAs {
                                 new_name: state.modals.save_as_modal.name.trim().to_owned(),
@@ -267,7 +304,8 @@ fn draw_save_as_modal(
                     }
                 });
             });
-        });
+        },
+    );
 }
 
 fn draw_unsaved_modal(
@@ -286,15 +324,13 @@ fn draw_unsaved_modal(
         &[("name", data.session.document.meta.name.as_str())],
     );
 
-    egui::Window::new(lang.t("presets.unsaved_modal_title"))
-        .id(egui::Id::new("mp_modal_unsaved"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .frame(theme::modal_frame())
-        .show(ctx, |ui| {
-            super::apply_panel_compact_style(ui.style_mut(), state.prefs.font_size_px);
+    let font_px = state.prefs.font_size_px;
+    show_dialog(
+        ctx,
+        "mp_modal_unsaved",
+        lang.t("presets.unsaved_modal_title"),
+        font_px,
+        |ui| {
             ui.set_min_width(340.0);
             ui.colored_label(theme::GLASS_AMBER, dirty_msg);
             ui.label(prompt_line);
@@ -350,7 +386,8 @@ fn draw_unsaved_modal(
                     }
                 });
             });
-        });
+        },
+    );
 }
 
 fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> &'static str {
@@ -371,15 +408,13 @@ fn draw_quit_confirm_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
-    egui::Window::new(lang.t("presets.quit_modal_title"))
-        .id(egui::Id::new("mp_modal_quit_confirm"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .frame(theme::modal_frame())
-        .show(ctx, |ui| {
-            super::apply_panel_compact_style(ui.style_mut(), state.prefs.font_size_px);
+    let font_px = state.prefs.font_size_px;
+    show_dialog(
+        ctx,
+        "mp_modal_quit_confirm",
+        lang.t("presets.quit_modal_title"),
+        font_px,
+        |ui| {
             ui.set_min_width(300.0);
             ui.label(lang.t("presets.quit_modal_body"));
             ui.add_space(theme::sp::XL);
@@ -411,7 +446,8 @@ fn draw_quit_confirm_modal(
                     }
                 });
             });
-        });
+        },
+    );
 }
 
 fn draw_size_change_confirm_modal(
@@ -440,15 +476,13 @@ fn draw_size_change_confirm_modal(
         lang.tf("presets.size_change_warn", &[("key", &undo_key)])
     };
 
-    egui::Window::new(lang.t("presets.size_change_modal_title"))
-        .id(egui::Id::new("mp_modal_size_change_confirm"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .frame(theme::modal_frame())
-        .show(ctx, |ui| {
-            super::apply_panel_compact_style(ui.style_mut(), state.prefs.font_size_px);
+    let font_px = state.prefs.font_size_px;
+    show_dialog(
+        ctx,
+        "mp_modal_size_change_confirm",
+        lang.t("presets.size_change_modal_title"),
+        font_px,
+        |ui| {
             ui.set_min_width(340.0);
             ui.set_max_width(420.0);
             ui.label(
@@ -493,5 +527,6 @@ fn draw_size_change_confirm_modal(
                     }
                 });
             });
-        });
+        },
+    );
 }

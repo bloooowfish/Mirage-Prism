@@ -30,6 +30,8 @@ pub enum WorkspaceCmd {
     Redo,
     UndoSteps(usize),
     RedoSteps(usize),
+    /// Close the status toast on screen (next queued one shows).
+    DismissToast,
 }
 
 #[derive(Clone, Debug, PartialEq)]

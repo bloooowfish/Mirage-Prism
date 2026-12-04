@@ -46,12 +46,7 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
             .check_recovery(&original.meta.id)
             .is_none()
     );
-    assert!(
-        f.editor
-            .status_toast
-            .as_ref()
-            .is_some_and(|(_, warning, _)| *warning)
-    );
+    assert!(f.editor.active_toast().is_some_and(|(_, warning)| warning));
     f.command(EditorUiCommand::Selection(SelectionCmd::DuplicateSelected));
     let applied = f.editor.session.document.clone();
     assert_eq!(applied.interior.furniture.len(), 4);

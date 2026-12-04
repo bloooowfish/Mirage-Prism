@@ -714,3 +714,81 @@ fn recovery_discard_confirm_resets_when_prompt_changes() {
     state.set_recovery_prompt(Some(prompt));
     assert!(!state.modals.recovery_discard_confirm);
 }
+
+#[test]
+fn save_as_dialog_focuses_name_and_confirms_with_enter() {
+    let (_tmp, repo, session) = setup_test_session("save_as_enter");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::En;
+    ui_state.modals.save_as_modal.open = true;
+    ui_state.modals.save_as_modal.name = "  Garden Cafe ".to_owned();
+
+    let mut run_ui = |events: Vec<egui::Event>, ui_state: &mut EditorUiState| {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::editor::app_modals::draw_modals(egui_ctx, ui_state, &data, &mut cmds);
+            },
+        );
+        (cmds, ctx.memory(|m| m.focused().is_some()))
+    };
+
+    // Frame 1 asks for focus; frame 2 shows the name field focused.
+    let _ = run_ui(Vec::new(), &mut ui_state);
+    let (cmds, focused) = run_ui(Vec::new(), &mut ui_state);
+    assert!(cmds.is_empty());
+    assert!(
+        focused,
+        "name field should own keyboard focus when the dialog opens"
+    );
+
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (cmds, _) = run_ui(vec![enter], &mut ui_state);
+    assert_eq!(
+        cmds,
+        vec![EditorUiCommand::from(PresetCmd::SavePresetAs {
+            new_name: "Garden Cafe".to_owned(),
+        })]
+    );
+    assert!(!ui_state.modals.save_as_modal.open);
+}
