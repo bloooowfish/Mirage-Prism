@@ -4,7 +4,7 @@
 
 [English](README.md) | 한국어 | [日本語](README.ja.md)
 
-FFXIV 인게임 하우징 표현을 최대한 그대로 재현하는 것을 목표로 한 독립 실행형 Direct3D 11 하우징 시뮬레이터 / 에디터입니다.
+FFXIV 인게임 하우징 표현을 최대한 그대로 재현하는 것을 목표로 한 독립 실행형 하우징 시뮬레이터 / 에디터입니다.
 
 [![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
 
@@ -37,7 +37,7 @@ Mirage Prism은 사용자가 보유한 클라이언트 데이터를 사용해 �
 - **운영체제**: Windows 10 / 11 (x64)
 - **게임 데이터**: 로컬 **FINAL FANTASY XIV 7.x (황금의 유산)** 이상 설치본
   - Mirage Prism은 저작권이 있는 게임 파일을 포함하거나 재배포하지 않으며, 로컬 파일을 읽기 전용으로만 읽고 게임 클라이언트에 인젝션하거나 메모리를 변조하지 않습니다.
-  - **7.58(2026.11.03.0000.0000)** 에서 테스트되었습니다.
+  - **7.58h1(2026.11.25.0000.0000)** 에서 테스트되었습니다.
 
 ### 시작하기
 

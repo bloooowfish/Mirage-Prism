@@ -4,7 +4,7 @@
 
 English | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-A standalone Direct3D 11 housing simulator / editor that aims to reproduce in-game **FINAL FANTASY XIV** housing visuals as closely as possible.
+A standalone housing simulator / editor that aims to reproduce in-game **FINAL FANTASY XIV** housing visuals as closely as possible.
 
 [![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
 
@@ -37,7 +37,7 @@ Mirage Prism is an offline housing tool built to let you preview and design FFXI
 - **OS**: Windows 10 / 11 (x64)
 - **Game Data**: A local installation of **FINAL FANTASY XIV 7.x (Dawntrail)** or newer
   - Mirage Prism does not bundle or redistribute copyrighted game files. It reads local data strictly read-only and never injects into or modifies the game client.
-  - Tested on **7.58 (2026.11.03.0000.0000)**.
+  - Tested on **7.58h1 (2026.11.25.0000.0000)**.
 
 ### Getting Started
 
