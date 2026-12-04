@@ -13,7 +13,8 @@ use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::keybinds::KeyBindings;
 use crate::scene::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN};
 use crate::ui_prefs::{
-    DEFAULT_FONT_SIZE_PX, FurnitureFavorites, clamp_font_size, sanitize_favorite_stains,
+    DEFAULT_FONT_SIZE_PX, FurnitureFavorites, MAX_UI_SCALE, MIN_UI_SCALE, clamp_font_size,
+    sanitize_favorite_stains,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
@@ -77,8 +78,6 @@ const MAX_WINDOWED_WIDTH: u32 = 7680;
 const MIN_WINDOWED_HEIGHT: u32 = 480;
 const MAX_WINDOWED_HEIGHT: u32 = 4320;
 const MAX_FPS_LIMIT: u32 = 1000;
-const MIN_UI_SCALE: f32 = 0.75;
-const MAX_UI_SCALE: f32 = 2.5;
 const MIN_OS_DPI_SCALE: f32 = 0.75;
 const MAX_OS_DPI_SCALE: f32 = 4.0;
 

@@ -5,7 +5,9 @@ use crate::i18n::UiLanguage;
 use mirage_housing::editor::document::Transform3D;
 use mirage_housing::editor::selection::SelectionGroupSummary;
 use mirage_housing::editor::transforms::{
-    AlignMode, Axis, RotationPivot, compute_multi_transform_preview,
+    AlignMode, Axis, RotationPivot, compute_multi_absolute_axis_preview,
+    compute_multi_absolute_yaw_preview, compute_multi_transform_preview, shared_axis_value,
+    shared_yaw_deg,
 };
 
 use super::super::dye_picker::{DyePickerEnv, draw_batch_stain_swatch_popover, shared_stain};
@@ -14,12 +16,12 @@ use super::super::theme::{
     self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_MUTED, GLASS_TEXT, GLASS_WARN_TEXT, sp,
 };
 use super::super::{
-    ActiveMultiDrag, AppearanceCmd, EditorUiCommand, EditorUiContext, EditorUiState, SelectionCmd,
-    TransformCmd,
+    AbsoluteDragTarget, ActiveMultiAbsDrag, ActiveMultiDrag, AppearanceCmd, EditorUiCommand,
+    EditorUiContext, EditorUiState, MultiTransformMode, SelectionCmd, TransformCmd,
 };
 use super::stepper::{
-    TransformTableSpec, draw_axis_prefixed_label, draw_axis_toned_button, draw_fixed_label,
-    draw_transform_stepper_table, draw_trash_count_button,
+    TransformTableSpec, draw_axis_letter_cell, draw_axis_prefixed_label, draw_axis_toned_button,
+    draw_fixed_label, draw_rot_label_cell, draw_transform_stepper_table, draw_trash_count_button,
 };
 use super::vm::{MultiHeaderMeta, group_action_buttons};
 
@@ -47,7 +49,7 @@ pub(super) fn draw_multi_inspector(
         MultiHeaderMeta {
             count,
             locked_count,
-            has_editable: !editable_ids.is_empty(),
+            editable_count: editable_ids.len(),
             next_group_id: data.session.document.next_group_id.max(1),
             group_btns,
         },
@@ -55,7 +57,7 @@ pub(super) fn draw_multi_inspector(
         commands,
     );
     ui.add_space(sp::S);
-    draw_multi_relative_transform_card(ui, &editable_ids, scope, state, data, commands);
+    draw_multi_transform_card(ui, &editable_ids, scope, state, data, commands);
     ui.add_space(sp::S);
     draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
     ui.add_space(sp::S);
@@ -72,7 +74,7 @@ fn draw_multi_header_card(
     let MultiHeaderMeta {
         count,
         locked_count,
-        has_editable,
+        editable_count,
         next_group_id,
         group_btns,
     } = meta;
@@ -165,12 +167,17 @@ fn draw_multi_header_card(
                 });
             },
             |ui| {
-                let del_tip = state.prefs.keybinds.hint_suffix(
-                    crate::keybinds::ShortcutAction::DeleteSelection,
-                    lang.t("inspector.delete_selection_tip"),
-                );
+                let del_tip = if editable_count == 0 {
+                    lang.t("inspector.all_selected_locked").to_owned()
+                } else {
+                    state.prefs.keybinds.hint_suffix(
+                        crate::keybinds::ShortcutAction::DeleteSelection,
+                        lang.t("inspector.delete_selection_tip"),
+                    )
+                };
                 delete_clicked =
-                    draw_trash_count_button(ui, count, has_editable, &del_tip).clicked();
+                    draw_trash_count_button(ui, editable_count, editable_count > 0, &del_tip)
+                        .clicked();
             },
         );
         if delete_clicked {
@@ -205,7 +212,27 @@ fn draw_multi_pivot_toggle(ui: &mut egui::Ui, pivot: &mut RotationPivot, lang: U
     theme::segmented(ui, pivot, &items);
 }
 
-fn draw_multi_relative_transform_card(
+fn draw_multi_transform_mode_toggle(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.prefs.ui_lang;
+    let items = [
+        (
+            MultiTransformMode::Relative,
+            lang.t("inspector.transform_mode_relative"),
+            lang.t("inspector.transform_mode_relative_tip"),
+        ),
+        (
+            MultiTransformMode::Absolute,
+            lang.t("inspector.transform_mode_absolute"),
+            lang.t("inspector.transform_mode_absolute_tip"),
+        ),
+    ];
+    if theme::segmented(ui, &mut state.inspector.multi_transform_mode, &items) {
+        state.inspector.active_multi_drag = None;
+        state.inspector.active_multi_abs_drag = None;
+    }
+}
+
+fn draw_multi_transform_card(
     ui: &mut egui::Ui,
     editable_ids: &[ObjectId],
     scope: ZoneScope,
@@ -214,9 +241,13 @@ fn draw_multi_relative_transform_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
+    let title_key = match state.inspector.multi_transform_mode {
+        MultiTransformMode::Relative => "inspector.relative_transform",
+        MultiTransformMode::Absolute => "inspector.absolute_transform",
+    };
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("inspector.relative_transform"), |ui| {
+        theme::section_header(ui, None, lang.t(title_key), |ui| {
             if theme::icon_btn(
                 ui,
                 IconKind::DropToFloor,
@@ -231,52 +262,274 @@ fn draw_multi_relative_transform_card(
         });
         ui.add_space(sp::XS + 1.0);
 
-        draw_multi_pivot_toggle(ui, &mut state.inspector.batch_pivot, lang);
-        ui.add_space(sp::M);
+        draw_multi_transform_mode_toggle(ui, state);
+        ui.add_space(sp::S);
 
-        let table_spec = TransformTableSpec {
-            grid_id: "mp_insp_tf_multi",
-            is_relative: true,
-            rot_pivot: state.inspector.batch_pivot,
-            lang,
-        };
+        match state.inspector.multi_transform_mode {
+            MultiTransformMode::Relative => {
+                draw_multi_relative_transform_body(ui, editable_ids, scope, state, data, commands);
+            }
+            MultiTransformMode::Absolute => {
+                draw_multi_absolute_transform_body(ui, editable_ids, scope, state, data, commands);
+            }
+        }
+    });
+}
 
-        ui.add_enabled_ui(!editable_ids.is_empty(), |ui| {
-            let mut delta_pos = state
-                .inspector
-                .active_multi_drag
-                .as_ref()
-                .map(|d| d.delta_pos)
-                .unwrap_or([0.0; 3]);
-            let mut delta_yaw = state
-                .inspector
-                .active_multi_drag
-                .as_ref()
-                .map(|d| d.delta_yaw_deg)
-                .unwrap_or(0.0);
+fn draw_multi_relative_transform_body(
+    ui: &mut egui::Ui,
+    editable_ids: &[ObjectId],
+    scope: ZoneScope,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.prefs.ui_lang;
+    draw_multi_pivot_toggle(ui, &mut state.inspector.batch_pivot, lang);
+    ui.add_space(sp::M);
 
-            let flags = draw_transform_stepper_table(
-                ui,
-                &table_spec,
-                &mut delta_pos,
-                &mut delta_yaw,
-                data,
-                commands,
-            );
-            emit_multi_transform_gesture(
-                MultiGestureInput {
-                    editable_ids,
-                    scope,
-                    delta_pos,
-                    delta_yaw,
-                    started: flags.started,
-                    changed: flags.changed,
-                    stopped: flags.stopped,
-                },
-                state,
-                data,
-                commands,
-            );
+    let table_spec = TransformTableSpec {
+        grid_id: "mp_insp_tf_multi",
+        is_relative: true,
+        rot_pivot: state.inspector.batch_pivot,
+        lang,
+    };
+
+    ui.add_enabled_ui(!editable_ids.is_empty(), |ui| {
+        let mut delta_pos = state
+            .inspector
+            .active_multi_drag
+            .as_ref()
+            .map(|d| d.delta_pos)
+            .unwrap_or([0.0; 3]);
+        let mut delta_yaw = state
+            .inspector
+            .active_multi_drag
+            .as_ref()
+            .map(|d| d.delta_yaw_deg)
+            .unwrap_or(0.0);
+
+        let flags = draw_transform_stepper_table(
+            ui,
+            &table_spec,
+            &mut delta_pos,
+            &mut delta_yaw,
+            data,
+            commands,
+        );
+        emit_multi_transform_gesture(
+            MultiGestureInput {
+                editable_ids,
+                scope,
+                delta_pos,
+                delta_yaw,
+                started: flags.started,
+                changed: flags.changed,
+                stopped: flags.stopped,
+            },
+            state,
+            data,
+            commands,
+        );
+    });
+}
+
+fn editable_object_pairs(
+    data: &EditorUiContext<'_>,
+    scope: ZoneScope,
+    editable_ids: &[ObjectId],
+) -> Vec<(ObjectId, Transform3D)> {
+    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
+    data.session
+        .document
+        .scope_objects(scope)
+        .iter()
+        .filter(|o| editable_set.contains(&o.id))
+        .map(|o| (o.id, o.transform))
+        .collect()
+}
+
+fn abs_preview_entries(
+    target: AbsoluteDragTarget,
+    initial: &[(ObjectId, Transform3D)],
+    val: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    match target {
+        AbsoluteDragTarget::Axis(axis) => compute_multi_absolute_axis_preview(initial, axis, val),
+        AbsoluteDragTarget::Yaw => compute_multi_absolute_yaw_preview(initial, val.to_radians()),
+    }
+}
+
+fn emit_multi_abs_commit_cmd(
+    target: AbsoluteDragTarget,
+    val: f32,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let cmd = match target {
+        AbsoluteDragTarget::Axis(axis) => TransformCmd::SetSelectedAxis { axis, value: val },
+        AbsoluteDragTarget::Yaw => TransformCmd::SetSelectedYaw {
+            yaw_rad: val.to_radians(),
+        },
+    };
+    commands.push(cmd.into());
+}
+
+struct AbsCellSpec<'a> {
+    target: AbsoluteDragTarget,
+    shared: Option<f32>,
+    fallback: f32,
+    initial_pairs: &'a [(ObjectId, Transform3D)],
+}
+
+fn draw_abs_drag_cell(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    spec: &AbsCellSpec<'_>,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let AbsCellSpec {
+        target,
+        shared,
+        fallback,
+        initial_pairs,
+    } = *spec;
+    let lang = state.prefs.ui_lang;
+    let active_val = state
+        .inspector
+        .active_multi_abs_drag
+        .as_ref()
+        .filter(|d| d.target == target)
+        .map(|d| d.value);
+    let is_mixed_idle = shared.is_none() && active_val.is_none();
+    let mut val_f64 = match (active_val, shared) {
+        (Some(v), _) | (None, Some(v)) => f64::from(v),
+        (None, None) => f64::from(fallback) + 1e-7,
+    };
+    let is_yaw = target == AbsoluteDragTarget::Yaw;
+    let mixed_lbl = lang.t("inspector.mixed_value");
+    let drag = egui::DragValue::new(&mut val_f64)
+        .speed(if is_yaw { 0.5 } else { 0.02 })
+        .custom_formatter(move |v, _| {
+            if is_mixed_idle {
+                mixed_lbl.to_owned()
+            } else if is_yaw {
+                format!("{v:.1}°")
+            } else {
+                format!("{v:.3}")
+            }
+        })
+        .custom_parser(|s| s.trim().trim_end_matches('°').parse::<f64>().ok());
+
+    let resp = ui.add_sized(size, drag);
+    if resp.drag_started() {
+        state.inspector.active_multi_abs_drag = Some(ActiveMultiAbsDrag {
+            target,
+            initial: initial_pairs.to_vec(),
+            value: fallback,
+        });
+        commands.push(
+            TransformCmd::BeginTransformGesture {
+                label: "Set transform".to_owned(),
+            }
+            .into(),
+        );
+    }
+    if resp.changed() {
+        let next_val = val_f64 as f32;
+        if let Some(drag_state) = state
+            .inspector
+            .active_multi_abs_drag
+            .as_mut()
+            .filter(|d| d.target == target)
+        {
+            drag_state.value = next_val;
+            let entries = abs_preview_entries(target, &drag_state.initial, next_val);
+            commands.push(TransformCmd::PreviewTransformGesture { entries }.into());
+        } else {
+            emit_multi_abs_commit_cmd(target, next_val, commands);
+        }
+    }
+    if resp.drag_stopped() && state.inspector.active_multi_abs_drag.take().is_some() {
+        commands.push(TransformCmd::CommitTransformGesture.into());
+    }
+}
+
+fn draw_multi_absolute_transform_body(
+    ui: &mut egui::Ui,
+    editable_ids: &[ObjectId],
+    scope: ZoneScope,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.prefs.ui_lang;
+    let initial_pairs = editable_object_pairs(data, scope, editable_ids);
+    let transforms: Vec<Transform3D> = initial_pairs.iter().map(|&(_, tf)| tf).collect();
+    let avail_w = ui.available_width();
+    let ctrl_h = theme::control_h(ui);
+
+    ui.add_enabled_ui(!initial_pairs.is_empty(), |ui| {
+        theme::apply_recessed_input_visuals(ui);
+        ui.push_id("mp_insp_tf_multi_abs", |ui| {
+            let col_gap = sp::S;
+            let axis_w = 11.0f32;
+            let inner_gap = sp::XS;
+            let col_w = ((avail_w - col_gap * 2.0) / 3.0).floor().max(52.0);
+            let axis_drag_w = (col_w - axis_w - inner_gap).max(38.0);
+            let specs = [
+                ("X", "X (m)", AXIS_X, Axis::X),
+                ("Y", "Y (m)", AXIS_Y, Axis::Y),
+                ("Z", "Z (m)", AXIS_Z, Axis::Z),
+            ];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (idx, (letter, tip, color, axis)) in specs.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(col_gap);
+                    }
+                    draw_axis_letter_cell(ui, Vec2::new(axis_w, ctrl_h), letter, color, tip);
+                    ui.add_space(inner_gap);
+                    let (shared, fallback) = shared_axis_value(&transforms, axis);
+                    draw_abs_drag_cell(
+                        ui,
+                        Vec2::new(axis_drag_w, ctrl_h),
+                        &AbsCellSpec {
+                            target: AbsoluteDragTarget::Axis(axis),
+                            shared,
+                            fallback,
+                            initial_pairs: &initial_pairs,
+                        },
+                        state,
+                        commands,
+                    );
+                }
+            });
+
+            ui.add_space(sp::S);
+            let rot_label_w = 14.0f32;
+            let yaw_drag_w = (avail_w - rot_label_w - sp::S).max(52.0);
+            let (shared_yaw, fallback_yaw) = shared_yaw_deg(&transforms);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = sp::S;
+                draw_rot_label_cell(
+                    ui,
+                    Vec2::new(rot_label_w, ctrl_h),
+                    lang.t("inspector.rotation_yaw_tip"),
+                );
+                draw_abs_drag_cell(
+                    ui,
+                    Vec2::new(yaw_drag_w, ctrl_h),
+                    &AbsCellSpec {
+                        target: AbsoluteDragTarget::Yaw,
+                        shared: shared_yaw,
+                        fallback: fallback_yaw,
+                        initial_pairs: &initial_pairs,
+                    },
+                    state,
+                    commands,
+                );
+            });
         });
     });
 }

@@ -198,6 +198,7 @@ fn outliner_d4_hover_target_and_row_cache_invariants() {
         RowActionTarget {
             batch_count: Some(2),
             target_ids: vec![id1, id2],
+            deletable_count: 1,
             can_delete: true,
         }
     );
@@ -209,6 +210,7 @@ fn outliner_d4_hover_target_and_row_cache_invariants() {
         RowActionTarget {
             batch_count: None,
             target_ids: vec![id3],
+            deletable_count: 1,
             can_delete: true,
         }
     );
@@ -226,6 +228,7 @@ fn outliner_d4_hover_target_and_row_cache_invariants() {
         RowActionTarget {
             batch_count: None,
             target_ids: vec![id1],
+            deletable_count: 0,
             can_delete: false,
         }
     );
@@ -247,6 +250,7 @@ fn outliner_d4_hover_target_and_row_cache_invariants() {
         scope,
     );
     assert!(!target_all_locked.can_delete);
+    assert_eq!(target_all_locked.deletable_count, 0);
     assert_eq!(target_all_locked.batch_count, Some(2));
 
     // Headless hover over selected row in draw_outliner_drawer_measured caches rows and tracks group collapse

@@ -49,7 +49,7 @@ fn draw_camera_settings_card(
                 max: MOVE_SPEED_MAX,
                 step: f64::from(MOVE_SPEED_STEP),
                 enabled: true,
-                tooltip: "",
+                tooltip: lang.t("options.camera.move_speed_tip"),
             },
         );
 

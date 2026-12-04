@@ -12,7 +12,7 @@ use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::settings::WheelMode;
 use mirage_housing::editor::document::{PresetId, Transform3D};
 use mirage_housing::editor::repo::{PresetSort, TrashEntry};
-use mirage_housing::editor::transforms::{CoordSpace, RotationPivot};
+use mirage_housing::editor::transforms::{Axis, CoordSpace, RotationPivot};
 
 use super::outliner_drawer;
 use super::style::{DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE, clamp_font_size};
@@ -359,15 +359,37 @@ pub struct ActiveMultiDrag {
     pub delta_yaw_deg: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MultiTransformMode {
+    #[default]
+    Relative,
+    Absolute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbsoluteDragTarget {
+    Axis(Axis),
+    Yaw,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveMultiAbsDrag {
+    pub target: AbsoluteDragTarget,
+    pub initial: Vec<(ObjectId, Transform3D)>,
+    pub value: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct InspectorPanelState {
     pub dye_search: String,
     pub material_search: String,
     pub fish_search: String,
     pub batch_pivot: RotationPivot,
+    pub multi_transform_mode: MultiTransformMode,
     pub batch_mirror_rotation: bool,
     pub active_single_drag: Option<ActiveSingleDrag>,
     pub active_multi_drag: Option<ActiveMultiDrag>,
+    pub active_multi_abs_drag: Option<ActiveMultiAbsDrag>,
 }
 
 impl Default for InspectorPanelState {
@@ -377,9 +399,11 @@ impl Default for InspectorPanelState {
             material_search: String::new(),
             fish_search: String::new(),
             batch_pivot: RotationPivot::SelectionCenter,
+            multi_transform_mode: MultiTransformMode::Relative,
             batch_mirror_rotation: true,
             active_single_drag: None,
             active_multi_drag: None,
+            active_multi_abs_drag: None,
         }
     }
 }

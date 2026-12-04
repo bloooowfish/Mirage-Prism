@@ -560,3 +560,62 @@ fn ghost_grid_snap_keeps_surface_height() {
         [0.26, 0.83, 1.12]
     );
 }
+
+#[test]
+fn set_objects_axis_and_yaw_apply_exact_values_and_preserve_other_axes() {
+    use crate::editor::transforms::{
+        Axis, set_objects_axis, set_objects_yaw, shared_axis_value, shared_yaw_deg,
+    };
+
+    let mut session = blank_session(HouseSize::Medium);
+    let (a, _) = session
+        .spawn_object(
+            1,
+            10,
+            Transform3D {
+                pos: [1.0, 0.25, -2.0],
+                rotation_rad: 0.0,
+            },
+            1,
+        )
+        .unwrap();
+    let (b, _) = session
+        .spawn_object(
+            1,
+            10,
+            Transform3D {
+                pos: [3.0, 1.75, 4.0],
+                rotation_rad: FRAC_PI_2,
+            },
+            2,
+        )
+        .unwrap();
+    let scope = session.active_scope();
+    let tfs: Vec<_> = session
+        .document
+        .scope_objects(scope)
+        .iter()
+        .map(|o| o.transform)
+        .collect();
+    assert_eq!(shared_axis_value(&tfs, Axis::Y).0, None);
+    assert!((shared_axis_value(&tfs, Axis::Y).1 - 1.0).abs() < 1e-5);
+    assert_eq!(shared_yaw_deg(&tfs).0, None);
+
+    let y_entries = set_objects_axis(&session.document, scope, &[a, b], Axis::Y, 1.0);
+    assert_eq!(y_entries.len(), 2);
+    assert!((y_entries[0].1.pos[0] - 1.0).abs() < 1e-5);
+    assert!((y_entries[0].1.pos[1] - 1.0).abs() < 1e-5);
+    assert!((y_entries[0].1.pos[2] - (-2.0)).abs() < 1e-5);
+    assert!((y_entries[1].1.pos[0] - 3.0).abs() < 1e-5);
+    assert!((y_entries[1].1.pos[1] - 1.0).abs() < 1e-5);
+    assert!((y_entries[1].1.pos[2] - 4.0).abs() < 1e-5);
+    assert!((y_entries[1].1.rotation_rad - FRAC_PI_2).abs() < 1e-5);
+
+    let y_tfs = [y_entries[0].1, y_entries[1].1];
+    assert_eq!(shared_axis_value(&y_tfs, Axis::Y), (Some(1.0), 1.0));
+
+    let yaw_entries = set_objects_yaw(&session.document, scope, &[a, b], FRAC_PI_2);
+    assert!((yaw_entries[0].1.rotation_rad - FRAC_PI_2).abs() < 1e-5);
+    assert!((yaw_entries[1].1.rotation_rad - FRAC_PI_2).abs() < 1e-5);
+    assert!((yaw_entries[0].1.pos[0] - 1.0).abs() < 1e-5);
+}

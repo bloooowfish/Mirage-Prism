@@ -479,6 +479,15 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
     let loaded = load_ui_prefs(&tmp.0).expect("load sanitized");
     assert_eq!(loaded.font_size_px, MAX_FONT_SIZE_PX);
     assert_eq!(loaded.ui_scale_override, Some(2.5));
+    let below_min = UiPreferences {
+        ui_scale_override: Some(0.5),
+        ..Default::default()
+    }
+    .sanitized();
+    assert_eq!(
+        below_min.ui_scale_override,
+        Some(mirage_housing::ui_prefs::MIN_UI_SCALE)
+    );
     assert_eq!(loaded.favorite_stains.len(), MAX_FAVORITE_STAINS);
     assert_eq!(&loaded.favorite_stains[..4], &[15, 3, 9, 10]);
     assert!(!loaded.favorite_stains.contains(&0));

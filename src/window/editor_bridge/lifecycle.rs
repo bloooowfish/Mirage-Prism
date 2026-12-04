@@ -436,16 +436,23 @@ impl EditorRuntime {
         ) else {
             return;
         };
-        if let Ok(json) = serde_json::to_string(&payload)
-            && clipboard::copy_text(hwnd, &json).is_ok()
-        {
-            let count = payload.objects.len().to_string();
-            let msg = self
-                .ui_state
-                .prefs
-                .ui_lang
-                .tf("bridge.clipboard_copied", &[("count", &count)]);
-            self.show_toast(msg);
+        let lang = self.ui_state.prefs.ui_lang;
+        match serde_json::to_string(&payload) {
+            Ok(json) => match clipboard::copy_text(hwnd, &json) {
+                Ok(()) => {
+                    let count = payload.objects.len().to_string();
+                    let msg = lang.tf("bridge.clipboard_copied", &[("count", &count)]);
+                    self.show_toast(msg);
+                }
+                Err(err) => {
+                    crate::logging::report_input_error("clipboard_copy", &err);
+                    self.show_warning_toast(lang.t("bridge.clipboard_copy_failed"));
+                }
+            },
+            Err(err) => {
+                crate::logging::report_input_error("clipboard_encode", &anyhow::Error::from(err));
+                self.show_warning_toast(lang.t("bridge.clipboard_copy_failed"));
+            }
         }
     }
 
@@ -456,13 +463,24 @@ impl EditorRuntime {
         assets: &mut GameAssets,
         options: &mut RenderOptions,
     ) {
-        let Ok(Some(text)) = clipboard::read_text(hwnd) else {
-            return;
+        let lang = self.ui_state.prefs.ui_lang;
+        let text = match clipboard::read_text(hwnd) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                self.show_warning_toast(lang.t("bridge.clipboard_paste_empty"));
+                return;
+            }
+            Err(err) => {
+                crate::logging::report_input_error("clipboard_read", &err);
+                self.show_warning_toast(lang.t("bridge.clipboard_paste_failed"));
+                return;
+            }
         };
         let payload = match decode_clipboard_json(&text) {
             Ok(payload) => payload,
             Err(err) => {
                 crate::logging::report_input_error("clipboard_decode", &err);
+                self.show_warning_toast(lang.t("bridge.clipboard_paste_empty"));
                 return;
             }
         };

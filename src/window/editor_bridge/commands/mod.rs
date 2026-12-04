@@ -86,6 +86,7 @@ impl EditorRuntime {
 
     fn dispatch_one_command(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
         if !self.scene_ready() && !cmd.allowed_before_scene_ready() {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("bridge.scene_not_ready"));
             return;
         }
         match cmd {

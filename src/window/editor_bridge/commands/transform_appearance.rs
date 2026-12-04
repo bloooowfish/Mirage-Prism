@@ -5,7 +5,8 @@ use crate::assets::GameAssets;
 use crate::editor::command::MergeKey;
 use crate::editor::document::Transform3D;
 use crate::editor::transforms::{
-    align_objects, distribute_objects, mirror_objects, rotate_objects, translate_objects,
+    align_objects, distribute_objects, mirror_objects, rotate_objects, set_objects_axis,
+    set_objects_yaw, translate_objects,
 };
 use crate::housing_scene::ids::{
     ExteriorSurroundings, HouseSize, HousingDistrict, ObjectId, ZoneScope,
@@ -48,6 +49,23 @@ impl EditorRuntime {
                     false,
                     vec![(id, transform)],
                 );
+            }
+            TransformCmd::SetSelectedAxis { axis, value } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries =
+                    set_objects_axis(&self.session.document, scope, &editable, axis, value);
+                self.execute_snapped_transforms(env, "Set transform", None, false, entries);
+            }
+            TransformCmd::SetSelectedYaw { yaw_rad } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = set_objects_yaw(&self.session.document, scope, &editable, yaw_rad);
+                self.execute_snapped_transforms(env, "Set transform", None, false, entries);
             }
             TransformCmd::TranslateSelected {
                 delta,

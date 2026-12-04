@@ -200,7 +200,7 @@ pub(crate) fn group_action_buttons(
 pub(super) struct MultiHeaderMeta {
     pub(super) count: usize,
     pub(super) locked_count: usize,
-    pub(super) has_editable: bool,
+    pub(super) editable_count: usize,
     pub(super) next_group_id: u64,
     pub(super) group_btns: GroupActionButtons,
 }

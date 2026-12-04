@@ -78,8 +78,8 @@ impl FurnitureFavorites {
         }
     }
 }
-const MIN_UI_SCALE: f32 = 0.5;
-const MAX_UI_SCALE: f32 = 2.5;
+pub const MIN_UI_SCALE: f32 = 0.75;
+pub const MAX_UI_SCALE: f32 = 2.5;
 #[cfg(any(test, feature = "test-hooks"))]
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

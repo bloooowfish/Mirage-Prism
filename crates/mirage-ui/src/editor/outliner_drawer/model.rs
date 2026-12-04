@@ -69,6 +69,7 @@ pub(crate) struct OutlinerRangeCtx<'a> {
 pub(crate) struct RowActionTarget {
     pub batch_count: Option<usize>,
     pub target_ids: Vec<ObjectId>,
+    pub deletable_count: usize,
     pub can_delete: bool,
 }
 
@@ -85,13 +86,16 @@ pub(crate) fn compute_row_action_target(
         RowActionTarget {
             batch_count: Some(session.selection.len()),
             target_ids: session.selection.ordered_ids().to_vec(),
+            deletable_count: editable.len(),
             can_delete: !editable.is_empty(),
         }
     } else {
+        let can_delete = !obj.locked && !group_locked;
         RowActionTarget {
             batch_count: None,
             target_ids: vec![obj.id],
-            can_delete: !obj.locked && !group_locked,
+            deletable_count: usize::from(can_delete),
+            can_delete,
         }
     }
 }

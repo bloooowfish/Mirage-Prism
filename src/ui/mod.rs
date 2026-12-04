@@ -123,7 +123,12 @@ impl UiOverlay {
     }
 
     pub fn set_ui_scale_override(&mut self, scale: Option<f32>) {
-        self.ui_scale_override = scale.filter(|s| s.is_finite()).map(|s| s.clamp(0.75, 2.5));
+        self.ui_scale_override = scale.filter(|s| s.is_finite()).map(|s| {
+            s.clamp(
+                self::editor::ui_prefs::MIN_UI_SCALE,
+                self::editor::ui_prefs::MAX_UI_SCALE,
+            )
+        });
     }
 
     pub fn effective_pixels_per_point(&self, width: u32, height: u32, dpi_scale: f32) -> f32 {

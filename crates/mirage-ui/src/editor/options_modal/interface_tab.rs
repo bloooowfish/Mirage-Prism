@@ -9,7 +9,7 @@ use super::super::theme::{
 use super::super::{
     CatalogCmd, EditorUiContext, EditorUiState, FONT_SIZE_PRESETS, MAX_FONT_SIZE_PX,
     MIN_FONT_SIZE_PX, SettingsCmd, UI_SCALE_PRESETS, WorkspaceCmd, apply_font_size_to_context,
-    clamp_font_size,
+    clamp_font_size, panel_font_size_px,
 };
 use super::{
     OptionsModalArgs, SliderSpec, draw_options_section, draw_row_header, draw_stacked_slider,
@@ -463,6 +463,11 @@ fn draw_scale_and_font_card(
     draw_options_section(ui, lang.t("options.scale.section"), None, |ui| {
         let mut next_px = clamp_font_size(state.prefs.font_size_px);
         let font_px_text = format!("{next_px:.0}px");
+        let panel_px_text = format!("{:.0}", panel_font_size_px(next_px));
+        let font_tip = lang.tf(
+            "options.scale.font_size_tip",
+            &[("panel_px", &panel_px_text)],
+        );
         let mut font_changed = draw_stacked_slider(
             ui,
             &mut next_px,
@@ -473,7 +478,7 @@ fn draw_scale_and_font_card(
                 max: MAX_FONT_SIZE_PX,
                 step: 1.0,
                 enabled: true,
-                tooltip: "",
+                tooltip: &font_tip,
             },
         );
 
@@ -529,7 +534,11 @@ fn draw_scale_and_font_card(
                     } else {
                         label
                     },
-                    "",
+                    if val.is_none() {
+                        lang.t("options.scale.ui_scale_auto_tip")
+                    } else {
+                        lang.t("options.scale.ui_scale_fixed_tip")
+                    },
                 )
             })
             .collect();

@@ -317,8 +317,8 @@ fn theme_tokens_and_sizing_contract() {
         (theme::GLASS_SECTION_BG, 10),
         (theme::GLASS_INPUT_BG, 225),
         (theme::GLASS_INPUT_HOVER_BG, 240),
-        (theme::GLASS_INPUT_STROKE, 34),
-        (theme::GLASS_BORDER, 32),
+        (theme::GLASS_INPUT_STROKE, 96),
+        (theme::GLASS_BORDER, 56),
         (theme::GLASS_HAIRLINE, 20),
         (theme::GLASS_ROW_HOVER, 14),
         (theme::GLASS_DANGER_BG, 228),
@@ -866,5 +866,59 @@ fn quick_no_assets_left_rail_presets_button_and_card_double_click_open() {
         vec![EditorUiCommand::Preset(PresetCmd::OpenPreset(
             second.meta.id
         ))]
+    );
+}
+
+#[test]
+fn muted_text_and_input_stroke_keep_accessible_contrast_at_min_opacity() {
+    use crate::ui::editor::theme::{
+        GLASS_INPUT_BG, GLASS_INPUT_STROKE, GLASS_MUTED, hud_bg_with_opacity,
+    };
+
+    fn composite_over(fg: egui::Color32, bg: [f32; 3]) -> [f32; 3] {
+        let a = f32::from(fg.a()) / 255.0;
+        let unpremul = |c: u8| {
+            if fg.a() == 0 {
+                0.0
+            } else {
+                (f32::from(c) / 255.0) / a
+            }
+        };
+        let fg_rgb = [unpremul(fg.r()), unpremul(fg.g()), unpremul(fg.b())];
+        [
+            fg_rgb[0] * a + bg[0] * (1.0 - a),
+            fg_rgb[1] * a + bg[1] * (1.0 - a),
+            fg_rgb[2] * a + bg[2] * (1.0 - a),
+        ]
+    }
+    fn rel_lum(rgb: [f32; 3]) -> f32 {
+        let ch = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
+    }
+    fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let (la, lb) = (rel_lum(a), rel_lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    let min_panel_over_white = composite_over(hud_bg_with_opacity(0.65), [1.0, 1.0, 1.0]);
+    let muted_over_min = composite_over(GLASS_MUTED, min_panel_over_white);
+    let muted_ratio = contrast(muted_over_min, min_panel_over_white);
+    assert!(
+        muted_ratio >= 3.0,
+        "GLASS_MUTED contrast on 65% panel over white too low: {muted_ratio:.2}:1"
+    );
+
+    let input_bg_dark = composite_over(GLASS_INPUT_BG, [0.0, 0.0, 0.0]);
+    let stroke_over_input = composite_over(GLASS_INPUT_STROKE, input_bg_dark);
+    let stroke_ratio = contrast(stroke_over_input, input_bg_dark);
+    assert!(
+        stroke_ratio >= 3.0,
+        "GLASS_INPUT_STROKE contrast over GLASS_INPUT_BG too low: {stroke_ratio:.2}:1"
     );
 }

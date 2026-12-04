@@ -376,6 +376,7 @@ fn draw_sidebar_action_button(
     if resp.hovered() {
         painter.rect_filled(rect, cr, GLASS_FILL_HOVER);
     }
+    theme::paint_focus_ring(painter, rect, cr, &resp);
 
     let icon_center = Pos2::new(rect.left() + 14.0 + icon_side * 0.5, rect.center().y);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_side));
@@ -438,6 +439,7 @@ fn draw_sidebar_tab_button(
     } else if resp.hovered() {
         painter.rect_filled(rect, cr, GLASS_FILL_HOVER);
     }
+    theme::paint_focus_ring(painter, rect, cr, &resp);
 
     let icon_center = Pos2::new(rect.left() + 14.0 + icon_side * 0.5, rect.center().y);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_side));

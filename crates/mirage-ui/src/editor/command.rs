@@ -198,6 +198,13 @@ pub enum TransformCmd {
         id: ObjectId,
         transform: Transform3D,
     },
+    SetSelectedAxis {
+        axis: Axis,
+        value: f32,
+    },
+    SetSelectedYaw {
+        yaw_rad: f32,
+    },
     TranslateSelected {
         delta: [f32; 3],
         space: CoordSpace,

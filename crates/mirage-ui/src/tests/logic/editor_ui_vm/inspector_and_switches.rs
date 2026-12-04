@@ -715,3 +715,158 @@ fn single_selection_omits_save_design_button_while_multi_selection_keeps_it() {
         "multi-selection inspector must keep Save Design button"
     );
 }
+
+#[test]
+fn multi_inspector_delete_excludes_locked_and_absolute_mode_shows_mixed_or_sets_axis() {
+    use crate::ui::editor::{MultiTransformMode, TransformCmd};
+
+    let (_tmp, repo, mut session) = setup_test_session("multi_abs_delete");
+    let (id1, _) = session
+        .spawn_object(
+            1,
+            10_001,
+            Transform3D {
+                pos: [1.0, 0.25, 0.0],
+                rotation_rad: 0.0,
+            },
+            0,
+        )
+        .unwrap();
+    let (id2, _) = session
+        .spawn_object(
+            2,
+            10_002,
+            Transform3D {
+                pos: [1.0, 1.5, 0.0],
+                rotation_rad: 0.0,
+            },
+            1,
+        )
+        .unwrap();
+    let (id3, _) = session
+        .spawn_object(
+            3,
+            10_003,
+            Transform3D {
+                pos: [2.0, 2.0, 0.0],
+                rotation_rad: 0.0,
+            },
+            2,
+        )
+        .unwrap();
+    session.document.interior.furniture[2].locked = true;
+    session.select(&[id1, id2, id3], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    let (_, rel_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    // 3 selected with 1 locked -> trash count badge shows 2 (not 3).
+    assert!(
+        rel_texts.iter().any(|(t, _, _)| t == "2") && !rel_texts.iter().any(|(t, _, _)| t == "3"),
+        "multi-inspector delete badge must show unlocked count (2): {:?}",
+        rel_texts
+            .iter()
+            .map(|(t, _, _)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let abs_btn_pos = rel_texts
+        .iter()
+        .find(|(t, _, _)| t == "절대값")
+        .map(|(_, r, _)| r.center())
+        .expect("Absolute mode toggle rendered");
+    let click_at = |p: Pos2| {
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        click_at(abs_btn_pos),
+    );
+    assert_eq!(
+        ui_state.inspector.multi_transform_mode,
+        MultiTransformMode::Absolute
+    );
+
+    let (_, abs_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    assert!(
+        abs_texts.iter().any(|(t, _, _)| t == "혼합"),
+        "differing Y axes in Absolute mode must display Mixed"
+    );
+    // X is shared across unlocked id1 & id2 (1.000), while locked id3 (2.0) is excluded.
+    assert!(
+        abs_texts.iter().any(|(t, _, _)| t == "1.000"),
+        "shared X among unlocked items should display 1.000: {:?}",
+        abs_texts
+            .iter()
+            .map(|(t, _, _)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    // Clicking Mixed cell and entering 1.0 emits SetSelectedAxis { axis: Axis::Y, value: 1.0 }.
+    let mixed_rect = abs_texts
+        .iter()
+        .find(|(t, _, _)| t == "혼합")
+        .map(|(_, r, _)| *r)
+        .expect("Mixed Y cell rendered");
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        click_at(mixed_rect.center()),
+    );
+    let (edit_cmds, _) = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        vec![
+            egui::Event::Text("1.0".to_owned()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        edit_cmds.iter().any(|c| matches!(
+            c,
+            EditorUiCommand::Transform(TransformCmd::SetSelectedAxis {
+                axis: mirage_housing::editor::transforms::Axis::Y,
+                value,
+            }) if (*value - 1.0).abs() < 1e-4
+        )),
+        "entering 1.0 in Absolute Y cell must emit SetSelectedAxis: {edit_cmds:?}"
+    );
+}
