@@ -414,7 +414,7 @@ impl EditorRuntime {
         self.show_toast(self.ui_state.prefs.ui_lang.t("cmd.extra_game_dir_removed"));
     }
 
-    fn open_shell_target(
+    pub(super) fn open_shell_target(
         &self,
         hwnd: HWND,
         target: &std::ffi::OsStr,

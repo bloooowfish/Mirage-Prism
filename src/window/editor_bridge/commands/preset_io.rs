@@ -1,9 +1,13 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use windows::Win32::Foundation::HWND;
 
 use super::{CommandDispatchEnv, EditorRuntime};
 use crate::editor::document::PresetId;
 use crate::editor::interchange::{
-    build_shopping_list, export_shopping_csv_for_lang, export_shopping_markdown_for_lang,
+    ShoppingItemKind, build_shopping_list, export_shopping_html_checklist_for_lang,
+    export_shopping_text_checklist_for_lang, teamcraft_import_url,
 };
 use crate::editor::repo::current_unix_seconds;
 use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
@@ -366,57 +370,85 @@ impl EditorRuntime {
     fn export_shopping_list(&mut self, format: ShoppingListFormat, hwnd: HWND) {
         let lang = self.ui_state.prefs.ui_lang;
         let scope = self.session.active_scope();
-        let list = build_shopping_list(&self.session.document, scope);
         let catalog = self.assets.catalog.clone();
-        let resolve_item = |catalog_id: u16, item_id: u32| -> String {
-            catalog
-                .as_deref()
-                .and_then(|c| c.furniture_by_catalog(scope, catalog_id))
-                .map(|e| e.name.clone())
-                .unwrap_or_else(|| shopping_fallback_item_name(lang, catalog_id, item_id))
-        };
-        let resolve_stain = |stain_id: u8| -> String {
-            if stain_id == 0 {
-                return lang.t("cmd.shopping_stain_none").to_owned();
+        let list = build_shopping_list(&self.session.document, scope, catalog.as_deref());
+        match format {
+            ShoppingListFormat::Teamcraft => {
+                let Some(url) = teamcraft_import_url(&list, catalog.as_deref()) else {
+                    self.show_warning_toast(lang.t("cmd.shopping_teamcraft_empty"));
+                    return;
+                };
+                if self.open_teamcraft_url(hwnd, &url) {
+                    self.show_toast(lang.t("cmd.shopping_teamcraft_opened"));
+                } else if crate::window::clipboard::copy_text(hwnd, &url).is_ok() {
+                    self.show_toast(lang.t("cmd.shopping_teamcraft_copied"));
+                } else {
+                    self.show_warning_toast(lang.t("cmd.shopping_teamcraft_copy_failed"));
+                }
             }
-            catalog
-                .as_deref()
-                .and_then(|c| c.stain_by_id(stain_id))
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| shopping_fallback_stain_name(lang, stain_id))
-        };
-        let (ext, filter_label, pattern, title) = shopping_dialog_meta(lang, format);
-        let text = match format {
-            ShoppingListFormat::Csv => {
-                export_shopping_csv_for_lang(&list, lang, resolve_item, resolve_stain)
-            }
-            ShoppingListFormat::Markdown => {
-                export_shopping_markdown_for_lang(&list, lang, resolve_item, resolve_stain)
-            }
-        };
-        let default_name = format!("{}-shopping.{ext}", self.session.document.meta.id.as_str());
-        let filters = [FileFilter {
-            label: filter_label,
-            pattern,
-        }];
-        let Some(dst) = save_file_dialog(
-            Some(hwnd),
-            title,
-            &filters,
-            Some(ext),
-            Some(&default_name),
-            None,
-        ) else {
-            return;
-        };
-        match std::fs::write(&dst, text) {
-            Ok(()) => {
-                let path = dst.display().to_string();
-                self.show_toast(lang.tf("cmd.shopping_list_saved", &[("path", &path)]));
-            }
-            Err(err) => {
-                tracing::error!(target: "mirage_prism::editor::io", operation = "shopping_list_write", os_error = err.raw_os_error(), "Editor operation failed");
-                self.show_warning_toast(lang.t("cmd.shopping_list_save_failed"));
+            ShoppingListFormat::HtmlChecklist | ShoppingListFormat::TextChecklist => {
+                let resolve_item = |kind: ShoppingItemKind, catalog_id: u16, item_id: u32| {
+                    resolve_shopping_item_name(
+                        catalog.as_deref(),
+                        scope,
+                        lang,
+                        kind,
+                        catalog_id,
+                        item_id,
+                    )
+                };
+                let resolve_stain = |stain_id: u8| -> String {
+                    if stain_id == 0 {
+                        return lang.t("cmd.shopping_stain_none").to_owned();
+                    }
+                    catalog
+                        .as_deref()
+                        .and_then(|c| c.stain_by_id(stain_id))
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| shopping_fallback_stain_name(lang, stain_id))
+                };
+                let content = match format {
+                    ShoppingListFormat::HtmlChecklist => export_shopping_html_checklist_for_lang(
+                        &list,
+                        lang,
+                        resolve_item,
+                        resolve_stain,
+                    ),
+                    ShoppingListFormat::TextChecklist => export_shopping_text_checklist_for_lang(
+                        &list,
+                        lang,
+                        resolve_item,
+                        resolve_stain,
+                    ),
+                    ShoppingListFormat::Teamcraft => unreachable!(),
+                };
+                let (ext, filter_label, pattern, title) = shopping_dialog_meta(lang, format);
+                let default_name =
+                    format!("{}-shopping.{ext}", self.session.document.meta.id.as_str());
+                let filters = [FileFilter {
+                    label: filter_label,
+                    pattern,
+                }];
+                let Some(dst) = save_file_dialog(
+                    Some(hwnd),
+                    title,
+                    &filters,
+                    Some(ext),
+                    Some(&default_name),
+                    None,
+                ) else {
+                    return;
+                };
+                match std::fs::write(&dst, content) {
+                    Ok(()) => {
+                        let path = dst.display().to_string();
+                        self.show_toast(lang.tf("cmd.shopping_list_saved", &[("path", &path)]));
+                    }
+                    Err(err) => {
+                        tracing::error!(target: "mirage_prism::editor::io", operation = "shopping_list_write", os_error = err.raw_os_error(), "Editor operation failed");
+                        self.show_warning_toast(lang.t("cmd.shopping_list_save_failed"));
+                    }
+                }
             }
         }
     }
@@ -453,6 +485,51 @@ pub(crate) fn trash_emptied_toast(lang: UiLanguage, count: usize) -> String {
     lang.tf("cmd.trash_emptied", &[("count", &count)])
 }
 
+fn resolve_shopping_item_name(
+    catalog: Option<&crate::catalog::HousingCatalog>,
+    scope: ZoneScope,
+    lang: UiLanguage,
+    kind: ShoppingItemKind,
+    catalog_id: u16,
+    item_id: u32,
+) -> String {
+    if let Some(cat) = catalog {
+        match kind {
+            ShoppingItemKind::Furniture => {
+                if let Some(entry) = cat.furniture_by_catalog(scope, catalog_id) {
+                    return entry.name.clone();
+                }
+            }
+            ShoppingItemKind::Fixture => {
+                if item_id != 0
+                    && let Some(entry) = cat.fixtures.iter().find(|f| f.item_id == item_id)
+                {
+                    return entry.name.clone();
+                }
+            }
+            ShoppingItemKind::Material => {
+                if item_id != 0 {
+                    if let Some(mat) = cat.material_by_item_id(item_id) {
+                        return mat.name.clone();
+                    }
+                    if let Some(fish) = cat.aquarium_fish.iter().find(|f| f.item_id == item_id) {
+                        return fish.name.clone();
+                    }
+                    if let Some(trim) = cat.aquarium_trims.iter().find(|t| t.item_id == item_id) {
+                        return trim.name.clone();
+                    }
+                }
+            }
+        }
+    }
+    match kind {
+        ShoppingItemKind::Furniture => shopping_fallback_item_name(lang, catalog_id, item_id),
+        ShoppingItemKind::Fixture | ShoppingItemKind::Material => {
+            shopping_fallback_raw_item_name(lang, item_id)
+        }
+    }
+}
+
 pub(crate) fn shopping_fallback_item_name(
     lang: UiLanguage,
     catalog_id: u16,
@@ -466,6 +543,11 @@ pub(crate) fn shopping_fallback_item_name(
     )
 }
 
+pub(crate) fn shopping_fallback_raw_item_name(lang: UiLanguage, item_id: u32) -> String {
+    let item_id = item_id.to_string();
+    lang.tf("cmd.shopping_fallback_raw_item", &[("item_id", &item_id)])
+}
+
 pub(crate) fn shopping_fallback_stain_name(lang: UiLanguage, stain_id: u8) -> String {
     let stain_id = stain_id.to_string();
     lang.tf("cmd.shopping_fallback_stain", &[("stain_id", &stain_id)])
@@ -477,9 +559,84 @@ pub(crate) fn shopping_dialog_meta(
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     let title = lang.t("cmd.shopping_export_title");
     match format {
-        ShoppingListFormat::Csv => ("csv", lang.t("cmd.shopping_filter_csv"), "*.csv", title),
-        ShoppingListFormat::Markdown => {
-            ("md", lang.t("cmd.shopping_filter_markdown"), "*.md", title)
+        ShoppingListFormat::HtmlChecklist => {
+            ("html", lang.t("cmd.shopping_filter_html"), "*.html", title)
         }
+        ShoppingListFormat::Teamcraft | ShoppingListFormat::TextChecklist => {
+            ("txt", lang.t("cmd.shopping_filter_text"), "*.txt", title)
+        }
+    }
+}
+
+const TEAMCRAFT_DIRECT_URL_MAX_LEN: usize = 2000;
+const TEAMCRAFT_REDIRECT_FILE: &str = "mirage-prism-teamcraft-import.html";
+static TEAMCRAFT_REDIRECT_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(in crate::window::editor_bridge) fn cleanup_stale_teamcraft_redirect() {
+    let path = std::env::temp_dir().join(TEAMCRAFT_REDIRECT_FILE);
+    if let Err(err) = std::fs::remove_file(&path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::debug!(
+            target: "mirage_prism::editor::io",
+            operation = "cleanup_teamcraft_redirect",
+            error_kind = crate::logging::error_kind(&err.into()),
+            "Failed removing stale Teamcraft redirect file"
+        );
+    }
+}
+
+pub(crate) fn build_teamcraft_redirect_html(url: &str) -> Option<String> {
+    const PREFIX: &str = "https://ffxivteamcraft.com/import/";
+    if !url.starts_with(PREFIX)
+        || url.len() <= PREFIX.len()
+        || !url.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b':' | b'/' | b'.' | b'+' | b'-' | b'_')
+        })
+    {
+        return None;
+    }
+    Some(format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"refresh\" content=\"0;url={url}\">\
+         <title>FFXIV Teamcraft Import</title></head>\
+         <body><script>window.location.replace(\"{url}\");</script>\
+         <p><a href=\"{url}\">Open in FFXIV Teamcraft</a></p></body></html>"
+    ))
+}
+
+impl EditorRuntime {
+    fn open_teamcraft_url(&self, hwnd: HWND, url: &str) -> bool {
+        if url.len() <= TEAMCRAFT_DIRECT_URL_MAX_LEN {
+            return self.open_shell_target(hwnd, std::ffi::OsStr::new(url), "open_teamcraft");
+        }
+        let Some(html) = build_teamcraft_redirect_html(url) else {
+            return false;
+        };
+        let redirect_gen = TEAMCRAFT_REDIRECT_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let temp_path = std::env::temp_dir().join(TEAMCRAFT_REDIRECT_FILE);
+        if let Err(err) = std::fs::write(&temp_path, html) {
+            tracing::warn!(
+                target: "mirage_prism::editor::io",
+                operation = "write_teamcraft_redirect",
+                os_error = err.raw_os_error(),
+                "Failed writing temporary Teamcraft redirect file"
+            );
+            let _ = std::fs::remove_file(&temp_path);
+            return false;
+        }
+        if !self.open_shell_target(hwnd, temp_path.as_os_str(), "open_teamcraft_redirect") {
+            let _ = std::fs::remove_file(&temp_path);
+            return false;
+        }
+        let _ = std::thread::Builder::new()
+            .name("teamcraft-tmp-clean".to_owned())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(30));
+                if TEAMCRAFT_REDIRECT_GEN.load(Ordering::Acquire) == redirect_gen {
+                    let _ = std::fs::remove_file(&temp_path);
+                }
+            });
+        true
     }
 }

@@ -47,8 +47,7 @@ pub(super) fn parse_mp_house_size(raw: &str) -> HouseSize {
         "small" | "cottage" | "s" => HouseSize::Small,
         "medium" | "house" | "m" => HouseSize::Medium,
         "large" | "mansion" | "l" => HouseSize::Large,
-        "apartment" => HouseSize::Apartment,
-        "fcroom" | "fc_room" | "fc room" | "private chambers" => HouseSize::FcRoom,
+        "apartment" | "fcroom" | "fc_room" | "fc room" | "private chambers" => HouseSize::Apartment,
         _ => HouseSize::Large,
     }
 }

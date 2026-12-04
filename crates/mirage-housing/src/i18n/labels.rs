@@ -84,8 +84,7 @@ pub fn house_size_label(lang: UiLanguage, size: HouseSize) -> &'static str {
         HouseSize::Small => "house_size.small",
         HouseSize::Medium => "house_size.medium",
         HouseSize::Large => "house_size.large",
-        HouseSize::Apartment => "house_size.apartment",
-        HouseSize::FcRoom => "house_size.fc_room",
+        HouseSize::Apartment | HouseSize::FcRoom => "house_size.apartment",
     };
     lang.t(key)
 }

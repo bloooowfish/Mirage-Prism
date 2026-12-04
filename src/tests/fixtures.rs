@@ -1,4 +1,3 @@
-use crate::cli::DEFAULT_DB_PATH;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -9,9 +8,17 @@ pub(crate) static NATIVE_WINDOW_TEST: std::sync::Mutex<()> = std::sync::Mutex::n
 pub(crate) fn db_path() -> &'static Path {
     static DB: OnceLock<PathBuf> = OnceLock::new();
     DB.get_or_init(|| {
-        std::env::var_os("MIRAGE_DB_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_DB_PATH))
+        if let Some(env_path) = std::env::var_os("MIRAGE_DB_PATH") {
+            return PathBuf::from(env_path);
+        }
+        let manifest_relative = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Foundation")
+            .join("world.db");
+        if manifest_relative.is_file() {
+            return manifest_relative;
+        }
+        PathBuf::from("world.db")
     })
     .as_path()
 }

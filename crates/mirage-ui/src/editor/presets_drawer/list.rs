@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Vec2};
 
 use crate::i18n::UiLanguage;
 use mirage_housing::editor::document::PresetId;
@@ -135,10 +135,13 @@ pub(super) fn draw_preset_card(
 
     let frame = if is_active {
         theme::selected_section_frame()
+    } else if prev_hovered && !is_renaming && !is_confirming_delete {
+        theme::section_frame().fill(theme::GLASS_FILL_HOVER)
     } else {
         theme::section_frame()
     };
 
+    let mut actions_rect = None;
     let frame_resp = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = theme::sp::XS;
@@ -152,7 +155,8 @@ pub(super) fn draw_preset_card(
                 show_actions: show_actions && !is_confirming_delete,
                 more_menu_id,
             };
-            draw_preset_title_and_actions(ui, state, data, summary, flags, commands);
+            actions_rect =
+                draw_preset_title_and_actions(ui, state, summary, flags, prev_hovered, commands);
         }
 
         if is_confirming_delete {
@@ -205,17 +209,40 @@ pub(super) fn draw_preset_card(
     if is_active {
         theme::paint_left_accent_bar(ui.painter(), card_rect, theme::GLASS_ACCENT);
     }
+    let pointer_over_actions =
+        actions_rect.is_some_and(|r| ui.rect_contains_pointer(r.expand(2.0)));
+    if !is_active && !is_renaming && !is_confirming_delete && !more_open && !pointer_over_actions {
+        let hit_rect = card_rect.intersect(ui.clip_rect());
+        if hit_rect.is_positive() {
+            let card_resp = ui
+                .interact(
+                    hit_rect,
+                    egui::Id::new(("mp_preset_card_hit", &summary.id)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(lang.t("presets.double_click_open_tip"));
+            if card_resp.double_clicked() {
+                request_or_prompt_unsaved(
+                    state,
+                    data,
+                    PendingUnsavedAction::OpenPreset(summary.id.clone()),
+                    commands,
+                );
+            }
+        }
+    }
     card_rect.height()
 }
 
 fn draw_preset_title_and_actions(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
-    data: &EditorUiContext<'_>,
     summary: &PresetSummary,
     flags: PresetCardFlags,
+    card_hovered: bool,
     commands: &mut Vec<EditorUiCommand>,
-) {
+) -> Option<Rect> {
     let lang = state.prefs.ui_lang;
     let ctrl_h = theme::control_h(ui);
     let actions_w = if flags.show_actions {
@@ -232,94 +259,89 @@ fn draw_preset_title_and_actions(
             ui.spacing_mut().item_spacing.x = theme::sp::XS;
             let title_max_w = (ui.available_width() - actions_w - dirty_w).max(40.0);
 
-            let open_clicked = ui
-                .allocate_ui_with_layout(
-                    Vec2::new(title_max_w, ctrl_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        draw_clickable_preset_title(
-                            ui,
-                            &summary.name,
-                            flags.is_active,
-                            flags.is_dirty,
-                            lang,
-                            ctrl_h,
-                        )
-                    },
-                )
-                .inner;
-
-            if open_clicked && !flags.is_active {
-                request_or_prompt_unsaved(
-                    state,
-                    data,
-                    PendingUnsavedAction::OpenPreset(summary.id.clone()),
-                    commands,
-                );
-            }
+            ui.allocate_ui_with_layout(
+                Vec2::new(title_max_w, ctrl_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    draw_preset_title_label(
+                        ui,
+                        &summary.name,
+                        flags.is_active,
+                        flags.is_dirty,
+                        card_hovered,
+                        lang,
+                        ctrl_h,
+                    );
+                },
+            );
 
             if flags.show_actions {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = theme::sp::XS;
-                    draw_preset_more_menu(ui, state, summary, flags.more_menu_id);
+                let actions_resp =
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::sp::XS;
+                        draw_preset_more_menu(ui, state, summary, flags.more_menu_id);
 
-                    if theme::icon_btn(
-                        ui,
-                        IconKind::Trash,
-                        ButtonTone::Danger,
-                        true,
-                        lang.t("presets.delete"),
-                    )
-                    .clicked()
-                    {
-                        state.presets.confirm_delete_id = Some(summary.id.clone());
-                        state.presets.renaming_id = None;
-                    }
+                        if theme::icon_btn(
+                            ui,
+                            IconKind::Trash,
+                            ButtonTone::Danger,
+                            true,
+                            lang.t("presets.delete"),
+                        )
+                        .clicked()
+                        {
+                            state.presets.confirm_delete_id = Some(summary.id.clone());
+                            state.presets.renaming_id = None;
+                        }
 
-                    if theme::icon_btn(
-                        ui,
-                        IconKind::Export,
-                        ButtonTone::Ghost,
-                        true,
-                        lang.t("presets.export_json"),
-                    )
-                    .clicked()
-                    {
-                        commands.push(
-                            PresetCmd::ExportJsonFile {
-                                preset_id: Some(summary.id.clone()),
-                            }
-                            .into(),
-                        );
-                    }
+                        if theme::icon_btn(
+                            ui,
+                            IconKind::Export,
+                            ButtonTone::Ghost,
+                            true,
+                            lang.t("presets.export_json"),
+                        )
+                        .clicked()
+                        {
+                            commands.push(
+                                PresetCmd::ExportJsonFile {
+                                    preset_id: Some(summary.id.clone()),
+                                }
+                                .into(),
+                            );
+                        }
 
-                    if theme::icon_btn(
-                        ui,
-                        IconKind::Duplicate,
-                        ButtonTone::Ghost,
-                        true,
-                        lang.t("presets.duplicate"),
-                    )
-                    .clicked()
-                    {
-                        commands.push(PresetCmd::DuplicatePreset(summary.id.clone()).into());
-                    }
-                });
+                        if theme::icon_btn(
+                            ui,
+                            IconKind::Duplicate,
+                            ButtonTone::Ghost,
+                            true,
+                            lang.t("presets.duplicate"),
+                        )
+                        .clicked()
+                        {
+                            commands.push(PresetCmd::DuplicatePreset(summary.id.clone()).into());
+                        }
+                    });
+                Some(actions_resp.response.rect)
+            } else {
+                None
             }
         },
-    );
+    )
+    .inner
 }
 
-fn draw_clickable_preset_title(
+fn draw_preset_title_label(
     ui: &mut egui::Ui,
     name: &str,
     is_active: bool,
     is_dirty: bool,
+    card_hovered: bool,
     lang: UiLanguage,
     ctrl_h: f32,
-) -> bool {
-    let row_hovered = theme::row_hovered_in_scroll(ui, ui.max_rect());
-    if !is_active && row_hovered {
+) {
+    if !is_active && card_hovered {
         let icon_side = (ctrl_h * 0.54).clamp(9.0, 12.0);
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), Sense::hover());
         paint_icon(
@@ -332,24 +354,8 @@ fn draw_clickable_preset_title(
 
     let label = egui::Label::new(RichText::new(name).strong().color(theme::GLASS_TEXT))
         .truncate()
-        .selectable(false)
-        .sense(if is_active {
-            Sense::hover()
-        } else {
-            Sense::click()
-        });
-    let resp = ui.add(label);
-
-    if !is_active && (resp.hovered() || resp.has_focus()) {
-        let y = resp.rect.bottom() - 1.0;
-        ui.painter().line_segment(
-            [
-                Pos2::new(resp.rect.left(), y),
-                Pos2::new(resp.rect.right(), y),
-            ],
-            Stroke::new(1.0, theme::GLASS_TEXT_DIM),
-        );
-    }
+        .selectable(false);
+    ui.add(label);
 
     if is_dirty {
         let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -357,16 +363,6 @@ fn draw_clickable_preset_title(
             .circle_filled(dot_rect.center(), 3.0, theme::GLASS_AMBER);
         dot_resp.on_hover_text(lang.t("presets.unsaved_dot_tip"));
     }
-
-    let clicked = resp.clicked();
-    let _ = resp.on_hover_ui(|ui| {
-        if is_active {
-            ui.label(name);
-        } else {
-            ui.label(lang.tf("presets.click_to_open_tip", &[("name", name)]));
-        }
-    });
-    clicked
 }
 
 fn draw_preset_more_menu(

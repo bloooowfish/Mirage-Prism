@@ -305,7 +305,6 @@ fn draw_status_toast(
         .filter(|r| r.bottom() + 8.0 > anchor_y - 36.0)
         .map_or(viewport_rect.right() - 14.0, |r| r.left() - 12.0);
     let anchor_x = right_obstacle.max(left_floor + 120.0);
-    let pos = Pos2::new(anchor_x, anchor_y);
     let (frame, text_color) = if toast.is_warning {
         let warn_frame = Frame::new()
             .fill(theme::GLASS_DANGER_BG)
@@ -316,13 +315,36 @@ fn draw_status_toast(
     } else {
         (pill_frame(theme::GLASS_HAIRLINE), GLASS_TEXT)
     };
+    let avail_w = (anchor_x - left_floor).max(160.0);
+    let max_toast_w = avail_w.min(620.0);
+    let pad_x = f32::from(frame.inner_margin.left)
+        + f32::from(frame.inner_margin.right)
+        + frame.stroke.width * 2.0;
+    let pad_y = f32::from(frame.inner_margin.top)
+        + f32::from(frame.inner_margin.bottom)
+        + frame.stroke.width * 2.0;
+    let max_text_w = (max_toast_w - pad_x).max(120.0);
+    let font_id = ctx
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_default();
+    let galley = ctx.fonts(|f| f.layout(toast.message.to_owned(), font_id, text_color, max_text_w));
+    let toast_w = (galley.size().x + pad_x).min(max_toast_w);
+    let toast_h = galley.size().y + pad_y;
+    let pos = Pos2::new(
+        (anchor_x - toast_w).max(left_floor),
+        (anchor_y - toast_h).max(viewport_rect.top() + 8.0),
+    );
     egui::Area::new(egui::Id::new("mp_status_toast"))
-        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .pivot(egui::Align2::LEFT_TOP)
         .fixed_pos(pos)
+        .constrain_to(viewport_rect)
         .interactable(false)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.colored_label(text_color, toast.message);
+                ui.add(egui::Label::new(galley).selectable(false));
             });
         });
 }

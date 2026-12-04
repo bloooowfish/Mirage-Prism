@@ -56,6 +56,16 @@ impl HouseSize {
         Self::FcRoom,
     ];
 
+    pub const UI_ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::Apartment];
+
+    #[must_use]
+    pub const fn canonical_ui(self) -> Self {
+        match self {
+            Self::FcRoom => Self::Apartment,
+            other => other,
+        }
+    }
+
     pub const fn dir_name(self) -> &'static str {
         match self {
             Self::Small => "small",

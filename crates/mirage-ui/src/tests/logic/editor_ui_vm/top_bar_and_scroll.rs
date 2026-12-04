@@ -367,3 +367,77 @@ fn top_bar_shows_rotate_and_axis_labels_and_single_stepper_stays_world() {
         "single-object rotation + stepper must emit RotateSelected with IndividualOrigins pivot"
     );
 }
+
+#[test]
+fn quick_no_assets_status_toast_uses_horizontal_width_and_wraps_only_at_max_cap() {
+    let (_tmp, repo, session) = setup_test_session("status_toast_width");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    let mut run_toast = |message: &str, is_warning: bool, start_frame: u64| {
+        let mut shapes = Vec::new();
+        for pass in 0..2 {
+            (shapes, _) = run_workspace_test_frame(
+                &egui_ctx,
+                WorkspaceTestFrame {
+                    screen,
+                    events: Vec::new(),
+                    frame_index: start_frame + pass,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    status_toast: Some(crate::ui::editor::StatusToast {
+                        message,
+                        is_warning,
+                    }),
+                    session: &session,
+                    repo: &repo,
+                    catalog_state: &catalog_state,
+                },
+                &mut atlas,
+                &mut ui_state,
+            );
+        }
+        shapes
+    };
+
+    // Short toast first so any stale egui Area width cache is exercised.
+    run_toast("저장됨", false, 1);
+
+    let msg = "열림: Foundation Test Large (리테일 배치 위반 3개)";
+    let shapes = run_toast(msg, true, 3);
+    let (_, rect, _) = collect_rendered_texts(&shapes)
+        .into_iter()
+        .find(|(t, _, _)| t.contains("Foundation Test Large"))
+        .expect("warning toast text must render");
+    assert!(
+        rect.width() > 220.0,
+        "toast must lay out horizontally instead of wrapping narrowly: {rect:?}"
+    );
+    assert!(
+        rect.height() < 40.0,
+        "medium toast should stay single-line on 1440px viewport: {rect:?}"
+    );
+    assert!(rect.left() >= screen.left() && rect.right() <= screen.right());
+
+    let long_msg = "이것은 아주 긴 상태 알림 메시지 테스트입니다. 가로 최대 폭 620픽셀을 초과할 때만 자연스럽게 여러 줄로 줄바꿈되어야 하며 화면 밖으로 벗어나지 않아야 합니다. Repeating words to exceed the 620px cap reliably across fonts.";
+    let long_shapes = run_toast(long_msg, false, 5);
+    let (_, long_rect, _) = collect_rendered_texts(&long_shapes)
+        .into_iter()
+        .find(|(t, _, _)| t.contains("이것은 아주 긴 상태 알림"))
+        .expect("long toast text must render");
+    assert!(
+        long_rect.width() <= 620.0,
+        "long toast must respect max width cap: {long_rect:?}"
+    );
+    assert!(
+        long_rect.height() > 24.0,
+        "long toast must wrap vertically once exceeding max width: {long_rect:?}"
+    );
+    assert!(long_rect.left() >= screen.left() && long_rect.right() <= screen.right());
+}

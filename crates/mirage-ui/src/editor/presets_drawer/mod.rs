@@ -382,7 +382,7 @@ fn draw_preset_sort_combo(ui: &mut egui::Ui, state: &mut EditorUiState, sort_w: 
 fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
     let lang = state.prefs.ui_lang;
     let all_lbl = lang.t("presets.filter_all");
-    let items: [(Option<HouseSize>, &str, &str); 6] = [
+    let items: [(Option<HouseSize>, &str, &str); 5] = [
         (None, all_lbl, ""),
         (
             Some(HouseSize::Small),
@@ -403,11 +403,6 @@ fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
             Some(HouseSize::Apartment),
             house_size_short(HouseSize::Apartment),
             house_size_label(lang, HouseSize::Apartment),
-        ),
-        (
-            Some(HouseSize::FcRoom),
-            house_size_short(HouseSize::FcRoom),
-            house_size_label(lang, HouseSize::FcRoom),
         ),
     ];
     theme::segmented(ui, &mut state.presets.size_filter, &items);

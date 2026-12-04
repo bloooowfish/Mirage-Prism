@@ -118,6 +118,9 @@ fn modal_lifecycle_and_dismiss_cascade() {
     state.open_save_as_modal("My House");
     assert_eq!(state.modals.save_as_modal.name, "My House (コピー)");
 
+    state.open_new_preset_modal(HouseSize::FcRoom, HousingDistrict::Mist);
+    assert_eq!(state.modals.new_preset_modal.size, HouseSize::Apartment);
+
     // Cascade order: unsaved -> quit_confirm -> save_as -> new_preset -> options
     assert!(state.dismiss_top_modal());
     assert!(state.modals.unsaved_prompt.is_none());

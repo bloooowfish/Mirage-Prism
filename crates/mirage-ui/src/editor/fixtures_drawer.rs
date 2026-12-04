@@ -172,7 +172,8 @@ fn draw_shell_and_renovation_section(
         let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
         let label_w = compute_fixture_label_width(ui, &[size_lbl, dist_lbl, reno_lbl], avail_w);
 
-        let mut next_size = shell.size;
+        let current_ui_size = shell.size.canonical_ui();
+        let mut next_size = current_ui_size;
         let mut next_district = shell.district;
 
         draw_labeled_combo_row(ui, size_lbl, label_w, stacked, |ui, combo_w| {
@@ -181,7 +182,7 @@ fn draw_shell_and_renovation_section(
                 .truncate()
                 .selected_text(house_size_label(lang, next_size))
                 .show_ui(ui, |ui| {
-                    for size in HouseSize::ALL {
+                    for size in HouseSize::UI_ALL {
                         ui.selectable_value(&mut next_size, size, house_size_label(lang, size));
                     }
                 });
@@ -200,7 +201,7 @@ fn draw_shell_and_renovation_section(
                 });
         });
 
-        if next_size != shell.size {
+        if next_size != current_ui_size {
             state.modals.pending_size_change = Some((next_size, shell.district));
         } else if next_district != shell.district {
             commands.push(

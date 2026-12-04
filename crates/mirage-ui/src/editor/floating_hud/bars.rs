@@ -59,13 +59,15 @@ pub(super) fn draw_category_launcher_rail(
         state.dock.bottom_dock_open && state.dock.bottom_tab == BottomDockTab::Catalog;
     let designs_open =
         state.dock.bottom_dock_open && state.dock.bottom_tab == BottomDockTab::Designs;
+    let presets_open =
+        state.dock.bottom_dock_open && state.dock.bottom_tab == BottomDockTab::Presets;
     let roles = CatalogRole::for_scope(scope);
     let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     let btn_size = Vec2::splat(RAIL_BTN_SIDE);
     let frame = hud_rail_frame(state.prefs.panel_opacity);
     let pad_y = frame.total_margin().sum().y;
     let spacing_y = 2.0;
-    let item_count = (roles.len() + 3) as f32;
+    let item_count = (roles.len() + 4) as f32;
     let rail_h = item_count * RAIL_BTN_SIDE + 7.0 + item_count * spacing_y + pad_y;
     let pos = Pos2::new(
         screen.left() + HUD_EDGE_MARGIN,
@@ -123,6 +125,22 @@ pub(super) fn draw_category_launcher_rail(
                 .clicked()
                 {
                     state.toggle_bottom_tab(BottomDockTab::Designs);
+                }
+
+                if theme::selectable_icon_button(
+                    ui,
+                    presets_open,
+                    IconKind::Presets,
+                    btn_size,
+                    GLASS_TEXT,
+                    &state.prefs.keybinds.hint_suffix(
+                        crate::keybinds::ShortcutAction::TogglePresetsDrawer,
+                        lang.t("hud.utility.presets_tip"),
+                    ),
+                )
+                .clicked()
+                {
+                    state.toggle_bottom_tab(BottomDockTab::Presets);
                 }
 
                 draw_rail_divider(ui, RAIL_BTN_SIDE);

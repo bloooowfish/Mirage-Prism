@@ -148,8 +148,9 @@ pub enum FixtureFloorTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShoppingListFormat {
-    Csv,
-    Markdown,
+    Teamcraft,
+    HtmlChecklist,
+    TextChecklist,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -684,7 +685,7 @@ impl EditorUiState {
                 .ui_lang
                 .t("editor_ui.default_new_preset_name")
                 .to_owned(),
-            size,
+            size: size.canonical_ui(),
             district,
             renovation_row_id: 0,
         };

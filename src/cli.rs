@@ -7,7 +7,6 @@ use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, OutputLutMode, SsrQuality};
 
 pub use crate::game_path::DEFAULT_GAME_DIR;
-pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
 
 #[derive(Debug)]
 pub struct SceneCliArgs {
@@ -42,7 +41,7 @@ impl Default for SceneCliArgs {
         Self {
             game_dir: PathBuf::from(DEFAULT_GAME_DIR),
             game_dir_explicit: false,
-            db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
+            db_path: None,
             presets_dir: None,
             preset: None,
             estate_id: 34_000_003,
@@ -215,7 +214,7 @@ USAGE:
 OPTIONS:
   --game <path>          FFXIV game directory containing sqpack/
                          (default: {DEFAULT_GAME_DIR})
-  --db <path>            SQLite world.db path (default: {DEFAULT_DB_PATH})
+  --db <path>            Optional SQLite world.db path (disabled by default)
   --presets-dir <path>   Override portable presets directory (default: <exe_dir>/presets)
   --preset <id_or_path>  Open a preset by ID or MakePlace/Mirage JSON path on startup
   --estate <id>          land_ident from housing_estates (default: 34000003)

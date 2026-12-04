@@ -19,6 +19,8 @@ pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
 pub mod shell_collision;
+pub mod shopping;
+pub mod shopping_html;
 pub mod transforms;
 pub mod validation;
 

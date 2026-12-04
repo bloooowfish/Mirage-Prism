@@ -3,8 +3,8 @@ use crate::db::{StoredHouseExterior, StoredHouseInterior};
 use crate::editor::delta::{SceneDelta, ShellRebuildReason};
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::interchange::{
-    NativeMprismCodec, PresetCodec, build_shopping_list, export_shopping_csv,
-    export_shopping_markdown,
+    NativeMprismCodec, PresetCodec, ShoppingItemKind, build_shopping_list,
+    export_shopping_html_checklist, export_shopping_text_checklist, teamcraft_import_url,
 };
 use crate::editor::selection::SelectionMode;
 use crate::editor::{BudgetPolicy, HARD_SAFETY_MAX_OBJECTS};
@@ -195,12 +195,12 @@ fn native_codec_and_shopping_list_csv_markdown_export() {
             .is_err()
     );
 
-    let list = build_shopping_list(&doc, ZoneScope::Interior);
+    let list = build_shopping_list(&doc, ZoneScope::Interior, None);
     assert_eq!(list.items.len(), 3);
     assert_eq!(list.stains.get(&5), Some(&2));
     assert!(!list.stains.contains_key(&0));
 
-    let resolve_item = |cat: u16, _item: u32| match cat {
+    let resolve_item = |_kind: ShoppingItemKind, cat: u16, _item: u32| match cat {
         10 => "Partition, \"White\"".to_owned(),
         _ => "Tatami Mat".to_owned(),
     };
@@ -210,17 +210,18 @@ fn native_codec_and_shopping_list_csv_markdown_export() {
         _ => format!("Stain {stain}"),
     };
 
-    let csv = export_shopping_csv(&list, resolve_item, resolve_stain);
-    assert!(csv.starts_with("kind,id,item_id,stain_id,name,stain_name,count\n"));
-    assert!(csv.contains("furniture,10,100,0,\"Partition, \"\"White\"\"\",None,2"));
-    assert!(csv.contains("furniture,10,100,5,\"Partition, \"\"White\"\"\",Snow White,1"));
-    assert!(csv.contains("dye,5,0,5,Snow White,Snow White,2"));
+    let tc_url = teamcraft_import_url(&list, None).unwrap();
+    assert!(tc_url.starts_with("https://ffxivteamcraft.com/import/"));
 
-    let md = export_shopping_markdown(&list, resolve_item, resolve_stain);
-    assert!(md.contains("# Tea House — Shopping List (Interior)"));
-    assert!(md.contains("| Partition, \"White\" | - | 2 |"));
-    assert!(md.contains("## Dyes"));
-    assert!(md.contains("| Snow White | 2 |"));
+    let txt = export_shopping_text_checklist(&list, resolve_item, resolve_stain);
+    assert!(txt.contains("Tea House — Shopping List (Interior)"));
+    assert!(txt.contains("Partition, \"White\""));
+    assert!(txt.contains("[Dyes]"));
+    assert!(txt.contains("Snow White"));
+
+    let html = export_shopping_html_checklist(&list, resolve_item, resolve_stain);
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("Partition, &quot;White&quot;"));
 }
 
 #[test]

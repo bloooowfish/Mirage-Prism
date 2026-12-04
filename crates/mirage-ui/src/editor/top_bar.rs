@@ -195,8 +195,9 @@ pub(crate) enum PresetMenuAction {
     Duplicate,
     ImportJson,
     ExportJson,
-    ShoppingCsv,
-    ShoppingMarkdown,
+    ShoppingTeamcraft,
+    ShoppingHtml,
+    ShoppingText,
     Settings,
     Exit,
 }
@@ -208,7 +209,7 @@ pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, String
 pub(crate) fn preset_menu_entries(
     lang: UiLanguage,
     keybinds: &KeyBindings,
-) -> [PresetMenuEntry; 15] {
+) -> [PresetMenuEntry; 16] {
     use PresetMenuAction as A;
     [
         Some((
@@ -250,13 +251,18 @@ pub(crate) fn preset_menu_entries(
         )),
         None,
         Some((
-            A::ShoppingCsv,
-            lang.t("topbar.menu.shopping_csv"),
+            A::ShoppingTeamcraft,
+            lang.t("topbar.menu.shopping_teamcraft"),
             String::new(),
         )),
         Some((
-            A::ShoppingMarkdown,
-            lang.t("topbar.menu.shopping_markdown"),
+            A::ShoppingHtml,
+            lang.t("topbar.menu.shopping_html"),
+            String::new(),
+        )),
+        Some((
+            A::ShoppingText,
+            lang.t("topbar.menu.shopping_text"),
             String::new(),
         )),
         None,
@@ -397,15 +403,21 @@ fn run_preset_menu_action(
         A::ImportJson if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportJson),
         A::ImportJson => commands.push(PresetCmd::ImportJsonFile.into()),
         A::ExportJson => commands.push(PresetCmd::ExportJsonFile { preset_id: None }.into()),
-        A::ShoppingCsv => commands.push(
+        A::ShoppingTeamcraft => commands.push(
             PresetCmd::ExportShoppingList {
-                format: ShoppingListFormat::Csv,
+                format: ShoppingListFormat::Teamcraft,
             }
             .into(),
         ),
-        A::ShoppingMarkdown => commands.push(
+        A::ShoppingHtml => commands.push(
             PresetCmd::ExportShoppingList {
-                format: ShoppingListFormat::Markdown,
+                format: ShoppingListFormat::HtmlChecklist,
+            }
+            .into(),
+        ),
+        A::ShoppingText => commands.push(
+            PresetCmd::ExportShoppingList {
+                format: ShoppingListFormat::TextChecklist,
             }
             .into(),
         ),

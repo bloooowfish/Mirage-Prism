@@ -76,7 +76,11 @@ impl PresetRepository {
         let mut out: Vec<&PresetSummary> = self
             .entries
             .values()
-            .filter(|e| query.size.is_none_or(|s| e.size == s))
+            .filter(|e| {
+                query
+                    .size
+                    .is_none_or(|s| e.size.canonical_ui() == s.canonical_ui())
+            })
             .filter(|e| query.district.is_none_or(|d| e.district == d))
             .filter(|e| query.scope.is_none_or(|sc| e.active_scope == sc))
             .filter(|e| {

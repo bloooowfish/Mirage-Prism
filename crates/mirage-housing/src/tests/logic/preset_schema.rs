@@ -433,6 +433,16 @@ fn house_size_and_district_metadata_match_758_caps() {
         assert_eq!(size.is_single_room(), single_room);
     }
     assert_eq!(HouseSize::from_dir_name("mansion"), None);
+    assert_eq!(
+        HouseSize::UI_ALL,
+        [
+            HouseSize::Small,
+            HouseSize::Medium,
+            HouseSize::Large,
+            HouseSize::Apartment
+        ]
+    );
+    assert_eq!(HouseSize::FcRoom.canonical_ui(), HouseSize::Apartment);
 
     for (district, ward) in [
         (HousingDistrict::Mist, 339),

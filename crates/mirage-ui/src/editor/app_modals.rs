@@ -67,7 +67,7 @@ fn draw_new_preset_modal(
                         .truncate()
                         .selected_text(house_size_label(lang, state.modals.new_preset_modal.size))
                         .show_ui(ui, |ui| {
-                            for size in HouseSize::ALL {
+                            for size in HouseSize::UI_ALL {
                                 ui.selectable_value(
                                     &mut state.modals.new_preset_modal.size,
                                     size,

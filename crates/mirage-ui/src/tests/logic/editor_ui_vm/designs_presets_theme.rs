@@ -562,7 +562,7 @@ fn preset_menu_keeps_shortcuts_out_of_labels() {
     let defaults = KeyBindings::default();
     for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
         let entries = preset_menu_entries(lang, &defaults);
-        assert_eq!(entries.len(), 15);
+        assert_eq!(entries.len(), 16);
         assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
         for (action, label, shortcut) in entries.iter().flatten() {
             assert!(
@@ -711,5 +711,160 @@ fn presets_drawer_import_button_emits_json_import_directly() {
     assert_eq!(
         commands,
         vec![EditorUiCommand::Preset(PresetCmd::ImportJsonFile)]
+    );
+}
+
+#[test]
+fn quick_no_assets_left_rail_presets_button_and_card_double_click_open() {
+    use crate::ui::editor::presets_drawer::draw_presets_drawer;
+    let (_tmp, mut repo, session) = setup_test_session("presets-rail-dbl");
+    let second = repo
+        .create_blank(
+            "Second Preset".to_owned(),
+            HouseSize::Small,
+            HousingDistrict::Mist,
+            1_700_000_005,
+        )
+        .unwrap();
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(crate::ui::build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    let (_, hud) = run_dock_layout_measured(
+        &egui_ctx,
+        screen,
+        &mut ui_state,
+        &session,
+        &repo,
+        &mut atlas,
+        1,
+    );
+    let rail = hud.category_rail.expect("category rail");
+    let rail_presets_pos = Pos2::new(rail.center().x, rail.top() + 109.0);
+    for (idx, pressed) in [true, false].into_iter().enumerate() {
+        let _ = run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events: vec![
+                    egui::Event::PointerMoved(rail_presets_pos),
+                    egui::Event::PointerButton {
+                        pos: rail_presets_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                frame_index: 2 + idx as u64,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        );
+    }
+    assert!(ui_state.dock.bottom_dock_open);
+    assert_eq!(ui_state.dock.bottom_tab, BottomDockTab::Presets);
+
+    let drawer_screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 520.0));
+    let mut meta_pos = None;
+    let mut run_drawer =
+        |time: f64, events: Vec<egui::Event>, commands: &mut Vec<EditorUiCommand>| {
+            egui_ctx.run(
+                RawInput {
+                    screen_rect: Some(drawer_screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    let data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        designs: &[],
+                        placement_hint: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: 5,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Select,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        show_light_helpers: false,
+                        show_snap_grid: true,
+                        validation: None,
+                        show_validation_highlights: true,
+                        auto_attach_wall_mounted: true,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        draw_presets_drawer(ui, &mut ui_state, &data, commands);
+                    });
+                },
+            )
+        };
+
+    let mut init_cmds = Vec::new();
+    let out = run_drawer(1.0, Vec::new(), &mut init_cmds);
+    let mut card_top_y = None;
+    for clipped in &out.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            let s = text.galley.text();
+            if s.contains("Second Preset") {
+                card_top_y = Some(text.visual_bounding_rect().bottom());
+            } else if s.contains("안개빛 마을")
+                && let Some(top_y) = card_top_y
+                && text.visual_bounding_rect().top() >= top_y
+            {
+                meta_pos = Some(text.visual_bounding_rect().center());
+                break;
+            }
+        }
+    }
+    let hit_pos = meta_pos.expect("second preset card meta line rendered");
+    let click_at = |pressed: bool| {
+        vec![
+            egui::Event::PointerMoved(hit_pos),
+            egui::Event::PointerButton {
+                pos: hit_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // Single click on card body must NOT open preset.
+    let mut single_cmds = Vec::new();
+    run_drawer(1.10, click_at(true), &mut single_cmds);
+    run_drawer(1.11, click_at(false), &mut single_cmds);
+    assert!(
+        single_cmds.is_empty(),
+        "single click must not open: {single_cmds:?}"
+    );
+
+    // Second click within double-click window opens preset even from meta line area.
+    let mut dbl_cmds = Vec::new();
+    run_drawer(1.20, click_at(true), &mut dbl_cmds);
+    run_drawer(1.21, click_at(false), &mut dbl_cmds);
+    assert_eq!(
+        dbl_cmds,
+        vec![EditorUiCommand::Preset(PresetCmd::OpenPreset(
+            second.meta.id
+        ))]
     );
 }

@@ -11,6 +11,11 @@ fn args(flags: &[&str]) -> crate::cli::CliArgs {
 }
 
 #[test]
+fn cli_defaults_start_with_no_world_db_for_blank_preset_boot() {
+    assert!(crate::cli::CliArgs::default().scene.db_path.is_none());
+}
+
+#[test]
 fn stage2_atmosphere_slider_merge_stays_within_the_authored_field() {
     use crate::editor::EditorSession;
     let mut session = EditorSession::new(PresetDocument::default());
