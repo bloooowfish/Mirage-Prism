@@ -32,10 +32,10 @@ pub(crate) fn ui_nav_key_blocked(vk: u16, ui_wants_keyboard: bool, dialog_open: 
     !ui_wants_keyboard && !dialog_open && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB)
 }
 
-/// Whether a key press may run an editor shortcut. While a dialog is open,
-/// Tab and Space are left to the dialog.
-pub(crate) fn dialog_owns_key(vk: u16, dialog_open: bool) -> bool {
-    dialog_open && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB)
+/// Whether a key press may run an editor/scene shortcut. While any modal
+/// dialog is open, scene/editor shortcuts stay blocked behind the modal.
+pub(crate) fn dialog_owns_key(_vk: u16, dialog_open: bool) -> bool {
+    dialog_open
 }
 
 pub(crate) fn select_all_command(ids: Vec<ObjectId>) -> EditorUiCommand {
@@ -70,44 +70,14 @@ pub(super) fn apply(
             vk,
             down,
             repeat,
-            modifiers: [shift, ctrl, alt],
-        } => {
-            state.ui.on_modifiers(shift, ctrl, alt);
-            if state.editor.ui_state.prefs.capturing_keybind.is_some() {
-                if down && !repeat && !is_modifier_vk(vk) {
-                    handle_keybind_capture(state, window, renderer, assets, vk, [shift, ctrl, alt]);
-                }
-                return;
-            }
-            let ui_wants_keyboard = state.ui.wants_keyboard();
-            if down
-                && !repeat
-                && VIRTUAL_KEY(vk) == VK_ESCAPE
-                && !ui_wants_keyboard
-                && (state.editor.ui_state.dismiss_context_menus() || state.ui.close_open_popup())
-            {
-                return;
-            }
-            if down && ctrl && !alt && ui_wants_keyboard {
-                synthesize_text_clipboard(state, window.hwnd, vk);
-            }
-            let dialog_open = state.editor.ui_state.has_open_modal();
-            if !ui_nav_key_blocked(vk, ui_wants_keyboard, dialog_open) {
-                state.ui.on_key(vk, down, repeat);
-            }
-            if down {
-                let mods = KeyMods { shift, ctrl, alt };
-                hotkey(
-                    state,
-                    window,
-                    renderer,
-                    assets,
-                    VIRTUAL_KEY(vk),
-                    repeat,
-                    mods,
-                );
-            }
-        }
+            modifiers,
+        } => handle_key_event(
+            state,
+            window,
+            renderer,
+            assets,
+            (vk, down, repeat, modifiers),
+        ),
         InputEvent::Ime(ime) => {
             let ev = match ime {
                 ImeInput::Enabled => ImeEvent::Enabled,
@@ -401,6 +371,53 @@ fn handle_atmosphere_hotkey(
     false
 }
 
+fn handle_key_event(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    (vk, down, repeat, [shift, ctrl, alt]): (u16, bool, bool, [bool; 3]),
+) {
+    state.ui.on_modifiers(shift, ctrl, alt);
+    if state.editor.ui_state.prefs.capturing_keybind.is_some() {
+        if down && !repeat && !is_modifier_vk(vk) {
+            handle_keybind_capture(state, window, renderer, assets, vk, [shift, ctrl, alt]);
+        }
+        return;
+    }
+    let ui_wants_keyboard = state.ui.wants_keyboard();
+    let dialog_open = state.editor.ui_state.has_open_modal();
+    if down && !repeat && VIRTUAL_KEY(vk) == VK_ESCAPE && (!ui_wants_keyboard || dialog_open) {
+        if state.editor.ui_state.dismiss_context_menus() || state.ui.close_open_popup() {
+            return;
+        }
+        if dialog_open {
+            if state.editor.ui_state.dismiss_top_modal() {
+                state.ui.clear_focus();
+            }
+            return;
+        }
+    }
+    if down && ctrl && !alt && ui_wants_keyboard {
+        synthesize_text_clipboard(state, window.hwnd, vk);
+    }
+    if !ui_nav_key_blocked(vk, ui_wants_keyboard, dialog_open) {
+        state.ui.on_key(vk, down, repeat);
+    }
+    if down {
+        let mods = KeyMods { shift, ctrl, alt };
+        hotkey(
+            state,
+            window,
+            renderer,
+            assets,
+            VIRTUAL_KEY(vk),
+            repeat,
+            mods,
+        );
+    }
+}
+
 fn hotkey(
     state: &mut WindowState,
     window: &NativeWindow,
@@ -410,7 +427,31 @@ fn hotkey(
     repeat: bool,
     mods: KeyMods,
 ) {
-    if state.ui.wants_keyboard() || dialog_owns_key(vk.0, state.editor.ui_state.has_open_modal()) {
+    if state.ui.wants_keyboard() {
+        return;
+    }
+    let dialog_open = state.editor.ui_state.has_open_modal();
+    if dialog_owns_key(vk.0, dialog_open) {
+        if !repeat {
+            let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+            let kb = &state.settings.keybinds;
+            if kb.matches(ShortcutAction::ShowControls, vk.0, mod_arr) {
+                let modals = &mut state.editor.ui_state.modals;
+                modals.controls_sheet_open = !modals.controls_sheet_open;
+            } else if kb.matches(ShortcutAction::OpenSettings, vk.0, mod_arr) {
+                let modals = &mut state.editor.ui_state.modals;
+                if modals.options_modal_open && !modals.controls_sheet_open {
+                    modals.options_modal_open = false;
+                    state.editor.ui_state.prefs.capturing_keybind = None;
+                }
+            } else if kb.matches(ShortcutAction::ToggleFullscreen, vk.0, mod_arr) {
+                super::request_user_window_command(
+                    state,
+                    window,
+                    WindowCommand::ToggleBorderlessFullscreen,
+                );
+            }
+        }
         return;
     }
     if handle_atmosphere_hotkey(state, renderer, assets, vk, repeat, mods) {
@@ -991,7 +1032,6 @@ fn apply_edit_tool_action(
             state
                 .editor
                 .frame_objects(&ids, renderer, &mut state.camera);
-            state.editor.viewport.arbitrator.note_camera_moved();
         }
         _ => {}
     }

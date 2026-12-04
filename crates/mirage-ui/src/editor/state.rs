@@ -177,6 +177,7 @@ pub struct NewPresetModalState {
     pub size: HouseSize,
     pub district: HousingDistrict,
     pub renovation_row_id: u16,
+    pub focus_name: bool,
 }
 
 impl NewPresetModalState {
@@ -187,6 +188,7 @@ impl NewPresetModalState {
             size: HouseSize::Large,
             district: HousingDistrict::LavenderBeds,
             renovation_row_id: 0,
+            focus_name: true,
         }
     }
 }
@@ -197,10 +199,21 @@ impl Default for NewPresetModalState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SaveAsModalState {
     pub open: bool,
     pub name: String,
+    pub focus_name: bool,
+}
+
+impl Default for SaveAsModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            name: String::new(),
+            focus_name: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -708,6 +721,7 @@ impl EditorUiState {
             size: size.canonical_ui(),
             district,
             renovation_row_id: 0,
+            focus_name: true,
         };
     }
 
@@ -718,6 +732,7 @@ impl EditorUiState {
                 .prefs
                 .ui_lang
                 .tf("editor_ui.save_as_copy_name", &[("name", current_name)]),
+            focus_name: true,
         };
     }
 
@@ -761,10 +776,12 @@ impl EditorUiState {
         }
         if self.modals.save_as_modal.open {
             self.modals.save_as_modal.open = false;
+            self.modals.save_as_modal.focus_name = true;
             return true;
         }
         if self.modals.new_preset_modal.open {
             self.modals.new_preset_modal.open = false;
+            self.modals.new_preset_modal.focus_name = true;
             return true;
         }
         if self.prefs.capturing_keybind.take().is_some() {

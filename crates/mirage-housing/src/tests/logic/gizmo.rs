@@ -739,3 +739,51 @@ fn gizmo_grid_snap_moves_only_the_dragged_axes_and_keeps_spacing() {
     assert_close(moved[0], [0.385, 0.0, 0.0]);
     assert_close(moved[1], [0.615, 1.2, 0.2]);
 }
+
+#[test]
+fn local_oblique_axis_drag_snaps_in_clean_grid_increments() {
+    use std::f32::consts::FRAC_PI_4;
+
+    use crate::editor::document::Transform3D;
+    use crate::editor::gizmo::{GizmoDragInput, solve_gizmo_drag_entries};
+    use crate::editor::transforms::SnapSettings;
+    use crate::housing_scene::ids::ObjectId;
+
+    let origin = Vec3::new(0.13, 0.27, 0.41);
+    let basis = GizmoBasis::new(
+        origin,
+        Some(FRAC_PI_4),
+        origin + Vec3::new(0.0, 5.0, 6.0),
+        1.0,
+    );
+    let initial = [(
+        ObjectId::new(1).expect("non-zero id"),
+        Transform3D {
+            pos: origin.to_array(),
+            rotation_rad: FRAC_PI_4,
+        },
+    )];
+    let target = origin + basis.axes[0] * 0.62;
+    let cam_pos = origin + Vec3::new(0.3, 6.0, 7.0);
+    let ray = PickRay {
+        origin: cam_pos,
+        dir: (target - cam_pos).normalize(),
+    };
+    let input = GizmoDragInput {
+        basis: &basis,
+        initial_transforms: &initial,
+        anchor_scalar: 0.0,
+        anchor_plane_pt: origin,
+        anchor_yaw_vec: Vec3::X,
+    };
+    let snap = SnapSettings {
+        grid_step: Some(0.5),
+        angle_step_deg: None,
+        free_float: false,
+    };
+    let sol =
+        solve_gizmo_drag_entries(&input, GizmoHandle::AxisX, &ray, snap).expect("drag solution");
+    let moved = Vec3::from_array(sol.entries[0].1.pos);
+    let expected = origin + basis.axes[0] * 0.5;
+    assert_close(moved.to_array(), expected.to_array());
+}

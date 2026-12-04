@@ -81,3 +81,28 @@ fn esc_closes_the_controls_sheet_before_other_dialogs() {
     assert!(!state.modals.controls_sheet_open);
     assert!(state.modals.options_modal_open);
 }
+
+#[test]
+fn controls_sheet_subtitle_tracks_active_binding() {
+    use crate::ui::editor::controls_sheet::controls_subtitle;
+
+    let lang = UiLanguage::En;
+    let mut kb = KeyBindings::default();
+    let default_sub = controls_subtitle(&kb, lang);
+    assert!(default_sub.contains("F1"), "{default_sub}");
+    assert!(!default_sub.contains('{'));
+
+    kb.assign(
+        ShortcutAction::ShowControls,
+        KeyCombo::bare(0x71), // VK_F2
+    );
+    let rebound_sub = controls_subtitle(&kb, lang);
+    assert!(rebound_sub.contains("F2"), "{rebound_sub}");
+    assert!(!rebound_sub.contains("F1"), "{rebound_sub}");
+
+    kb.clear_action(ShortcutAction::ShowControls);
+    assert_eq!(
+        controls_subtitle(&kb, lang),
+        lang.t("controls.subtitle_no_key")
+    );
+}

@@ -610,15 +610,7 @@ fn draw_multi_batch_dye_card(
     );
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("inspector.batch_dye"), |ui| {
-            if shared == Some(None) {
-                ui.label(
-                    egui::RichText::new(lang.t("inspector.batch_dye_mixed"))
-                        .small()
-                        .color(theme::GLASS_MUTED),
-                );
-            }
-        });
+        theme::section_header(ui, None, lang.t("inspector.batch_dye"), |_| {});
         ui.add_space(sp::XS + 1.0);
         ui.add_enabled_ui(shared.is_some(), |ui| {
             let dye_env = DyePickerEnv {

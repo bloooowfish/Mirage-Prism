@@ -127,6 +127,16 @@ pub fn split_columns(sections: &[ControlsSection]) -> (Vec<usize>, Vec<usize>) {
     (left, right)
 }
 
+/// Subtitle showing the active `ShowControls` binding when bound.
+pub fn controls_subtitle(keybinds: &KeyBindings, lang: UiLanguage) -> String {
+    let key = keybinds.label(ShortcutAction::ShowControls);
+    if key.is_empty() {
+        lang.t("controls.subtitle_no_key").to_owned()
+    } else {
+        lang.tf("controls.subtitle", &[("key", &key)])
+    }
+}
+
 pub fn draw_controls_sheet(ctx: &egui::Context, state: &mut EditorUiState) {
     if !state.modals.controls_sheet_open {
         return;
@@ -153,7 +163,7 @@ pub fn draw_controls_sheet(ctx: &egui::Context, state: &mut EditorUiState) {
                     .color(GLASS_TEXT),
             );
             ui.label(
-                RichText::new(lang.t("controls.subtitle"))
+                RichText::new(controls_subtitle(&state.prefs.keybinds, lang))
                     .small()
                     .color(GLASS_MUTED),
             );

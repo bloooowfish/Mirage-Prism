@@ -443,7 +443,7 @@ impl EditorRuntime {
         true
     }
 
-    fn open_folder_in_shell(
+    pub(super) fn open_folder_in_shell(
         &self,
         hwnd: HWND,
         directory: &std::path::Path,

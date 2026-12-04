@@ -18,9 +18,13 @@ pub fn draw_modals(
 ) {
     if state.modals.new_preset_modal.open {
         draw_new_preset_modal(ctx, state, data, commands);
+    } else {
+        state.modals.new_preset_modal.focus_name = true;
     }
     if state.modals.save_as_modal.open {
         draw_save_as_modal(ctx, state, commands);
+    } else {
+        state.modals.save_as_modal.focus_name = true;
     }
     if state.modals.unsaved_prompt.is_some() {
         draw_unsaved_modal(ctx, state, data, commands);
@@ -56,16 +60,13 @@ fn show_dialog<R>(
         .inner
 }
 
-/// Keeps keyboard focus in a dialog's name field (so typing works as soon as
-/// the dialog opens) and reports Enter pressed inside it as "confirm".
-fn autofocus_and_enter(ui: &egui::Ui, resp: &egui::Response) -> bool {
-    // Check Enter first: a single-line field gives up focus on Enter, and
-    // grabbing it back before this check would hide that.
-    let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if !submitted && ui.memory(|m| m.focused().is_none()) {
+/// Focuses a dialog's name field once on open (so typing works immediately without
+/// fighting Esc or other controls) and reports Enter pressed inside it as "confirm".
+fn autofocus_and_enter(ui: &egui::Ui, resp: &egui::Response, focus_pending: &mut bool) -> bool {
+    if std::mem::take(focus_pending) {
         resp.request_focus();
     }
-    submitted
+    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 /// Explains a greyed-out confirm button. `toned_button` only drops the click
@@ -104,7 +105,11 @@ fn draw_new_preset_modal(
                         egui::TextEdit::singleline(&mut state.modals.new_preset_modal.name)
                             .desired_width(210.0),
                     );
-                    submit_by_enter = autofocus_and_enter(ui, &name_resp);
+                    submit_by_enter = autofocus_and_enter(
+                        ui,
+                        &name_resp,
+                        &mut state.modals.new_preset_modal.focus_name,
+                    );
                     ui.end_row();
 
                     ui.label(lang.t("presets.new_modal_size"));
@@ -282,7 +287,8 @@ fn draw_save_as_modal(
                 egui::TextEdit::singleline(&mut state.modals.save_as_modal.name)
                     .desired_width(280.0),
             );
-            let submit_by_enter = autofocus_and_enter(ui, &name_resp);
+            let submit_by_enter =
+                autofocus_and_enter(ui, &name_resp, &mut state.modals.save_as_modal.focus_name);
             ui.add_space(theme::sp::L);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

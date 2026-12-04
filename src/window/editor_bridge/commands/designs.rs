@@ -133,6 +133,7 @@ impl EditorRuntime {
                 }
             },
             DesignCmd::ArmDesignGhost(id) => self.arm_design_ghost(id, env),
+            DesignCmd::OpenDesignTrashFolder => self.open_design_trash_folder(env.hwnd),
         }
     }
 
@@ -305,6 +306,34 @@ impl EditorRuntime {
             Err(err) => {
                 self.show_toast(lang.tf("cmd.design_load_failed", &[("error", &err.to_string())]));
             }
+        }
+    }
+
+    fn open_design_trash_folder(&mut self, hwnd: HWND) {
+        let dir = self.library.design_repo.trash_dir();
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = "open_design_trash_folder",
+                os_error = err.raw_os_error(),
+                io_kind = ?err.kind(),
+                "Could not prepare designs trash folder"
+            );
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.design_trash_open_failed"),
+            );
+            return;
+        }
+        if !self.open_folder_in_shell(hwnd, &dir, "open_design_trash_folder") {
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.design_trash_open_failed"),
+            );
         }
     }
 }

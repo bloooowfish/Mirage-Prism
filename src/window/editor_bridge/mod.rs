@@ -266,6 +266,10 @@ impl EditorRuntime {
         self.toasts.active(Instant::now())
     }
 
+    pub(super) fn active_toast_id(&self) -> Option<u64> {
+        self.toasts.active_id(Instant::now())
+    }
+
     pub(super) fn next_toast_remaining(&self) -> Option<Duration> {
         self.toasts.remaining(Instant::now())
     }

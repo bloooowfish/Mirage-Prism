@@ -304,7 +304,7 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
         previous_window: (false, None),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,

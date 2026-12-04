@@ -264,7 +264,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
         previous_window: (false, None),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,

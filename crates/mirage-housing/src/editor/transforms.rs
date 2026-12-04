@@ -123,8 +123,14 @@ pub fn snap_axis_offset(origin: Vec3, axis: Vec3, raw: f32, step: Option<f32>) -
     let Some(s) = step.filter(|s| s.is_finite() && *s > 1e-6) else {
         return raw;
     };
-    let base = origin.dot(axis);
-    snap_scalar(base + raw, s) - base
+    // World/cardinal axes align the gizmo origin onto the world grid; oblique
+    // rotated local axes step in clean grid_step increments from the drag start.
+    if axis.abs().max_element() >= 1.0 - 1e-4 {
+        let base = origin.dot(axis);
+        snap_scalar(base + raw, s) - base
+    } else {
+        snap_scalar(raw, s)
+    }
 }
 
 pub fn snap_yaw(rad: f32, angle_step_deg: Option<f32>) -> f32 {

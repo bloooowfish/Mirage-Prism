@@ -490,7 +490,7 @@ impl EditorRuntime {
     }
 
     pub(in crate::window) fn frame_objects(
-        &self,
+        &mut self,
         ids: &[ObjectId],
         renderer: &Renderer,
         camera: &mut Camera,
@@ -529,6 +529,7 @@ impl EditorRuntime {
         let half_sin = (camera.fov_y_rad * 0.5).sin().max(0.2);
         let dist = (radius / half_sin * 1.35).clamp(1.2, 40.0);
         camera.pos = center - camera.forward() * dist;
+        self.viewport.arbitrator.note_camera_moved();
     }
 }
 

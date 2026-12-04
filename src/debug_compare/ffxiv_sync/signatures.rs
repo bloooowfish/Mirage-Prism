@@ -307,29 +307,10 @@ pub fn scan_aob(haystack: &[u8], pattern: &[Option<u8>]) -> Option<usize> {
     None
 }
 
-#[cfg(test)]
-pub fn count_aob_matches(haystack: &[u8], pattern: &[Option<u8>]) -> usize {
-    if pattern.is_empty() || haystack.len() < pattern.len() {
-        return 0;
-    }
-    let mut count = 0usize;
-    let mut start = 0usize;
-    while let Some(rel) = scan_aob(&haystack[start..], pattern) {
-        count += 1;
-        start += rel + 1;
-        if start >= haystack.len() {
-            break;
-        }
-    }
-    count
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PeSectionSpan {
     pub virtual_address: u32,
     pub virtual_size: u32,
-    pub raw_offset: u32,
-    pub raw_size: u32,
 }
 
 pub(super) fn parse_pe_text_span(pe_header: &[u8]) -> Option<PeSectionSpan> {
@@ -356,8 +337,6 @@ pub(super) fn parse_pe_text_span(pe_header: &[u8]) -> Option<PeSectionSpan> {
         let name = &pe_header[off..off + 8];
         let virtual_size = read_u32_le(pe_header, off + 8)?;
         let virtual_address = read_u32_le(pe_header, off + 12)?;
-        let raw_size = read_u32_le(pe_header, off + 16)?;
-        let raw_offset = read_u32_le(pe_header, off + 20)?;
         let characteristics = read_u32_le(pe_header, off + 36)?;
         if virtual_size < 16 {
             continue;
@@ -365,8 +344,6 @@ pub(super) fn parse_pe_text_span(pe_header: &[u8]) -> Option<PeSectionSpan> {
         let span = PeSectionSpan {
             virtual_address,
             virtual_size: virtual_size.min(64 * 1024 * 1024),
-            raw_offset,
-            raw_size,
         };
         if name == b".text\0\0\0" {
             return Some(span);
@@ -400,26 +377,4 @@ pub fn resolve_rip_relative_rva(
 pub fn resolve_signature_in_slice(slice: &[u8], base_rva: u32, sig: AobSignature) -> Option<u32> {
     let hit = scan_aob(slice, sig.pattern)?;
     resolve_rip_relative_rva(slice, base_rva, hit, sig.disp_offset, sig.insn_len)
-}
-
-pub fn resolve_ffxiv_rvas_from_pe_bytes(exe_bytes: &[u8]) -> Option<FfxivResolvedRvas> {
-    let header_len = exe_bytes.len().min(0x1000);
-    let span = parse_pe_text_span(&exe_bytes[..header_len])?;
-    let raw_start = span.raw_offset as usize;
-    let raw_len = span.raw_size.min(span.virtual_size) as usize;
-    let text = exe_bytes.get(raw_start..raw_start.checked_add(raw_len)?)?;
-    let mut partial = PartialResolvedRvas::default();
-    partial.scan_chunk(text, span.virtual_address);
-    partial.finalize()
-}
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "available to the offline camera-signature regression"
-    )
-)]
-pub fn resolve_cam_mgr_rva_from_pe_bytes(exe_bytes: &[u8]) -> Option<u32> {
-    resolve_ffxiv_rvas_from_pe_bytes(exe_bytes).map(|r| r.cam_mgr)
 }

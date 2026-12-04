@@ -101,7 +101,7 @@ struct WindowState {
     previous_window: (bool, Option<(u32, u32)>),
     settings_save_now: bool,
     last_title: String,
-    had_toast_last_frame: bool,
+    last_toast_id: Option<u64>,
     force_redraw: bool,
     screenshot_requested: bool,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -329,7 +329,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         previous_window: (window.is_borderless(), window.windowed_client_size()),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -452,7 +452,7 @@ fn run_event_loop(
         })? {
             continue;
         }
-        state.had_toast_last_frame = state.editor.active_toast().is_some();
+        state.last_toast_id = state.editor.active_toast_id();
         persist_frame_settings(state, window);
         if state.quit || window.messages.closing.get() {
             break;
@@ -490,15 +490,14 @@ fn should_redraw_frame(
     input_or_scene_activity: bool,
 ) -> bool {
     let forced = std::mem::take(&mut state.force_redraw);
-    let toast_now = state.editor.active_toast().is_some();
-    let toast_expired = state.had_toast_last_frame && !toast_now;
+    let toast_changed = state.last_toast_id != state.editor.active_toast_id();
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let compare_active = state.pair_capture_requested || state.debug_compare.is_sync_enabled();
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let compare_active = false;
     input_or_scene_activity
         || forced
-        || toast_expired
+        || toast_changed
         || state.screenshot_requested
         || compare_active
         || state.editor.has_pending_async_work()

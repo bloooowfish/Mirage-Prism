@@ -78,25 +78,46 @@ pub fn stain_display_name(stain_id: u8, catalog: Option<&HousingCatalog>) -> Str
     stain_display_name_for(UiLanguage::Ko, stain_id, catalog)
 }
 
-fn stain_trigger_tooltip(lang: UiLanguage, stain_id: u8, name: &str) -> String {
-    if stain_id != 0 {
-        let hint = lang.t("dye.trigger_hint_clear");
-        format!("{name} (#{stain_id}) — {hint}")
-    } else {
-        let hint = lang.t("dye.trigger_hint_pick");
-        format!("{name} — {hint}")
+pub(crate) fn stain_trigger_tooltip(
+    lang: UiLanguage,
+    stain: Option<u8>,
+    name: &str,
+    clear_on_secondary_click: bool,
+) -> String {
+    match stain {
+        Some(id) if id != 0 && clear_on_secondary_click => {
+            let hint = lang.t("dye.trigger_hint_clear");
+            format!("{name} (#{id}) — {hint}")
+        }
+        Some(id) if id != 0 => {
+            let hint = lang.t("dye.trigger_hint_pick");
+            format!("{name} (#{id}) — {hint}")
+        }
+        _ => {
+            let hint = lang.t("dye.trigger_hint_pick");
+            format!("{name} — {hint}")
+        }
     }
 }
 
 fn attach_lazy_trigger_tooltip(
     resp: egui::Response,
     lang: UiLanguage,
-    stain_id: u8,
+    stain: Option<u8>,
     catalog: Option<&HousingCatalog>,
+    clear_on_secondary_click: bool,
 ) -> egui::Response {
-    resp.on_hover_ui(|ui| {
-        let name = stain_display_name_cow(lang, stain_id, catalog);
-        ui.label(stain_trigger_tooltip(lang, stain_id, name.as_ref()));
+    resp.on_hover_ui(move |ui| {
+        let name = match stain {
+            Some(id) => stain_display_name_cow(lang, id, catalog),
+            None => Cow::Borrowed(lang.t("inspector.batch_dye_mixed")),
+        };
+        ui.label(stain_trigger_tooltip(
+            lang,
+            stain,
+            name.as_ref(),
+            clear_on_secondary_click,
+        ));
     })
 }
 
@@ -110,7 +131,7 @@ pub fn draw_stain_swatch_popover(
     env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
     let lang = state.prefs.ui_lang;
-    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
+    let btn_resp = draw_stain_trigger_button(ui, Some(current_stain), env.catalog, lang, true);
     handle_stain_popover(
         ui,
         StainPopoverSpec {
@@ -135,7 +156,7 @@ pub fn shared_stain(stains: impl IntoIterator<Item = u8>) -> Option<Option<u8>> 
 
 /// Batch variant of [`draw_stain_swatch_popover`] for multi-selection: the
 /// trigger shows `shared_stain` (the dye every selected item already has, or
-/// "No Dye" when they differ) and right-click does not clear the whole
+/// "Mixed" when they differ) and right-click does not clear the whole
 /// selection; clearing stays an explicit pick inside the palette.
 pub fn draw_batch_stain_swatch_popover(
     ui: &mut egui::Ui,
@@ -146,7 +167,7 @@ pub fn draw_batch_stain_swatch_popover(
 ) -> Option<u8> {
     let lang = state.prefs.ui_lang;
     let current_stain = shared_stain.unwrap_or(0);
-    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
+    let btn_resp = draw_stain_trigger_button(ui, shared_stain, env.catalog, lang, false);
     handle_stain_popover(
         ui,
         StainPopoverSpec {
@@ -203,11 +224,16 @@ pub(super) fn dye_swatch_size_for(font_size_px: f32) -> f32 {
 
 fn draw_stain_trigger_button(
     ui: &mut egui::Ui,
-    stain_id: u8,
+    stain: Option<u8>,
     catalog: Option<&HousingCatalog>,
     lang: UiLanguage,
+    clear_on_secondary_click: bool,
 ) -> egui::Response {
-    let name = stain_display_name_cow(lang, stain_id, catalog);
+    let swatch_id = stain.unwrap_or(0);
+    let name = match stain {
+        Some(id) => stain_display_name_cow(lang, id, catalog),
+        None => Cow::Borrowed(lang.t("inspector.batch_dye_mixed")),
+    };
     let font_sz = active_body_font_size(ui);
     let btn_h = theme::control_h(ui);
     let desired = Vec2::new(ui.available_width().max(48.0), btn_h);
@@ -232,7 +258,7 @@ fn draw_stain_trigger_button(
         ),
         Vec2::splat(swatch_side),
     );
-    paint_swatch_box(painter, swatch_rect, stain_id, catalog, false);
+    paint_swatch_box(painter, swatch_rect, swatch_id, catalog, false);
 
     let chevron_side = (font_sz * 0.72).clamp(9.0, 15.0);
     let chevron_center = Pos2::new(
@@ -261,13 +287,13 @@ fn draw_stain_trigger_button(
         egui::Align2::LEFT_CENTER,
         name.as_ref(),
         FontId::proportional(font_sz),
-        if stain_id == 0 {
+        if stain.is_none_or(|id| id == 0) {
             theme::GLASS_MUTED
         } else {
             theme::GLASS_TEXT
         },
     );
-    attach_lazy_trigger_tooltip(resp, lang, stain_id, catalog)
+    attach_lazy_trigger_tooltip(resp, lang, stain, catalog, clear_on_secondary_click)
 }
 
 fn draw_stain_square_button(
@@ -284,5 +310,5 @@ fn draw_stain_square_button(
         false,
         side.max(theme::control_h(ui)),
     );
-    attach_lazy_trigger_tooltip(resp, lang, stain_id, catalog)
+    attach_lazy_trigger_tooltip(resp, lang, Some(stain_id), catalog, true)
 }

@@ -1,6 +1,4 @@
 mod catalog;
-#[cfg(any(debug_assertions, feature = "debug-compare"))]
-mod client;
 mod decal_budget_gpu;
 mod effect_delta_parity;
 mod effect_origin;

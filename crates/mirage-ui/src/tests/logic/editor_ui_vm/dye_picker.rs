@@ -546,3 +546,52 @@ fn batch_dye_trigger_ignores_right_click_and_reports_shared_stain() {
     );
     assert_eq!(picked, None);
 }
+
+#[test]
+fn batch_dye_trigger_tooltip_omits_right_click_clear_and_renders_mixed_label() {
+    use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, stain_trigger_tooltip};
+
+    let lang = UiLanguage::En;
+    let single_tip = stain_trigger_tooltip(lang, Some(17), "Soot Black", true);
+    let batch_tip = stain_trigger_tooltip(lang, Some(17), "Soot Black", false);
+    assert!(single_tip.contains(lang.t("dye.trigger_hint_clear")));
+    assert!(!batch_tip.contains(lang.t("dye.trigger_hint_clear")));
+    assert!(batch_tip.contains(lang.t("dye.trigger_hint_pick")));
+
+    let mixed_tip = stain_trigger_tooltip(lang, None, lang.t("inspector.batch_dye_mixed"), false);
+    assert!(mixed_tip.contains(lang.t("inspector.batch_dye_mixed")));
+    assert!(!mixed_tip.contains(lang.t("dye.trigger_hint_clear")));
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = lang;
+    let dye_env = DyePickerEnv { catalog: None };
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let _ = draw_batch_stain_swatch_popover(
+                    ui,
+                    "test_batch_mixed",
+                    None,
+                    &mut ui_state,
+                    &dye_env,
+                );
+            });
+        },
+    );
+    let texts = collect_rendered_texts(&out.shapes);
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "Mixed"),
+        "expected Mixed label on trigger button, got {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|(t, _, _)| t == lang.t("dye.no_dye")),
+        "mixed trigger must not display No Dye"
+    );
+}

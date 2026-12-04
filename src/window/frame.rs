@@ -72,11 +72,12 @@ pub(super) fn update_input(
         ctrl: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0),
         alt: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0),
     };
+    let dialog_open = state.editor.ui_state.has_open_modal();
     let allows_wasd = state
         .editor
         .viewport
         .arbitrator
-        .allows_camera_wasd(state.ui.wants_keyboard(), mods);
+        .allows_camera_wasd(state.ui.wants_keyboard() || dialog_open, mods);
 
     if allow_manual_cam && state.window_active && allows_wasd {
         let is_exterior =

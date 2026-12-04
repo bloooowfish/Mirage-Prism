@@ -74,7 +74,7 @@ fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences()
         previous_window: (false, None),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,

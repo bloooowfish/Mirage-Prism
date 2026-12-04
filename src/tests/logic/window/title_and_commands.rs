@@ -394,23 +394,32 @@ fn shortcut_command_helpers_build_expected_ui_commands() {
 
 #[test]
 fn tab_and_space_reach_dialogs_but_stay_viewport_keys_otherwise() {
+    use crate::editor::arbitration::{InputArbitrator, KeyMods, WorkspaceMode};
     use crate::window::{dialog_owns_key, ui_nav_key_blocked};
     const TAB: u16 = 0x09;
     const SPACE: u16 = 0x20;
+    const DELETE: u16 = 0x2E;
     const KEY_A: u16 = 0x41;
 
     // No dialog, no text field: Tab toggles the HUD, Space flies up.
     assert!(ui_nav_key_blocked(TAB, false, false));
     assert!(ui_nav_key_blocked(SPACE, false, false));
     assert!(!dialog_owns_key(TAB, false));
+    assert!(!dialog_owns_key(DELETE, false));
 
-    // Dialog open: both go to the UI and never run shortcuts.
-    for key in [TAB, SPACE] {
-        assert!(!ui_nav_key_blocked(key, false, true));
+    // Dialog open: Tab/Space reach the UI, and all scene/editor hotkeys are owned by the dialog.
+    for key in [TAB, SPACE, DELETE, KEY_A] {
         assert!(dialog_owns_key(key, true));
     }
-    // A focused text field always gets them; other keys are unaffected.
+    for key in [TAB, SPACE] {
+        assert!(!ui_nav_key_blocked(key, false, true));
+    }
+    // A focused text field always gets them; other keys are unaffected when no dialog is open.
     assert!(!ui_nav_key_blocked(TAB, true, false));
     assert!(!ui_nav_key_blocked(KEY_A, false, false));
-    assert!(!dialog_owns_key(KEY_A, true));
+    assert!(!dialog_owns_key(KEY_A, false));
+
+    // When a dialog is open (passed as ui_wants_keyboard || dialog_open), WASD/Space flight stays blocked.
+    let arb = InputArbitrator::new(WorkspaceMode::Edit);
+    assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
 }

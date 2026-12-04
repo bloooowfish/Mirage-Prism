@@ -128,6 +128,7 @@ pub enum DesignCmd {
     RenameCustomDesign { id: PresetId, new_name: String },
     DeleteCustomDesign(PresetId),
     ArmDesignGhost(PresetId),
+    OpenDesignTrashFolder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

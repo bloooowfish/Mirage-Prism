@@ -175,6 +175,14 @@ impl UiOverlay {
         true
     }
 
+    pub fn clear_focus(&mut self) {
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         self.input.move_to([x, y], self.pixels_per_point);
     }

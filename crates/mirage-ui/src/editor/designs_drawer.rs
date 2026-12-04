@@ -198,7 +198,9 @@ fn draw_designs_toolbar(
 
     let mut submit_save = false;
     let mut trigger_import = false;
-    let stacked = avail_w < measured_save_w + measured_import_w + 320.0;
+    let mut trigger_open_trash = false;
+    let trash_slot = ctrl_h + theme::sp::M;
+    let stacked = avail_w < measured_save_w + measured_import_w + trash_slot + 320.0;
 
     ui.scope(|ui| {
         theme::apply_recessed_input_visuals(ui);
@@ -226,7 +228,8 @@ fn draw_designs_toolbar(
                     ui.set_max_width(avail_w);
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let import_w = measured_import_w.min((avail_w * 0.38).max(70.0));
-                    let search_w = (avail_w - import_w - theme::sp::XL - theme::sp::M).max(80.0);
+                    let search_w =
+                        (avail_w - import_w - trash_slot - theme::sp::XL - theme::sp::M).max(80.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut state.designs.search)
                             .desired_width(search_w)
@@ -234,6 +237,9 @@ fn draw_designs_toolbar(
                     );
                     if draw_import_design_button(ui, import_lbl, lang).clicked() {
                         trigger_import = true;
+                    }
+                    if draw_design_trash_button(ui, lang).clicked() {
+                        trigger_open_trash = true;
                     }
                 },
             );
@@ -244,9 +250,15 @@ fn draw_designs_toolbar(
                 |ui| {
                     ui.set_max_width(avail_w);
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
-                    let search_w = ((avail_w - measured_save_w - measured_import_w) * 0.34)
+                    let search_w = ((avail_w - measured_save_w - measured_import_w - trash_slot)
+                        * 0.34)
                         .clamp(110.0, 190.0);
-                    let name_w = (avail_w - measured_save_w - measured_import_w - search_w - 48.0)
+                    let name_w = (avail_w
+                        - measured_save_w
+                        - measured_import_w
+                        - trash_slot
+                        - search_w
+                        - 48.0)
                         .max(100.0);
                     submit_save = draw_new_design_input(ui, state, name_w, name_hint, sel_count);
                     if draw_save_selection_button(ui, &save_lbl, sel_count > 0, lang).clicked() {
@@ -254,6 +266,9 @@ fn draw_designs_toolbar(
                     }
                     if draw_import_design_button(ui, import_lbl, lang).clicked() {
                         trigger_import = true;
+                    }
+                    if draw_design_trash_button(ui, lang).clicked() {
+                        trigger_open_trash = true;
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut state.designs.search)
@@ -273,11 +288,24 @@ fn draw_designs_toolbar(
     if trigger_import {
         commands.push(DesignCmd::ImportCustomDesigns.into());
     }
+    if trigger_open_trash {
+        commands.push(DesignCmd::OpenDesignTrashFolder.into());
+    }
 }
 
 fn draw_import_design_button(ui: &mut egui::Ui, label: &str, lang: UiLanguage) -> egui::Response {
     theme::toned_button(ui, label, ButtonTone::Secondary, false, true)
         .on_hover_text(lang.t("designs.import_tip"))
+}
+
+fn draw_design_trash_button(ui: &mut egui::Ui, lang: UiLanguage) -> egui::Response {
+    theme::icon_btn(
+        ui,
+        IconKind::Trash,
+        ButtonTone::Ghost,
+        true,
+        lang.t("designs.open_trash_tip"),
+    )
 }
 
 fn draw_new_design_input(

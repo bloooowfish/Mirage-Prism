@@ -302,7 +302,7 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
         previous_window: (false, None),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,

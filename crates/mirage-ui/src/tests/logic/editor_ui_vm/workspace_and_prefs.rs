@@ -794,6 +794,83 @@ fn save_as_dialog_focuses_name_and_confirms_with_enter() {
 }
 
 #[test]
+fn save_as_dialog_releases_focus_on_esc_and_refocuses_when_reopened() {
+    let (_tmp, repo, session) = setup_test_session("save_as_esc_focus");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::En;
+    ui_state.open_save_as_modal("Garden Cafe");
+
+    let mut run_ui = |events: Vec<egui::Event>, ui_state: &mut EditorUiState| {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::editor::app_modals::draw_modals(egui_ctx, ui_state, &data, &mut cmds);
+            },
+        );
+        ctx.memory(|m| m.focused().is_some())
+    };
+
+    let _ = run_ui(Vec::new(), &mut ui_state);
+    assert!(run_ui(Vec::new(), &mut ui_state));
+
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_ui(vec![esc], &mut ui_state);
+    assert!(
+        !run_ui(Vec::new(), &mut ui_state),
+        "Esc should blur the name field without autofocus grabbing it back"
+    );
+
+    assert!(ui_state.dismiss_top_modal());
+    assert!(!ui_state.modals.save_as_modal.open);
+    ui_state.open_save_as_modal("Garden Cafe");
+    let _ = run_ui(Vec::new(), &mut ui_state);
+    assert!(
+        run_ui(Vec::new(), &mut ui_state),
+        "reopening the dialog should focus the name field again"
+    );
+}
+
+#[test]
 fn coach_lines_follow_rebound_and_unbound_keys() {
     use crate::keybinds::{KeyBindings, KeyCombo, ShortcutAction};
     use crate::ui::editor::coach_card::{coach_lines, move_keys_label};
