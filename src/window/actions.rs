@@ -25,6 +25,19 @@ use crate::ui::editor::{
     TransformCmd, WorkspaceCmd,
 };
 
+/// Tab and Space normally belong to the viewport (HUD toggle, camera up), so
+/// they are kept from the UI unless a text field has focus. Inside a dialog
+/// they move focus and press buttons instead.
+pub(crate) fn ui_nav_key_blocked(vk: u16, ui_wants_keyboard: bool, dialog_open: bool) -> bool {
+    !ui_wants_keyboard && !dialog_open && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB)
+}
+
+/// Whether a key press may run an editor shortcut. While a dialog is open,
+/// Tab and Space are left to the dialog.
+pub(crate) fn dialog_owns_key(vk: u16, dialog_open: bool) -> bool {
+    dialog_open && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB)
+}
+
 pub(crate) fn select_all_command(ids: Vec<ObjectId>) -> EditorUiCommand {
     EditorUiCommand::Selection(SelectionCmd::SelectObjects {
         ids,
@@ -78,9 +91,8 @@ pub(super) fn apply(
             if down && ctrl && !alt && ui_wants_keyboard {
                 synthesize_text_clipboard(state, window.hwnd, vk);
             }
-            let block_ui_nav_key =
-                !ui_wants_keyboard && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB);
-            if !block_ui_nav_key {
+            let dialog_open = state.editor.ui_state.has_open_modal();
+            if !ui_nav_key_blocked(vk, ui_wants_keyboard, dialog_open) {
                 state.ui.on_key(vk, down, repeat);
             }
             if down {
@@ -398,7 +410,7 @@ fn hotkey(
     repeat: bool,
     mods: KeyMods,
 ) {
-    if state.ui.wants_keyboard() {
+    if state.ui.wants_keyboard() || dialog_owns_key(vk.0, state.editor.ui_state.has_open_modal()) {
         return;
     }
     if handle_atmosphere_hotkey(state, renderer, assets, vk, repeat, mods) {
@@ -502,7 +514,7 @@ fn handle_view_mode_hotkey(
     mods: KeyMods,
 ) -> bool {
     if vk == VK_ESCAPE {
-        if state.editor.cancel_pending_preset() {
+        if state.editor.ui_state.dismiss_top_modal() || state.editor.cancel_pending_preset() {
             return true;
         }
         let mut env = make_viewport_env(state, window, renderer, assets);

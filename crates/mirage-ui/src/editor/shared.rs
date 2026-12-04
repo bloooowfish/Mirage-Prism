@@ -128,12 +128,14 @@ pub(crate) fn relative_age_text(lang: UiLanguage, age_secs: u64) -> String {
     lang.tf(key, &[("n", &n.to_string())])
 }
 
-pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
+/// Compact size badge. S/M/L are the game's own plot size codes in every
+/// client language; the apartment badge is translated.
+pub(crate) fn house_size_short(lang: UiLanguage, size: HouseSize) -> &'static str {
     match size {
         HouseSize::Small => "S",
         HouseSize::Medium => "M",
         HouseSize::Large => "L",
-        HouseSize::Apartment | HouseSize::FcRoom => "Apt",
+        HouseSize::Apartment | HouseSize::FcRoom => lang.t("house_size.short_apartment"),
     }
 }
 

@@ -68,6 +68,16 @@ fn autofocus_and_enter(ui: &egui::Ui, resp: &egui::Response) -> bool {
     submitted
 }
 
+/// Explains a greyed-out confirm button. `toned_button` only drops the click
+/// sense when disabled, so a normal hover tooltip still shows.
+fn name_required_tip(resp: egui::Response, valid: bool, lang: UiLanguage) -> egui::Response {
+    if valid {
+        resp
+    } else {
+        resp.on_hover_text(lang.t("presets.name_required"))
+    }
+}
+
 fn draw_new_preset_modal(
     ctx: &egui::Context,
     state: &mut EditorUiState,
@@ -168,12 +178,16 @@ fn draw_new_preset_modal(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let valid = !state.modals.new_preset_modal.name.trim().is_empty();
-                    let create_clicked = theme::toned_button(
-                        ui,
-                        lang.t("presets.create"),
-                        ButtonTone::Primary,
-                        false,
+                    let create_clicked = name_required_tip(
+                        theme::toned_button(
+                            ui,
+                            lang.t("presets.create"),
+                            ButtonTone::Primary,
+                            false,
+                            valid,
+                        ),
                         valid,
+                        lang,
                     )
                     .clicked();
                     if valid && (create_clicked || submit_by_enter) {
@@ -274,12 +288,16 @@ fn draw_save_as_modal(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let valid = !state.modals.save_as_modal.name.trim().is_empty();
-                    let save_clicked = theme::toned_button(
-                        ui,
-                        lang.t("presets.save"),
-                        ButtonTone::Primary,
-                        false,
+                    let save_clicked = name_required_tip(
+                        theme::toned_button(
+                            ui,
+                            lang.t("presets.save"),
+                            ButtonTone::Primary,
+                            false,
+                            valid,
+                        ),
                         valid,
+                        lang,
                     )
                     .clicked();
                     if valid && (save_clicked || submit_by_enter) {

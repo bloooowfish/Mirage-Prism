@@ -374,6 +374,7 @@ fn draw_multi_align_rows(
     let mid_tip = lang.t("inspector.align_mid_tip");
     let max_tip = lang.t("inspector.align_max_tip");
     let align_prefix = lang.t("inspector.align_axis_prefix");
+    let align_reason = lang.t("inspector.align_needs_two");
     ui.add_enabled_ui(editable_count >= 2, |ui| {
         for (axis_char, color, axis) in [
             ("X", AXIS_X, Axis::X),
@@ -396,6 +397,7 @@ fn draw_multi_align_rows(
                 ] {
                     if theme::toned_button(ui, text, ButtonTone::Secondary, false, true)
                         .on_hover_text(tip)
+                        .on_disabled_hover_text(align_reason)
                         .clicked()
                     {
                         commands.push(TransformCmd::AlignSelected { axis, mode }.into());
@@ -442,7 +444,11 @@ fn draw_multi_align_distribute_mirror_card(
                         lang.t("inspector.distribute_label"),
                         GLASS_MUTED,
                     );
-                    let dist_tip = lang.t("inspector.distribute_tip");
+                    let dist_tip = if editable_count >= 3 {
+                        lang.t("inspector.distribute_tip")
+                    } else {
+                        lang.t("inspector.distribute_needs_three")
+                    };
                     for (lbl, color, axis) in [
                         ("X", AXIS_X, Axis::X),
                         ("Y", AXIS_Y, Axis::Y),
@@ -479,6 +485,7 @@ fn draw_multi_align_distribute_mirror_card(
                     ] {
                         if theme::toned_button(ui, lbl, ButtonTone::Secondary, false, true)
                             .on_hover_text(tip)
+                            .on_disabled_hover_text(lang.t("inspector.all_selected_locked"))
                             .clicked()
                         {
                             commands.push(

@@ -735,7 +735,8 @@ impl EditorUiState {
     }
 
     pub fn has_open_modal(&self) -> bool {
-        self.modals.unsaved_prompt.is_some()
+        self.modals.controls_sheet_open
+            || self.modals.unsaved_prompt.is_some()
             || self.modals.pending_size_change.is_some()
             || self.modals.quit_confirm_open
             || self.modals.options_modal_open

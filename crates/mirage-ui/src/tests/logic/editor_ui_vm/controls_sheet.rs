@@ -71,8 +71,12 @@ fn controls_sheet_columns_keep_order_and_balance_rows() {
 #[test]
 fn esc_closes_the_controls_sheet_before_other_dialogs() {
     let mut state = EditorUiState::new();
-    state.modals.options_modal_open = true;
     state.modals.controls_sheet_open = true;
+    assert!(
+        state.has_open_modal(),
+        "the sheet must count as a dialog so Esc and Tab reach it"
+    );
+    state.modals.options_modal_open = true;
     assert!(state.dismiss_top_modal());
     assert!(!state.modals.controls_sheet_open);
     assert!(state.modals.options_modal_open);

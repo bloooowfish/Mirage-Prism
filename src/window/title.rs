@@ -1,16 +1,18 @@
 use super::WindowState;
 use super::arbitration::WorkspaceMode;
+use crate::i18n::UiLanguage;
 use crate::renderer::Renderer;
 
 pub(crate) fn format_clean_title(
     preset_name: &str,
     is_dirty: bool,
     workspace_mode: WorkspaceMode,
+    lang: UiLanguage,
 ) -> String {
     let dirty_mark = if is_dirty { "*" } else { "" };
     let hud_tag = match workspace_mode {
-        WorkspaceMode::Edit => "",
-        WorkspaceMode::View => " [HUD OFF]",
+        WorkspaceMode::Edit => String::new(),
+        WorkspaceMode::View => format!(" [{}]", lang.t("title.hud_hidden")),
     };
     format!("Mirage Prism — {preset_name}{dirty_mark}{hud_tag}")
 }
@@ -44,7 +46,8 @@ pub(crate) fn format_debug_title(
     workspace_mode: WorkspaceMode,
     t: &TitleTelemetry,
 ) -> String {
-    let clean = format_clean_title(preset_name, is_dirty, workspace_mode);
+    // Developer telemetry title stays in English.
+    let clean = format_clean_title(preset_name, is_dirty, workspace_mode, UiLanguage::En);
     let mode_name = debug_mode_name(t.debug_mode);
     let et_total_min = (t.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32;
     let et_h = (et_total_min / 60) % 24;
@@ -105,6 +108,7 @@ pub(super) fn format_title(
         &state.editor.session.document.meta.name,
         state.editor.session.is_dirty(),
         state.editor.viewport.arbitrator.mode(),
+        state.editor.ui_state.prefs.ui_lang,
     )
 }
 

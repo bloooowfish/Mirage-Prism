@@ -39,7 +39,9 @@ use crate::ui::editor::clamp_font_size;
 use crate::ui::{UiOverlay, WindowCommand};
 
 #[cfg(test)]
-pub(crate) use self::actions::{rotate_shortcut_command, select_all_command};
+pub(crate) use self::actions::{
+    dialog_owns_key, rotate_shortcut_command, select_all_command, ui_nav_key_blocked,
+};
 use self::editor_bridge::EditorRuntime;
 #[cfg(test)]
 pub(crate) use self::editor_bridge::{

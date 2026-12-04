@@ -386,22 +386,22 @@ fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
         (None, all_lbl, ""),
         (
             Some(HouseSize::Small),
-            house_size_short(HouseSize::Small),
+            house_size_short(lang, HouseSize::Small),
             house_size_label(lang, HouseSize::Small),
         ),
         (
             Some(HouseSize::Medium),
-            house_size_short(HouseSize::Medium),
+            house_size_short(lang, HouseSize::Medium),
             house_size_label(lang, HouseSize::Medium),
         ),
         (
             Some(HouseSize::Large),
-            house_size_short(HouseSize::Large),
+            house_size_short(lang, HouseSize::Large),
             house_size_label(lang, HouseSize::Large),
         ),
         (
             Some(HouseSize::Apartment),
-            house_size_short(HouseSize::Apartment),
+            house_size_short(lang, HouseSize::Apartment),
             house_size_label(lang, HouseSize::Apartment),
         ),
     ];
