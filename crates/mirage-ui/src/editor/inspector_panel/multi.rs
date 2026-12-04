@@ -15,7 +15,7 @@ use super::super::theme::{
 };
 use super::super::{
     ActiveMultiDrag, AppearanceCmd, EditorUiCommand, EditorUiContext, EditorUiState, SelectionCmd,
-    TransformCmd, panel_font_size_px,
+    TransformCmd,
 };
 use super::stepper::{
     TransformTableSpec, draw_axis_prefixed_label, draw_axis_toned_button, draw_fixed_label,
@@ -427,9 +427,23 @@ fn draw_multi_align_distribute_mirror_card(
         .default_open(false)
         .show(ui, |ui| {
             ui.add_space(sp::S);
-            let panel_px = panel_font_size_px(state.prefs.font_size_px);
             let row_h = theme::control_h(ui);
-            let label_w = (panel_px * 3.8).round().clamp(46.0, 68.0);
+            let align_prefix = lang.t("inspector.align_axis_prefix");
+            let align_x = format!("{align_prefix}X");
+            let align_y = format!("{align_prefix}Y");
+            let align_z = format!("{align_prefix}Z");
+            let label_w = (theme::measure_max_label_width(
+                ui,
+                &[
+                    align_x.as_str(),
+                    align_y.as_str(),
+                    align_z.as_str(),
+                    lang.t("inspector.distribute_label"),
+                    lang.t("inspector.mirror_label"),
+                ],
+            ) + sp::S)
+                .ceil()
+                .max(46.0);
 
             ui.spacing_mut().item_spacing.y = sp::S;
             draw_multi_align_rows(ui, label_w, row_h, editable_count, lang, commands);

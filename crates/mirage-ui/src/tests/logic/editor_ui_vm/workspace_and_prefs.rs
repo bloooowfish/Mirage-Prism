@@ -958,3 +958,176 @@ fn coach_card_shows_until_got_it_and_then_asks_to_remember() {
         "coach card should be gone after Got it"
     );
 }
+
+#[test]
+fn multi_inspector_distribute_label_does_not_clip_or_overlap_axis_buttons() {
+    let (_tmp, repo, mut session) = setup_test_session("multi_distribute_label");
+    let mut ids = Vec::new();
+    for i in 0..3u64 {
+        let (id, _) = session
+            .spawn_object(
+                10 + i as u16,
+                1010 + i as u32,
+                Transform3D {
+                    pos: [i as f32, 0.0, 0.0],
+                    rotation_rad: 0.0,
+                },
+                100 + i,
+            )
+            .expect("spawn");
+        ids.push(id);
+    }
+    session.select(&ids, SelectionMode::Replace, true);
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    for lang in [UiLanguage::Ko, UiLanguage::Ja, UiLanguage::En] {
+        for font_px in [14.0f32, 20.0] {
+            let egui_ctx = egui::Context::default();
+            egui_ctx.set_fonts(fonts.clone());
+            let mut ui_state = EditorUiState::new();
+            ui_state.prefs.ui_lang = lang;
+            ui_state.set_font_size_px(font_px);
+
+            let mut frame = |events: Vec<egui::Event>, idx: u64, ui_state: &mut EditorUiState| {
+                run_workspace_test_frame(
+                    &egui_ctx,
+                    WorkspaceTestFrame {
+                        screen,
+                        events,
+                        frame_index: idx,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        status_toast: None,
+                        session: &session,
+                        repo: &repo,
+                        catalog_state: &catalog_state,
+                    },
+                    &mut atlas,
+                    ui_state,
+                )
+            };
+
+            let _ = frame(Vec::new(), 1, &mut ui_state);
+            let (shapes, _) = frame(Vec::new(), 2, &mut ui_state);
+            let texts = collect_rendered_texts(&shapes);
+            let header = lang.t("inspector.align_distribute_mirror");
+            let (_, header_rect, _) = texts
+                .iter()
+                .find(|(t, _, _)| t == header)
+                .unwrap_or_else(|| panic!("missing header {header:?} for {lang:?}"));
+            let click_pos = header_rect.center();
+
+            let _ = frame(click_events_at(click_pos), 3, &mut ui_state);
+            let (shapes, _) = frame(Vec::new(), 4, &mut ui_state);
+            let tag = format!("multi_adm lang={lang:?} px={font_px:.0}");
+            check_clipped_shapes_for_overflow(&shapes, screen, &tag);
+
+            let texts = collect_rendered_texts(&shapes);
+            let dist_lbl = lang.t("inspector.distribute_label");
+            let (_, dist_rect, dist_clip) = texts
+                .iter()
+                .find(|(t, _, _)| t == dist_lbl)
+                .unwrap_or_else(|| panic!("{tag}: missing distribute label {dist_lbl:?}"));
+            assert!(
+                dist_rect.right() <= dist_clip.right() + 0.5,
+                "{tag}: distribute label clipped ({:.1} > {:.1})",
+                dist_rect.right(),
+                dist_clip.right()
+            );
+            let x_on_row = texts
+                .iter()
+                .filter(|(t, r, _)| {
+                    t == "X"
+                        && (r.center().y - dist_rect.center().y).abs() < 12.0
+                        && r.left() > dist_rect.left()
+                })
+                .map(|(_, r, _)| *r)
+                .min_by(|a, b| a.left().total_cmp(&b.left()))
+                .unwrap_or_else(|| panic!("{tag}: missing X button on distribute row"));
+            assert!(
+                dist_rect.right() < x_on_row.left(),
+                "{tag}: distribute label overlaps X button ({:.1} >= {:.1})",
+                dist_rect.right(),
+                x_on_row.left()
+            );
+        }
+    }
+}
+
+#[test]
+fn quit_confirm_modal_stays_compact_on_wide_viewport() {
+    let (_tmp, repo, session) = setup_test_session("quit_modal_compact");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    ui_state.modals.quit_confirm_open = true;
+
+    let mut run_frame = || {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let mut cmds = Vec::new();
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::editor::app_modals::draw_modals(
+                    egui_ctx,
+                    &mut ui_state,
+                    &data,
+                    &mut cmds,
+                );
+            },
+        )
+    };
+    let _ = run_frame();
+    let out = run_frame();
+    let texts = collect_rendered_texts(&out.shapes);
+    let title = UiLanguage::Ko.t("presets.quit_modal_title");
+    let confirm = UiLanguage::Ko.t("presets.quit_confirm");
+    let (_, title_rect, _) = texts
+        .iter()
+        .find(|(t, _, _)| t == title)
+        .expect("quit modal title");
+    let (_, confirm_rect, _) = texts
+        .iter()
+        .find(|(t, _, _)| t == confirm)
+        .expect("quit confirm button");
+    let span = confirm_rect.right() - title_rect.left();
+    assert!(
+        span <= 340.0,
+        "quit modal stretched too wide on 1600px viewport: {span:.1}px"
+    );
+}

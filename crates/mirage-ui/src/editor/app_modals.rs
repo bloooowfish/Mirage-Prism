@@ -46,13 +46,16 @@ fn show_dialog<R>(
     id: &str,
     title: &str,
     font_size_px: f32,
+    max_width: f32,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let clamped_max = (ctx.screen_rect().width() - 48.0).clamp(240.0, max_width);
     egui::Modal::new(egui::Id::new(id))
         .frame(theme::modal_frame())
         .backdrop_color(Color32::from_black_alpha(110))
         .show(ctx, |ui| {
             super::apply_panel_compact_style(ui.style_mut(), font_size_px);
+            ui.set_max_width(clamped_max);
             ui.label(RichText::new(title).strong().color(theme::GLASS_TEXT));
             ui.add_space(theme::sp::M);
             add_contents(ui)
@@ -93,6 +96,7 @@ fn draw_new_preset_modal(
         "mp_modal_new_preset",
         lang.t("presets.new_modal_title"),
         font_px,
+        400.0,
         |ui| {
             theme::apply_recessed_input_visuals(ui);
             ui.set_min_width(340.0);
@@ -279,6 +283,7 @@ fn draw_save_as_modal(
         "mp_modal_save_as",
         lang.t("presets.save_as_title"),
         font_px,
+        340.0,
         |ui| {
             theme::apply_recessed_input_visuals(ui);
             ui.set_min_width(300.0);
@@ -354,10 +359,11 @@ fn draw_unsaved_modal(
         "mp_modal_unsaved",
         lang.t("presets.unsaved_modal_title"),
         font_px,
+        420.0,
         |ui| {
             ui.set_min_width(340.0);
-            ui.colored_label(theme::GLASS_AMBER, dirty_msg);
-            ui.label(prompt_line);
+            ui.add(egui::Label::new(RichText::new(dirty_msg).color(theme::GLASS_AMBER)).wrap());
+            ui.add(egui::Label::new(prompt_line).wrap());
             ui.add_space(theme::sp::XL);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -438,9 +444,10 @@ fn draw_quit_confirm_modal(
         "mp_modal_quit_confirm",
         lang.t("presets.quit_modal_title"),
         font_px,
+        320.0,
         |ui| {
-            ui.set_min_width(300.0);
-            ui.label(lang.t("presets.quit_modal_body"));
+            ui.set_min_width(280.0);
+            ui.add(egui::Label::new(lang.t("presets.quit_modal_body")).wrap());
             ui.add_space(theme::sp::XL);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -506,9 +513,9 @@ fn draw_size_change_confirm_modal(
         "mp_modal_size_change_confirm",
         lang.t("presets.size_change_modal_title"),
         font_px,
+        420.0,
         |ui| {
             ui.set_min_width(340.0);
-            ui.set_max_width(420.0);
             ui.label(
                 RichText::new(transition)
                     .strong()
