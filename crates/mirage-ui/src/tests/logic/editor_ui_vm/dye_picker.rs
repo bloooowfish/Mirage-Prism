@@ -490,3 +490,59 @@ fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
         bar_rect.right()
     );
 }
+
+#[test]
+fn batch_dye_trigger_ignores_right_click_and_reports_shared_stain() {
+    use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, shared_stain};
+
+    assert_eq!(shared_stain([]), None);
+    assert_eq!(shared_stain([17, 17, 17]), Some(Some(17)));
+    assert_eq!(shared_stain([17, 3]), Some(None));
+
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut ui_state = EditorUiState::new();
+    let dye_env = DyePickerEnv { catalog: None };
+    let mut trigger_center = Pos2::new(60.0, 20.0);
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let before = ui.cursor().min;
+                let _ = draw_batch_stain_swatch_popover(
+                    ui,
+                    "test_batch_dye",
+                    Some(17),
+                    &mut ui_state,
+                    &dye_env,
+                );
+                trigger_center = Pos2::new(before.x + 30.0, before.y + 12.0);
+            });
+        },
+    );
+
+    // Right-click on the batch trigger must not emit "No Dye" for the selection.
+    let mut picked = None;
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events: right_click_events_at(trigger_center),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                picked = draw_batch_stain_swatch_popover(
+                    ui,
+                    "test_batch_dye",
+                    Some(17),
+                    &mut ui_state,
+                    &dye_env,
+                );
+            });
+        },
+    );
+    assert_eq!(picked, None);
+}

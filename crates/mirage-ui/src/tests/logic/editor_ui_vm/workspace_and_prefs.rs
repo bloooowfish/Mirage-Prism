@@ -686,3 +686,31 @@ fn default_ui_scale_is_auto_and_presets_updated() {
         Some(1.5)
     );
 }
+
+#[test]
+fn relative_age_text_buckets_seconds_into_readable_units() {
+    use crate::editor::relative_age_text;
+    let en = UiLanguage::En;
+    assert_eq!(relative_age_text(en, 0), "just now");
+    assert_eq!(relative_age_text(en, 59), "just now");
+    assert_eq!(relative_age_text(en, 60), "1 min ago");
+    assert_eq!(relative_age_text(en, 3_599), "59 min ago");
+    assert_eq!(relative_age_text(en, 3_600), "1 h ago");
+    assert_eq!(relative_age_text(en, 86_400 * 3 + 5), "3 d ago");
+    assert_eq!(relative_age_text(UiLanguage::Ko, 120), "2분 전");
+}
+
+#[test]
+fn recovery_discard_confirm_resets_when_prompt_changes() {
+    let mut state = EditorUiState::new();
+    let prompt = RecoveryPromptState {
+        preset_id: PresetId::new("test-house").expect("valid"),
+        preset_name: "Test House".to_owned(),
+        autosaved_at_unix: 1_700_000_000,
+        object_count: 3,
+    };
+    state.set_recovery_prompt(Some(prompt.clone()));
+    state.modals.recovery_discard_confirm = true;
+    state.set_recovery_prompt(Some(prompt));
+    assert!(!state.modals.recovery_discard_confirm);
+}

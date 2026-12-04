@@ -19,8 +19,8 @@ use crate::ui::panels::SyncUiLocks;
 use super::icons::{IconKind, paint_icon};
 use super::theme::{
     self, ButtonTone, GLASS_ACCENT, GLASS_ACCENT_TEXT, GLASS_ACCENT_TINT, GLASS_ACCENT_TINT_HOVER,
-    GLASS_DISABLED, GLASS_FILL_HOVER, GLASS_HAIRLINE, GLASS_HUD_BG, GLASS_INPUT_BG, GLASS_MUTED,
-    GLASS_OVERLAY_BG, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
+    GLASS_DANGER_TEXT, GLASS_DISABLED, GLASS_FILL_HOVER, GLASS_HAIRLINE, GLASS_HUD_BG,
+    GLASS_INPUT_BG, GLASS_MUTED, GLASS_OVERLAY_BG, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
 };
 use super::{EditorUiContext, EditorUiState, OptionsTab, SettingsCmd};
 use camera_keybinds_tab::draw_camera_controls_tab;
@@ -65,6 +65,7 @@ pub fn draw_options_modal(
 ) {
     if !state.modals.options_modal_open {
         state.prefs.capturing_keybind = None;
+        state.modals.reset_settings_confirm = false;
         return;
     }
 
@@ -522,7 +523,12 @@ fn draw_modal_footer(
     );
     footer_ui.set_clip_rect(rect);
 
-    let reset_w = theme::measure_toned_btn_width(&footer_ui, reset_text);
+    let reset_w = if state.modals.reset_settings_confirm {
+        // Confirm row replaces the reset button; leave no room for the note.
+        f32::INFINITY
+    } else {
+        theme::measure_toned_btn_width(&footer_ui, reset_text)
+    };
     let close_w = theme::measure_toned_btn_width(&footer_ui, close_text);
     let small_font = theme::text_style_font(&footer_ui, TextStyle::Small);
     let autosave_galley =
@@ -544,27 +550,64 @@ fn draw_modal_footer(
         footer_ui.add_space(sp::L);
     }
 
-    let reset_tip = lang.t("options.footer.reset_defaults_tip");
-    if theme::toned_button(
-        &mut footer_ui,
-        reset_text,
-        ButtonTone::Secondary,
-        false,
-        true,
-    )
-    .on_hover_text(reset_tip)
-    .clicked()
-    {
-        actions
-            .editor_commands
-            .push(SettingsCmd::ResetAppSettings.into());
-    }
+    draw_footer_reset_controls(&mut footer_ui, reset_text, state, actions, lang);
 
     footer_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if theme::toned_button(ui, close_text, ButtonTone::Primary, false, true).clicked() {
             state.modals.options_modal_open = false;
         }
     });
+}
+
+/// "Reset Defaults" is a two-step action: the first click swaps the button
+/// for an inline confirm row so a stray click cannot wipe every preference.
+fn draw_footer_reset_controls(
+    ui: &mut egui::Ui,
+    reset_text: &str,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    if !state.modals.reset_settings_confirm {
+        if theme::toned_button(ui, reset_text, ButtonTone::Secondary, false, true)
+            .on_hover_text(lang.t("options.footer.reset_defaults_tip"))
+            .clicked()
+        {
+            state.modals.reset_settings_confirm = true;
+        }
+        return;
+    }
+    ui.label(
+        RichText::new(lang.t("options.footer.reset_confirm_prompt"))
+            .small()
+            .color(GLASS_DANGER_TEXT),
+    );
+    ui.add_space(sp::S);
+    if theme::toned_button(
+        ui,
+        lang.t("options.footer.reset_confirm"),
+        ButtonTone::Danger,
+        false,
+        true,
+    )
+    .clicked()
+    {
+        state.modals.reset_settings_confirm = false;
+        actions
+            .editor_commands
+            .push(SettingsCmd::ResetAppSettings.into());
+    }
+    if theme::toned_button(
+        ui,
+        lang.t("options.footer.reset_cancel"),
+        ButtonTone::Secondary,
+        false,
+        true,
+    )
+    .clicked()
+    {
+        state.modals.reset_settings_confirm = false;
+    }
 }
 
 pub(super) fn draw_options_section(

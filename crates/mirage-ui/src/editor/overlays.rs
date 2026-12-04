@@ -9,8 +9,9 @@ use super::theme::{
     self, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_DANGER,
     GLASS_TEXT,
 };
-use super::{EditorUiContext, floating_hud};
+use super::{EditorUiContext, floating_hud, relative_age_text};
 use crate::housing_scene::ids::ZoneScope;
+use crate::i18n::UiLanguage;
 use mirage_housing::editor::transforms::SnapSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,17 +71,17 @@ fn draw_recovery_banner(
         .top_left_pill
         .map_or(strip_clear, |r| (r.bottom() + 6.0).max(strip_clear));
     let pos = Pos2::new(viewport_rect.center().x, pill_clear);
-    let count_str = recovery.object_count.to_string();
-    let banner_text = lang.tf(
-        "editor_ui.recovery.banner",
-        &[("name", &recovery.preset_name), ("count", &count_str)],
-    );
+    let banner_text = recovery_banner_text(lang, recovery);
     egui::Area::new(egui::Id::new("mp_recovery_banner"))
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(pos)
         .show(ctx, |ui| {
             pill_frame(GLASS_AMBER).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    if state.modals.recovery_discard_confirm {
+                        draw_recovery_discard_confirm(ui, recovery, state, commands);
+                        return;
+                    }
                     ui.colored_label(GLASS_AMBER, banner_text);
                     if ui
                         .small_button(lang.t("editor_ui.recovery.restore"))
@@ -91,14 +92,54 @@ fn draw_recovery_banner(
                     }
                     if ui
                         .small_button(lang.t("editor_ui.recovery.discard"))
+                        .on_hover_text(lang.t("editor_ui.recovery.discard_tip"))
                         .clicked()
                     {
-                        commands
-                            .push(PresetCmd::DiscardRecovery(recovery.preset_id.clone()).into());
+                        state.modals.recovery_discard_confirm = true;
                     }
                 });
             });
         });
+}
+
+fn recovery_banner_text(lang: UiLanguage, recovery: &RecoveryPromptState) -> String {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let age = relative_age_text(lang, now_unix.saturating_sub(recovery.autosaved_at_unix));
+    lang.tf(
+        "editor_ui.recovery.banner",
+        &[
+            ("name", &recovery.preset_name),
+            ("count", &recovery.object_count.to_string()),
+            ("age", &age),
+        ],
+    )
+}
+
+/// Second step of "Discard": the recovery snapshot is deleted from disk, so
+/// the banner asks once more instead of acting on the first click.
+fn draw_recovery_discard_confirm(
+    ui: &mut egui::Ui,
+    recovery: &RecoveryPromptState,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.prefs.ui_lang;
+    ui.colored_label(
+        GLASS_DANGER,
+        lang.t("editor_ui.recovery.discard_confirm_prompt"),
+    );
+    if ui
+        .small_button(lang.t("editor_ui.recovery.discard_confirm"))
+        .clicked()
+    {
+        state.modals.recovery_discard_confirm = false;
+        commands.push(PresetCmd::DiscardRecovery(recovery.preset_id.clone()).into());
+    }
+    if ui.small_button(lang.t("editor_ui.cancel")).clicked() {
+        state.modals.recovery_discard_confirm = false;
+    }
 }
 
 fn draw_ghost_hint_pill(

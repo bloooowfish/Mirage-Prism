@@ -11,6 +11,7 @@ mod makeplace_import;
 mod picking;
 mod preset_repo;
 mod preset_schema;
+mod settings_reset;
 mod sgb_directory;
 mod shell_collision;
 mod validation;

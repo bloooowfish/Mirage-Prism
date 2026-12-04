@@ -321,6 +321,8 @@ pub struct DesignsDrawerState {
     pub rename_id: Option<PresetId>,
     pub rename_buffer: String,
     pub confirm_delete_id: Option<PresetId>,
+    /// Design card awaiting "overwrite with current selection?" confirmation.
+    pub confirm_overwrite_id: Option<PresetId>,
     pub focus_new_name: bool,
     pub(crate) cached_valid: bool,
     pub(crate) cached_fingerprint: u64,
@@ -385,6 +387,8 @@ pub struct AppInfraState {
     pub configured_game_dir: Option<std::path::PathBuf>,
     pub extra_game_dirs: Vec<(std::path::PathBuf, Vec<ExhLang>)>,
     pub detected_ffxiv_cfgs: Vec<mirage_housing::ffxiv_cfg::DetectedFfxivCfg>,
+    /// Background autosave is currently failing (retrying with backoff).
+    pub autosave_failing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -446,6 +450,8 @@ impl Default for DockLayoutState {
 #[derive(Clone, Debug)]
 pub struct ModalDialogStates {
     pub options_modal_open: bool,
+    /// Options footer is showing the inline "reset all settings?" confirm row.
+    pub reset_settings_confirm: bool,
     pub options_tab: OptionsTab,
     pub ffxiv_cfg_import: Option<FfxivCfgImportUiState>,
     pub quit_confirm_open: bool,
@@ -453,6 +459,8 @@ pub struct ModalDialogStates {
     pub save_as_modal: SaveAsModalState,
     pub unsaved_prompt: Option<PendingUnsavedAction>,
     pub recovery_prompt: Option<RecoveryPromptState>,
+    /// Recovery banner is asking "discard permanently?" before deleting.
+    pub recovery_discard_confirm: bool,
     pub pending_size_change: Option<(HouseSize, HousingDistrict)>,
     pub dye_fav_menu: Option<DyeFavMenuState>,
     pub catalog_fav_menu: Option<CatalogFavMenuState>,
@@ -462,6 +470,7 @@ impl ModalDialogStates {
     fn for_lang(ui_lang: UiLanguage) -> Self {
         Self {
             options_modal_open: false,
+            reset_settings_confirm: false,
             options_tab: OptionsTab::Display,
             ffxiv_cfg_import: None,
             quit_confirm_open: false,
@@ -469,6 +478,7 @@ impl ModalDialogStates {
             save_as_modal: SaveAsModalState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,
+            recovery_discard_confirm: false,
             pending_size_change: None,
             dye_fav_menu: None,
             catalog_fav_menu: None,
@@ -507,6 +517,7 @@ impl EditorUiState {
         self.inspector.active_multi_drag = None;
         self.designs.rename_id = None;
         self.designs.confirm_delete_id = None;
+        self.designs.confirm_overwrite_id = None;
         self.modals.pending_size_change = None;
     }
 
@@ -630,6 +641,7 @@ impl EditorUiState {
         self.designs.focus_new_name = true;
         self.designs.rename_id = None;
         self.designs.confirm_delete_id = None;
+        self.designs.confirm_overwrite_id = None;
     }
 
     pub fn toggle_catalog_favorites(&mut self) {
@@ -707,6 +719,7 @@ impl EditorUiState {
 
     pub fn set_recovery_prompt(&mut self, entry: Option<RecoveryPromptState>) {
         self.modals.recovery_prompt = entry;
+        self.modals.recovery_discard_confirm = false;
     }
 
     pub fn invalidate_trash_cache(&mut self) {
@@ -742,6 +755,10 @@ impl EditorUiState {
             return true;
         }
         if self.prefs.capturing_keybind.take().is_some() {
+            return true;
+        }
+        if self.modals.reset_settings_confirm {
+            self.modals.reset_settings_confirm = false;
             return true;
         }
         if self.modals.options_modal_open {

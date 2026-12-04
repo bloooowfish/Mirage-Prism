@@ -324,16 +324,21 @@ impl EditorRuntime {
             {
                 Some(AutosaveEvent::Failed(error_kind)) => {
                     tracing::warn!(target: "mirage_prism::editor::io", revision = written_rev, error_kind, retry_secs = 5, "Autosave failed");
+                    let lang = self.ui_state.prefs.ui_lang;
+                    self.show_warning_toast(lang.t("bridge.autosave_failed"));
                 }
                 Some(AutosaveEvent::Recovered {
                     failures,
                     suppressed,
                 }) => {
                     tracing::info!(target: "mirage_prism::editor::io", revision = written_rev, failures, suppressed, "Autosave recovered");
+                    let lang = self.ui_state.prefs.ui_lang;
+                    self.show_toast(lang.t("bridge.autosave_recovered"));
                 }
                 None => {}
             }
         }
+        self.ui_state.infra.autosave_failing = self.library.autosave.is_failing();
         if self.library.autosave_worker.is_busy() {
             return;
         }

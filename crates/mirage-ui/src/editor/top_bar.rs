@@ -121,18 +121,21 @@ fn draw_preset_menu(
         },
     );
 
-    if save_text_button(ui, lang.t("topbar.save"), dirty)
-        .on_hover_text(if dirty {
-            state
-                .prefs
-                .keybinds
-                .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_dirty_tip"))
+    let autosave_failing = state.infra.autosave_failing;
+    let mut save_tip = state.prefs.keybinds.hint_suffix(
+        ShortcutAction::SavePreset,
+        lang.t(if dirty {
+            "topbar.save_dirty_tip"
         } else {
-            state
-                .prefs
-                .keybinds
-                .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_clean_tip"))
-        })
+            "topbar.save_clean_tip"
+        }),
+    );
+    if autosave_failing {
+        save_tip.push('\n');
+        save_tip.push_str(lang.t("topbar.save_autosave_failing_tip"));
+    }
+    if save_text_button(ui, lang.t("topbar.save"), dirty, autosave_failing)
+        .on_hover_text(save_tip)
         .clicked()
     {
         commands.push(PresetCmd::SavePreset.into());
@@ -140,14 +143,25 @@ fn draw_preset_menu(
 }
 
 /// Borderless text button; unsaved state is a small amber dot before the label instead of an
-/// amber outline.
-fn save_text_button(ui: &mut egui::Ui, label: &str, dirty: bool) -> egui::Response {
+/// amber outline. The dot turns red while background autosave is failing.
+fn save_text_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    dirty: bool,
+    autosave_failing: bool,
+) -> egui::Response {
+    let show_dot = dirty || autosave_failing;
+    let dot_color = if autosave_failing {
+        theme::GLASS_DANGER
+    } else {
+        GLASS_AMBER
+    };
     let font = TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), GLASS_TEXT);
     let dot_d = 6.0;
-    let dot_slot = if dirty { dot_d + 5.0 } else { 0.0 };
+    let dot_slot = if show_dot { dot_d + 5.0 } else { 0.0 };
     let pad_x = 7.0;
     let h = (font.size + 8.0).round().max(22.0);
     let w = (pad_x * 2.0 + dot_slot + galley.size().x).ceil();
@@ -167,9 +181,9 @@ fn save_text_button(ui: &mut egui::Ui, label: &str, dirty: bool) -> egui::Respon
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
     }
-    if dirty {
+    if show_dot {
         let c = Pos2::new(rect.left() + pad_x + dot_d * 0.5, rect.center().y);
-        painter.circle_filled(c, dot_d * 0.5, GLASS_AMBER);
+        painter.circle_filled(c, dot_d * 0.5, dot_color);
     }
     let fg = if resp.hovered() {
         Color32::WHITE

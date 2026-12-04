@@ -250,6 +250,22 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Defaults used by "Reset Defaults": every preference returns to its
+    /// default, but the game install paths, the onboarding flag, and the
+    /// user's favorites survive so a reset never sends the user back through
+    /// first-run setup or drops their curated lists.
+    pub fn defaults_preserving_user_data(&self) -> Self {
+        let mut defaults = Self {
+            game_dir: self.game_dir.clone(),
+            extra_game_dirs: self.extra_game_dirs.clone(),
+            onboarding_completed: self.onboarding_completed,
+            ..Self::default()
+        };
+        defaults.interface.favorite_stains = self.interface.favorite_stains.clone();
+        defaults.interface.favorite_furniture = self.interface.favorite_furniture.clone();
+        defaults
+    }
+
     pub fn sanitized(self) -> Self {
         let primary = self.game_dir.filter(|p| !p.as_os_str().is_empty());
         let mut extra_game_dirs: Vec<PathBuf> = Vec::new();

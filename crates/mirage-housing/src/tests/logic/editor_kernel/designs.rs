@@ -1,4 +1,5 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::path::PathBuf;
 
 use super::helpers::{
     assert_transform_close, blank_session, make_placed_for_design, sample_aquarium_data,
@@ -234,8 +235,22 @@ fn design_repository_rename_overwrite_and_delete() {
     assert_eq!(overwritten.updated_at_unix, 1_700_000_500);
     assert_eq!(overwritten.items.len(), 3);
     assert_eq!(repo.load(&id).unwrap(), overwritten);
+    // Overwrite keeps the previous version in the designs trash folder.
+    let trash_files = || -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(repo.trash_dir())
+            .map(|it| it.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+    };
+    assert_eq!(trash_files().len(), 1);
 
-    repo.delete(&id).unwrap();
+    // Delete is a soft delete: the file moves to the trash folder, gets a
+    // fresh name instead of replacing the backup, and leaves the listing.
+    let moved_to = repo.delete(&id).unwrap();
+    assert!(moved_to.starts_with(repo.trash_dir()));
+    assert!(moved_to.is_file());
+    assert_eq!(trash_files().len(), 2);
     assert!(repo.load(&id).is_err());
     assert!(repo.list(None).is_empty());
 

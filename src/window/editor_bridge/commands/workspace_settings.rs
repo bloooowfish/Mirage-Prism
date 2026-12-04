@@ -2,7 +2,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{CommandDispatchEnv, EditorRuntime};
 use crate::editor::EditorSession;
-use crate::settings::{AppSettings, DisplayModeSetting};
+use crate::settings::DisplayModeSetting;
 use crate::ui::WindowCommand;
 use crate::ui::editor::{SettingsCmd, WorkspaceCmd};
 use crate::window::arbitration::ArbitrationEvent;
@@ -156,11 +156,7 @@ impl EditorRuntime {
     }
 
     fn reset_app_settings(&mut self, env: &mut CommandDispatchEnv<'_>) {
-        let fav_stains = env.settings.interface.favorite_stains.clone();
-        let fav_furniture = env.settings.interface.favorite_furniture.clone();
-        let mut defaults = AppSettings::default();
-        defaults.interface.favorite_stains = fav_stains;
-        defaults.interface.favorite_furniture = fav_furniture;
+        let defaults = env.settings.defaults_preserving_user_data();
 
         self.preview
             .reset_graphics_housing_ssao(defaults.graphics.enable_housing_ssao);

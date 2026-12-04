@@ -114,7 +114,7 @@ impl EditorRuntime {
                 }
             }
             DesignCmd::DeleteCustomDesign(id) => match self.library.design_repo.delete(&id) {
-                Ok(()) => {
+                Ok(_) => {
                     if self
                         .viewport
                         .placement_target

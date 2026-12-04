@@ -112,10 +112,12 @@ fn sixty_frame_backoff_window_makes_no_additional_autosave_attempt() -> anyhow::
     };
     tracker.tick(now, 1, true, false, &mut write);
     let due = now + Duration::from_secs(30);
+    assert!(!tracker.is_failing());
     assert!(matches!(
         tracker.tick(due, 1, true, false, &mut write),
         Some(AutosaveEvent::Failed(_))
     ));
+    assert!(tracker.is_failing());
     let begin = Instant::now();
     for frame in 1..=60 {
         assert_eq!(

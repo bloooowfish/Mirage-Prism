@@ -117,6 +117,43 @@ pub fn draw_stain_swatch_popover(
             id_salt,
             current_stain,
             search_slot,
+            clear_on_secondary_click: true,
+        },
+        &btn_resp,
+        state,
+        env,
+    )
+}
+
+/// Dye shared by every editable selected item: `Some(Some(id))` when they all
+/// match, `Some(None)` when they differ, `None` when nothing is editable.
+pub fn shared_stain(stains: impl IntoIterator<Item = u8>) -> Option<Option<u8>> {
+    let mut iter = stains.into_iter();
+    let first = iter.next()?;
+    Some(iter.all(|s| s == first).then_some(first))
+}
+
+/// Batch variant of [`draw_stain_swatch_popover`] for multi-selection: the
+/// trigger shows `shared_stain` (the dye every selected item already has, or
+/// "No Dye" when they differ) and right-click does not clear the whole
+/// selection; clearing stays an explicit pick inside the palette.
+pub fn draw_batch_stain_swatch_popover(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    shared_stain: Option<u8>,
+    state: &mut EditorUiState,
+    env: &DyePickerEnv<'_>,
+) -> Option<u8> {
+    let lang = state.prefs.ui_lang;
+    let current_stain = shared_stain.unwrap_or(0);
+    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
+    handle_stain_popover(
+        ui,
+        StainPopoverSpec {
+            id_salt,
+            current_stain,
+            search_slot: DyeSearchSlot::Inspector,
+            clear_on_secondary_click: false,
         },
         &btn_resp,
         state,
@@ -142,6 +179,7 @@ pub fn draw_stain_swatch_square_popover(
             id_salt,
             current_stain,
             search_slot,
+            clear_on_secondary_click: true,
         },
         &btn_resp,
         state,

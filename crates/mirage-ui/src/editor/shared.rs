@@ -113,6 +113,21 @@ pub(crate) fn resolve_object_name(
     format!("{} #{}", lang.t("editor_ui.item_fallback"), obj.catalog_id)
 }
 
+/// Human "how long ago" text for an elapsed number of seconds
+/// ("just now", "5 min ago", "3 h ago", "2 d ago").
+pub(crate) fn relative_age_text(lang: UiLanguage, age_secs: u64) -> String {
+    const MIN: u64 = 60;
+    const HOUR: u64 = 60 * MIN;
+    const DAY: u64 = 24 * HOUR;
+    let (key, n) = match age_secs {
+        s if s < MIN => return lang.t("common.age_just_now").to_owned(),
+        s if s < HOUR => ("common.age_minutes", s / MIN),
+        s if s < DAY => ("common.age_hours", s / HOUR),
+        s => ("common.age_days", s / DAY),
+    };
+    lang.tf(key, &[("n", &n.to_string())])
+}
+
 pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
     match size {
         HouseSize::Small => "S",

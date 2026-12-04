@@ -37,7 +37,7 @@ pub use self::style::*;
 pub(crate) use self::shared::{
     ALL_DISTRICTS, district_label, draw_icon_tile, exterior_entrance_label,
     exterior_entrance_ward_hint, house_size_label, house_size_short, paint_icon_tile,
-    paint_none_tile, resolve_object_name,
+    paint_none_tile, relative_age_text, resolve_object_name,
 };
 pub(crate) use self::theme::{
     GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_TEXT,

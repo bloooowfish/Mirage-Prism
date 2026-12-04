@@ -26,6 +26,10 @@ pub const CUSTOM_DESIGN_SCHEMA_VERSION: u32 = 1;
 pub const DESIGNS_DIR_NAME: &str = "designs";
 
 const DESIGN_EXT: &str = ".json";
+/// Sub-folder of the designs root that receives deleted designs and the
+/// previous version of overwritten designs. `list` only scans regular files
+/// in the root, so nothing in here shows up in the Designs drawer.
+pub const DESIGN_TRASH_DIR_NAME: &str = "trash";
 static DESIGN_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -473,6 +477,7 @@ impl DesignRepository {
         let mut updated =
             build_design_from_objects(existing.id, existing.name, existing.scope, objects, now_ms)?;
         updated.created_at_unix = existing.created_at_unix;
+        self.copy_to_trash(&source_path)?;
         let saved_path = self.save(&updated)?;
         if source_path != saved_path {
             let _ = fs::remove_file(&source_path);
@@ -480,19 +485,63 @@ impl DesignRepository {
         Ok(updated)
     }
 
-    pub fn delete(&self, id: &PresetId) -> Result<()> {
+    /// Soft-deletes a design by moving its file into the designs trash
+    /// folder, so an accidental delete can still be recovered from disk.
+    /// Returns the path the design was moved to.
+    pub fn delete(&self, id: &PresetId) -> Result<PathBuf> {
         let path = self.resolve_design_path(id)?;
-        fs::remove_file(&path).with_context(|| {
+        let target = self.trash_target(&path)?;
+        fs::rename(&path, &target).with_context(|| {
             format!(
-                "Deleting custom design '{}' at {}",
+                "Moving custom design '{}' at {} to {}",
                 id.as_str(),
-                path.display()
+                path.display(),
+                target.display()
             )
         })?;
         if let Ok(mut guard) = self.summary_cache.lock() {
             guard.remove(&path);
         }
-        Ok(())
+        Ok(target)
+    }
+
+    pub fn trash_dir(&self) -> PathBuf {
+        self.root.join(DESIGN_TRASH_DIR_NAME)
+    }
+
+    fn copy_to_trash(&self, path: &Path) -> Result<PathBuf> {
+        let target = self.trash_target(path)?;
+        fs::copy(path, &target).with_context(|| {
+            format!(
+                "Backing up custom design {} to {}",
+                path.display(),
+                target.display()
+            )
+        })?;
+        Ok(target)
+    }
+
+    /// Free file name in the trash folder for `src`; repeated deletes of the
+    /// same design get a numeric prefix so earlier copies are never replaced.
+    fn trash_target(&self, src: &Path) -> Result<PathBuf> {
+        let dir = self.trash_dir();
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("Creating design trash folder {}", dir.display()))?;
+        let name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .with_context(|| format!("Design path {} has no file name", src.display()))?;
+        let first = dir.join(name);
+        if !first.exists() {
+            return Ok(first);
+        }
+        for n in 2..10_000u32 {
+            let cand = dir.join(format!("{n}~{name}"));
+            if !cand.exists() {
+                return Ok(cand);
+            }
+        }
+        bail!("Design trash folder {} is full", dir.display())
     }
 
     pub fn import_design_file(

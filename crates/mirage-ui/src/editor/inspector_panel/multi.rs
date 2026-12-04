@@ -8,7 +8,7 @@ use mirage_housing::editor::transforms::{
     AlignMode, Axis, RotationPivot, compute_multi_transform_preview,
 };
 
-use super::super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
+use super::super::dye_picker::{DyePickerEnv, draw_batch_stain_swatch_popover, shared_stain};
 use super::super::icons::IconKind;
 use super::super::theme::{
     self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_MUTED, GLASS_TEXT, GLASS_WARN_TEXT, sp,
@@ -60,7 +60,7 @@ pub(super) fn draw_multi_inspector(
     draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
     ui.add_space(sp::S);
     draw_multi_vfx_card(ui, &editable_ids, scope, state, data, commands);
-    draw_multi_batch_dye_card(ui, !editable_ids.is_empty(), state, data, commands);
+    draw_multi_batch_dye_card(ui, &editable_ids, scope, state, data, commands);
 }
 
 fn draw_multi_header_card(
@@ -585,25 +585,42 @@ fn draw_multi_vfx_card(
 
 fn draw_multi_batch_dye_card(
     ui: &mut egui::Ui,
-    can_edit: bool,
+    editable_ids: &[ObjectId],
+    scope: ZoneScope,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
+    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
+    let shared = shared_stain(
+        data.session
+            .document
+            .scope_objects(scope)
+            .iter()
+            .filter(|obj| editable_set.contains(&obj.id))
+            .map(|obj| obj.stain),
+    );
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("inspector.batch_dye"), |_| {});
+        theme::section_header(ui, None, lang.t("inspector.batch_dye"), |ui| {
+            if shared == Some(None) {
+                ui.label(
+                    egui::RichText::new(lang.t("inspector.batch_dye_mixed"))
+                        .small()
+                        .color(theme::GLASS_MUTED),
+                );
+            }
+        });
         ui.add_space(sp::XS + 1.0);
-        ui.add_enabled_ui(can_edit, |ui| {
+        ui.add_enabled_ui(shared.is_some(), |ui| {
             let dye_env = DyePickerEnv {
                 catalog: data.catalog,
             };
-            if let Some(stain) = draw_stain_swatch_popover(
+            if let Some(stain) = draw_batch_stain_swatch_popover(
                 ui,
                 "mp_insp_batch_dye",
-                0,
-                DyeSearchSlot::Inspector,
+                shared.flatten(),
                 state,
                 &dye_env,
             ) {
