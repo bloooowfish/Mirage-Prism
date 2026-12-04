@@ -44,6 +44,8 @@ pub(crate) fn draw_viewport_overlays(
 ) {
     if let Some(recovery) = state.modals.recovery_prompt.clone() {
         draw_recovery_banner(ctx, viewport_rect, hud, &recovery, state, commands);
+    } else if state.prefs.show_controls_hint && data.active_ghost.is_none() {
+        super::coach_card::draw_coach_card(ctx, viewport_rect, hud, state, commands);
     }
     if let Some(ghost) = data.active_ghost {
         draw_ghost_hint_pill(ctx, viewport_rect, hud, ghost, state, data, commands);

@@ -1,3 +1,4 @@
+mod camera_look;
 mod catalog;
 mod editor_kernel;
 mod estate_lifecycle_integration;

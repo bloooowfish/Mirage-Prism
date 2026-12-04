@@ -11,6 +11,7 @@ fn reset_defaults_preserves_install_paths_onboarding_and_favorites() {
         onboarding_completed: true,
         ..AppSettings::default()
     };
+    current.interface.controls_hint_dismissed = true;
     current.interface.favorite_stains = vec![3, 17];
     current.interface.favorite_furniture = FurnitureFavorites::from_legacy(vec![42]);
     current.interface.font_size_px += 4.0;
@@ -22,6 +23,7 @@ fn reset_defaults_preserves_install_paths_onboarding_and_favorites() {
     assert_eq!(reset.game_dir, current.game_dir);
     assert_eq!(reset.extra_game_dirs, current.extra_game_dirs);
     assert!(reset.onboarding_completed);
+    assert!(reset.interface.controls_hint_dismissed);
     assert_eq!(reset.interface.favorite_stains, vec![3, 17]);
     assert_eq!(
         reset.interface.favorite_furniture,

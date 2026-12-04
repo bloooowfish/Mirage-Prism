@@ -78,6 +78,7 @@ impl EditorRuntime {
         if ctx.camera_locked {
             return;
         }
+        let (dx, dy) = self.ui_state.prefs.look.apply(dx, dy);
         ctx.camera.rotate(dx, dy);
         let piv = Vec3::from_array(pivot);
         ctx.camera.pos = piv - ctx.camera.forward() * distance.max(0.25);

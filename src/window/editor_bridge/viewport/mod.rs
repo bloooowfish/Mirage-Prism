@@ -232,6 +232,7 @@ impl EditorRuntime {
             }
             ArbitrationEffect::CameraRotate { dx, dy } => {
                 if !ctx.camera_locked {
+                    let (dx, dy) = self.ui_state.prefs.look.apply(dx, dy);
                     ctx.camera.rotate(dx, dy);
                 }
             }

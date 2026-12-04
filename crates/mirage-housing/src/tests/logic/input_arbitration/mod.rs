@@ -1,6 +1,7 @@
 mod camera_and_wheel;
 mod ghost_and_selection;
 mod pointer_and_gizmo;
+mod viewport_cursor;
 
 use crate::editor::arbitration::{
     ArbitrationEffect, ArbitrationEvent, GhostState, GizmoHandle, InputArbitrator, KeyMods,

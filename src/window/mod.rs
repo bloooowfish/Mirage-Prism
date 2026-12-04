@@ -159,6 +159,7 @@ fn update_window_settings_with_bounds(
     next.interface.show_validation_highlights = state.editor.view_flags.show_validation_highlights;
     next.interface.auto_attach_wall_mounted = state.editor.view_flags.auto_attach_wall_mounted;
     next.camera.wheel_mode = state.editor.viewport.arbitrator.wheel_mode();
+    next.camera.set_look_feel(state.editor.ui_state.prefs.look);
 }
 
 fn request_user_window_command(state: &mut WindowState, window: &NativeWindow, cmd: WindowCommand) {

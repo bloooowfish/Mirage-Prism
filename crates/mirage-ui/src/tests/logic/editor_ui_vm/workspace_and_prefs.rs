@@ -792,3 +792,92 @@ fn save_as_dialog_focuses_name_and_confirms_with_enter() {
     );
     assert!(!ui_state.modals.save_as_modal.open);
 }
+
+#[test]
+fn coach_lines_follow_rebound_and_unbound_keys() {
+    use crate::keybinds::{KeyBindings, KeyCombo, ShortcutAction};
+    use crate::ui::editor::coach_card::{coach_lines, move_keys_label};
+
+    let mut kb = KeyBindings::default();
+    assert_eq!(move_keys_label(&kb), "W A S D");
+    let lines = coach_lines(&kb, UiLanguage::En);
+    assert!(lines[0].contains("W A S D"), "{}", lines[0]);
+    assert!(lines[2].contains(&kb.label(ShortcutAction::ToggleCatalogDrawer)));
+
+    kb.assign(ShortcutAction::CameraForward, KeyCombo::bare(b'I' as u16));
+    kb.clear_action(ShortcutAction::ToggleCatalogDrawer);
+    for action in [
+        ShortcutAction::CameraLeft,
+        ShortcutAction::CameraBackward,
+        ShortcutAction::CameraRight,
+    ] {
+        kb.clear_action(action);
+    }
+    assert_eq!(move_keys_label(&kb), "I");
+    let lines = coach_lines(&kb, UiLanguage::En);
+    assert!(lines[0].contains('I'));
+    assert_eq!(lines[2], UiLanguage::En.t("coach.catalog_no_key"));
+    for line in &lines {
+        assert!(!line.contains('{'), "unfilled placeholder in {line}");
+    }
+}
+
+#[test]
+fn coach_card_shows_until_got_it_and_then_asks_to_remember() {
+    let (_tmp, repo, session) = setup_test_session("coach_card");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::En;
+    ui_state.prefs.show_controls_hint = true;
+    let got_it = UiLanguage::En.t("coach.got_it");
+
+    let mut frame = |events: Vec<egui::Event>, idx: u64, ui_state: &mut EditorUiState| {
+        run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events,
+                frame_index: idx,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            ui_state,
+        )
+    };
+    let _ = frame(Vec::new(), 1, &mut ui_state);
+    let (shapes, cmds) = frame(Vec::new(), 2, &mut ui_state);
+    assert!(cmds.is_empty());
+    let texts = collect_rendered_texts(&shapes);
+    let (_, button_rect, _) = texts
+        .iter()
+        .find(|(t, _, _)| t == got_it)
+        .expect("coach card should be visible");
+    let target = button_rect.center();
+
+    let (_, cmds) = frame(click_events_at(target), 3, &mut ui_state);
+    assert_eq!(
+        cmds,
+        vec![EditorUiCommand::from(
+            crate::ui::editor::SettingsCmd::DismissControlsHint
+        )]
+    );
+    assert!(!ui_state.prefs.show_controls_hint);
+
+    let (shapes, _) = frame(Vec::new(), 4, &mut ui_state);
+    assert!(
+        !collect_rendered_texts(&shapes)
+            .iter()
+            .any(|(t, _, _)| t == got_it),
+        "coach card should be gone after Got it"
+    );
+}

@@ -446,6 +446,11 @@ fn handle_global_function_key(
     let mod_arr = [mods.shift, mods.ctrl, mods.alt];
     let kb = &state.settings.keybinds;
 
+    if kb.matches(ShortcutAction::ShowControls, vk.0, mod_arr) {
+        let modals = &mut state.editor.ui_state.modals;
+        modals.controls_sheet_open = !modals.controls_sheet_open;
+        return true;
+    }
     if kb.matches(ShortcutAction::ToggleFullscreen, vk.0, mod_arr) {
         super::request_user_window_command(
             state,

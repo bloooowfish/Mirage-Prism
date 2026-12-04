@@ -268,10 +268,13 @@ pub enum ShortcutAction {
     CycleTimePreset,
     TimeEarlier,
     TimeLater,
+    /// Opens the controls cheat sheet. Listed last so a key a user already
+    /// bound elsewhere keeps working when this default is filled in.
+    ShowControls,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::CameraForward,
         Self::CameraBackward,
         Self::CameraLeft,
@@ -314,6 +317,7 @@ impl ShortcutAction {
         Self::CycleTimePreset,
         Self::TimeEarlier,
         Self::TimeLater,
+        Self::ShowControls,
     ];
 
     pub const fn group(self) -> ShortcutGroup {
@@ -359,7 +363,8 @@ impl ShortcutAction {
             | Self::ToggleAtmosphereLights
             | Self::CycleTimePreset
             | Self::TimeEarlier
-            | Self::TimeLater => ShortcutGroup::ViewSystem,
+            | Self::TimeLater
+            | Self::ShowControls => ShortcutGroup::ViewSystem,
         }
     }
 
@@ -420,6 +425,7 @@ impl ShortcutAction {
             Self::CycleTimePreset => KeyCombo::bare(b'T' as u16),
             Self::TimeEarlier => KeyCombo::bare(VK_OEM_4),
             Self::TimeLater => KeyCombo::bare(VK_OEM_6),
+            Self::ShowControls => KeyCombo::bare(VK_F1),
         }
     }
 
@@ -467,6 +473,7 @@ impl ShortcutAction {
             Self::CycleTimePreset => "shortcut.action.cycle_time_preset",
             Self::TimeEarlier => "shortcut.action.time_earlier",
             Self::TimeLater => "shortcut.action.time_later",
+            Self::ShowControls => "shortcut.action.show_controls",
         };
         lang.t(key)
     }

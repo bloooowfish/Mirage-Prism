@@ -182,7 +182,7 @@ pub(super) fn draw_utility_strip(
 ) -> UtilityStripReturn {
     let spacing_x = 3.0;
     let divider_w = 7.0;
-    let btn_count = if has_debug { 7 } else { 6 };
+    let btn_count = if has_debug { 8 } else { 7 };
     let divider_count = 2usize;
     let inner_w = btn_count as f32 * STRIP_BTN_SIDE
         + divider_count as f32 * divider_w
@@ -342,6 +342,21 @@ fn draw_utility_app_group(
     let lang = state.prefs.ui_lang;
     let btn_size = Vec2::splat(STRIP_BTN_SIDE);
     let kb = &state.prefs.keybinds;
+    let help_resp = theme::selectable_icon_button(
+        ui,
+        state.modals.controls_sheet_open,
+        IconKind::Info,
+        btn_size,
+        GLASS_TEXT,
+        &kb.hint_suffix(
+            crate::keybinds::ShortcutAction::ShowControls,
+            lang.t("hud.utility.controls_tip"),
+        ),
+    );
+    if help_resp.clicked() {
+        state.modals.controls_sheet_open = !state.modals.controls_sheet_open;
+    }
+
     let ui_key = kb.label(crate::keybinds::ShortcutAction::ToggleUiMode);
     let hide_tip = if ui_key.is_empty() {
         lang.t("hud.utility.hide_hud_tip").to_owned()

@@ -133,6 +133,8 @@ impl EditorRuntime {
         ui_state.prefs.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.prefs.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.prefs.wheel_mode = settings.camera.wheel_mode;
+        ui_state.prefs.look = settings.camera.look_feel();
+        ui_state.prefs.show_controls_hint = !settings.interface.controls_hint_dismissed;
         ui_state.infra.verbose_logging = settings.interface.verbose_logging;
         ui_state.prefs.keybinds = settings.keybinds.clone();
         ui_state.infra.configured_game_dir = settings.game_dir.clone();

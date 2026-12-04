@@ -39,6 +39,8 @@ pub enum SettingsCmd {
     SetUiScale(Option<f32>),
     SetUiLanguage(UiLanguage),
     SetWheelMode(WheelMode),
+    /// The first-run controls card was closed; remember it.
+    DismissControlsHint,
     SetKeyBinding(crate::keybinds::ShortcutAction, crate::keybinds::KeyCombo),
     ResetKeyBinding(crate::keybinds::ShortcutAction),
     ClearKeyBinding(crate::keybinds::ShortcutAction),
@@ -48,7 +50,9 @@ pub enum SettingsCmd {
     RemoveExtraGameDir(std::path::PathBuf),
     PreviewFfxivCfgPath(std::path::PathBuf),
     PickFfxivCfgFile,
-    ApplyFfxivCfgImport { include_display: bool },
+    ApplyFfxivCfgImport {
+        include_display: bool,
+    },
     CancelFfxivCfgImport,
     OpenLogsFolder,
     OpenShaderCacheFolder,

@@ -1,6 +1,8 @@
 pub mod app_modals;
 pub mod catalog_drawer;
+pub mod coach_card;
 pub mod command;
+pub mod controls_sheet;
 pub mod designs_drawer;
 pub mod dye_picker;
 pub mod exterior_fixtures;
@@ -98,6 +100,7 @@ pub fn draw_editor_workspace(
     if data.mode == WorkspaceMode::View {
         let mut commands = Vec::new();
         overlays::draw_view_mode_overlay(ctx, viewport_rect, state, data, &mut commands);
+        controls_sheet::draw_controls_sheet(ctx, state);
         return EditorUiOutput {
             commands,
             viewport_rect,
@@ -123,6 +126,7 @@ pub fn draw_editor_workspace(
 
     overlays::draw_viewport_overlays(ctx, viewport_rect, &hud, state, data, &mut commands);
     app_modals::draw_modals(ctx, state, data, &mut commands);
+    controls_sheet::draw_controls_sheet(ctx, state);
 
     EditorUiOutput {
         commands,

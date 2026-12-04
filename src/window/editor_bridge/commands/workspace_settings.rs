@@ -81,6 +81,11 @@ impl EditorRuntime {
                 env.settings.camera.wheel_mode = mode;
                 *env.settings_save_now = true;
             }
+            SettingsCmd::DismissControlsHint => {
+                self.ui_state.prefs.show_controls_hint = false;
+                env.settings.interface.controls_hint_dismissed = true;
+                *env.settings_save_now = true;
+            }
             SettingsCmd::SetKeyBinding(action, combo) => {
                 self.apply_set_key_binding(action, combo, env);
             }
@@ -192,6 +197,7 @@ impl EditorRuntime {
         self.ui_state
             .set_panel_opacity(defaults.interface.panel_opacity);
         self.ui_state.prefs.wheel_mode = defaults.camera.wheel_mode;
+        self.ui_state.prefs.look = defaults.camera.look_feel();
         self.ui_state.prefs.keybinds = defaults.keybinds.clone();
         self.ui_state.prefs.capturing_keybind = None;
         self.ui_state.modals.ffxiv_cfg_import = None;

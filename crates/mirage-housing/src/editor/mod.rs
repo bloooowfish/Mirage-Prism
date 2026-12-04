@@ -23,6 +23,7 @@ pub mod shopping;
 pub mod shopping_html;
 pub mod transforms;
 pub mod validation;
+pub mod viewport_cursor;
 
 use std::collections::{HashMap, HashSet};
 

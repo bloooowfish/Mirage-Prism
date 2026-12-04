@@ -399,6 +399,9 @@ pub struct UiPrefsState {
     pub ui_scale_override: Option<f32>,
     pub panel_opacity: f32,
     pub wheel_mode: WheelMode,
+    pub look: crate::settings::LookFeel,
+    /// Show the first-run "getting around" card.
+    pub show_controls_hint: bool,
     pub keybinds: crate::keybinds::KeyBindings,
     pub capturing_keybind: Option<crate::keybinds::ShortcutAction>,
     pub favorite_stains: Vec<u8>,
@@ -414,6 +417,8 @@ impl UiPrefsState {
             ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             panel_opacity: crate::settings::DEFAULT_PANEL_OPACITY,
             wheel_mode: WheelMode::FlySpeed,
+            look: crate::settings::LookFeel::default(),
+            show_controls_hint: false,
             keybinds: crate::keybinds::KeyBindings::default(),
             capturing_keybind: None,
             favorite_stains: Vec::new(),
@@ -449,6 +454,8 @@ impl Default for DockLayoutState {
 
 #[derive(Clone, Debug)]
 pub struct ModalDialogStates {
+    /// Controls cheat sheet (F1 / HUD help button).
+    pub controls_sheet_open: bool,
     pub options_modal_open: bool,
     /// Options footer is showing the inline "reset all settings?" confirm row.
     pub reset_settings_confirm: bool,
@@ -469,6 +476,7 @@ pub struct ModalDialogStates {
 impl ModalDialogStates {
     fn for_lang(ui_lang: UiLanguage) -> Self {
         Self {
+            controls_sheet_open: false,
             options_modal_open: false,
             reset_settings_confirm: false,
             options_tab: OptionsTab::Display,
@@ -736,6 +744,10 @@ impl EditorUiState {
     }
 
     pub fn dismiss_top_modal(&mut self) -> bool {
+        if self.modals.controls_sheet_open {
+            self.modals.controls_sheet_open = false;
+            return true;
+        }
         if self.modals.unsaved_prompt.take().is_some() {
             return true;
         }
