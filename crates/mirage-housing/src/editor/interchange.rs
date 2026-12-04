@@ -8,7 +8,10 @@ use crate::editor::document::PresetDocument;
 use crate::editor::makeplace::{decode_preset_json as decode_mp_or_legacy, encode_makeplace_json};
 pub use crate::editor::shopping::{
     ShoppingItemKind, ShoppingItemRow, ShoppingList, build_shopping_list, encode_teamcraft_import,
-    export_shopping_text_table, export_shopping_text_table_for_lang, teamcraft_import_url,
+    export_shopping_text_checklist, export_shopping_text_checklist_for_lang, teamcraft_import_url,
+};
+pub use crate::editor::shopping_html::{
+    export_shopping_html_checklist, export_shopping_html_checklist_for_lang,
 };
 
 /// Decodes preset JSON bytes saved in UTF-8 (with or without BOM) or UTF-16LE/BE

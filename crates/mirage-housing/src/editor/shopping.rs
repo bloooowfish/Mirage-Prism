@@ -29,6 +29,7 @@ pub struct ShoppingItemRow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShoppingList {
+    pub preset_id: String,
     pub preset_name: String,
     pub scope: ZoneScope,
     pub items: Vec<ShoppingItemRow>,
@@ -220,6 +221,7 @@ impl<'a> ShoppingCollector<'a> {
             })
             .collect();
         ShoppingList {
+            preset_id: doc.meta.id.as_str().to_owned(),
             preset_name: doc.meta.name.clone(),
             scope,
             items,
@@ -316,98 +318,34 @@ pub fn teamcraft_import_url(
     }
 }
 
-fn char_display_width(ch: char) -> usize {
-    if ch.is_control() || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{FEFF}') {
-        return 0;
-    }
-    match ch as u32 {
-        0x1100..=0x115F
-        | 0x2E80..=0x303E
-        | 0x3041..=0x33FF
-        | 0x3400..=0x4DBF
-        | 0x4E00..=0x9FFF
-        | 0xA960..=0xA97C
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE10..=0xFE6F
-        | 0xFF01..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x20000..=0x2FFFF
-        | 0x30000..=0x3FFFF => 2,
-        _ => 1,
-    }
+#[derive(Clone, Debug)]
+pub(super) struct SortedItemStainRow {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) stain: Option<String>,
+    pub(super) count: u32,
+    pub(super) item_id: u32,
 }
 
-fn display_width(text: &str) -> usize {
-    text.chars().map(char_display_width).sum()
+#[derive(Clone, Debug)]
+pub(super) struct SortedMaterialRow {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) count: u32,
+    pub(super) item_id: u32,
 }
 
-fn push_padded_cell(out: &mut String, text: &str, width: usize, align_right: bool) {
-    let pad = width.saturating_sub(display_width(text));
-    if align_right {
-        for _ in 0..pad {
-            out.push(' ');
-        }
-        out.push_str(text);
-    } else {
-        out.push_str(text);
-        for _ in 0..pad {
-            out.push(' ');
-        }
-    }
+#[derive(Clone, Debug)]
+pub(super) struct SortedDyeRow {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) count: u32,
 }
 
-fn write_text_table(
-    out: &mut String,
-    title: &str,
-    headers: &[&str],
-    rows: &[Vec<String>],
-    right: &[bool],
-) {
-    if rows.is_empty() {
-        return;
-    }
-    let cols = headers.len();
-    let mut widths: Vec<usize> = headers.iter().map(|h| display_width(h)).collect();
-    for row in rows {
-        for (idx, cell) in row.iter().enumerate().take(cols) {
-            widths[idx] = widths[idx].max(display_width(cell));
-        }
-    }
-
-    let _ = writeln!(out, "\n{title}");
-    for (idx, header) in headers.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(" | ");
-        }
-        push_padded_cell(out, header, widths[idx], *right.get(idx).unwrap_or(&false));
-    }
-    out.push('\n');
-    for (idx, &w) in widths.iter().enumerate() {
-        if idx > 0 {
-            out.push_str("-+-");
-        }
-        for _ in 0..w {
-            out.push('-');
-        }
-    }
-    out.push('\n');
-    for row in rows {
-        for (idx, cell) in row.iter().enumerate().take(cols) {
-            if idx > 0 {
-                out.push_str(" | ");
-            }
-            push_padded_cell(out, cell, widths[idx], *right.get(idx).unwrap_or(&false));
-        }
-        out.push('\n');
-    }
-}
-
-fn item_id_cell(item_id: u32) -> String {
-    if item_id == 0 {
-        "-".to_owned()
-    } else {
-        item_id.to_string()
+pub(super) fn scope_label(lang: UiLanguage, scope: ZoneScope) -> &'static str {
+    match scope {
+        ZoneScope::Interior => lang.t("interchange.shopping_scope_interior"),
+        ZoneScope::Exterior => lang.t("interchange.shopping_scope_exterior"),
     }
 }
 
@@ -423,24 +361,25 @@ const fn placement_category_rank(cat: Option<PlacementCategory>) -> u8 {
     }
 }
 
-fn sorted_item_stain_rows(
+pub(super) fn sorted_item_stain_rows(
     list: &ShoppingList,
     kind: ShoppingItemKind,
     sort_by_category: bool,
     resolve_item: &impl Fn(ShoppingItemKind, u16, u32) -> String,
     resolve_stain: &impl Fn(u8) -> String,
-) -> Vec<Vec<String>> {
+) -> Vec<SortedItemStainRow> {
+    let key_prefix = match kind {
+        ShoppingItemKind::Furniture => 'f',
+        ShoppingItemKind::Fixture => 'x',
+        ShoppingItemKind::Material => 'm',
+    };
     let mut entries: Vec<_> = list
         .items
         .iter()
         .filter(|r| r.kind == kind)
         .map(|row| {
             let name = resolve_item(row.kind, row.catalog_id, row.item_id);
-            let stain = if row.stain == 0 {
-                "-".to_owned()
-            } else {
-                resolve_stain(row.stain)
-            };
+            let stain = (row.stain != 0).then(|| resolve_stain(row.stain));
             let cat_rank = if sort_by_category {
                 placement_category_rank(row.category)
             } else {
@@ -450,32 +389,35 @@ fn sorted_item_stain_rows(
                 cat_rank,
                 name.to_lowercase(),
                 row.stain != 0,
-                stain.to_lowercase(),
-                row.item_id,
-                vec![
+                stain.as_deref().unwrap_or("").to_lowercase(),
+                SortedItemStainRow {
+                    key: format!(
+                        "{key_prefix}:{}:{}:{}",
+                        row.catalog_id, row.item_id, row.stain
+                    ),
                     name,
                     stain,
-                    row.count.to_string(),
-                    item_id_cell(row.item_id),
-                ],
+                    count: row.count,
+                    item_id: row.item_id,
+                },
             )
         })
         .collect();
     entries.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.5[0].cmp(&b.5[0]))
+            .then_with(|| a.4.name.cmp(&b.4.name))
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.3.cmp(&b.3))
-            .then_with(|| a.4.cmp(&b.4))
+            .then_with(|| a.4.item_id.cmp(&b.4.item_id))
     });
-    entries.into_iter().map(|entry| entry.5).collect()
+    entries.into_iter().map(|entry| entry.4).collect()
 }
 
-fn sorted_material_rows(
+pub(super) fn sorted_material_rows(
     list: &ShoppingList,
     resolve_item: &impl Fn(ShoppingItemKind, u16, u32) -> String,
-) -> Vec<Vec<String>> {
+) -> Vec<SortedMaterialRow> {
     let mut entries: Vec<_> = list
         .items
         .iter()
@@ -484,58 +426,111 @@ fn sorted_material_rows(
             let name = resolve_item(row.kind, row.catalog_id, row.item_id);
             (
                 name.to_lowercase(),
-                row.item_id,
-                vec![name, row.count.to_string(), item_id_cell(row.item_id)],
+                SortedMaterialRow {
+                    key: format!("m:{}", row.item_id),
+                    name,
+                    count: row.count,
+                    item_id: row.item_id,
+                },
             )
         })
         .collect();
     entries.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| a.2[0].cmp(&b.2[0]))
-            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.1.name.cmp(&b.1.name))
+            .then_with(|| a.1.item_id.cmp(&b.1.item_id))
     });
-    entries.into_iter().map(|entry| entry.2).collect()
+    entries.into_iter().map(|entry| entry.1).collect()
 }
 
-fn sorted_dye_rows(list: &ShoppingList, resolve_stain: &impl Fn(u8) -> String) -> Vec<Vec<String>> {
+pub(super) fn sorted_dye_rows(
+    list: &ShoppingList,
+    resolve_stain: &impl Fn(u8) -> String,
+) -> Vec<SortedDyeRow> {
     let mut entries: Vec<_> = list
         .stains
         .iter()
         .map(|(&stain, &count)| {
             let name = resolve_stain(stain);
-            (name.to_lowercase(), stain, vec![name, count.to_string()])
+            (
+                name.to_lowercase(),
+                stain,
+                SortedDyeRow {
+                    key: format!("d:{stain}"),
+                    name,
+                    count,
+                },
+            )
         })
         .collect();
     entries.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| a.2[0].cmp(&b.2[0]))
+            .then_with(|| a.2.name.cmp(&b.2.name))
             .then_with(|| a.1.cmp(&b.1))
     });
     entries.into_iter().map(|entry| entry.2).collect()
 }
 
-pub fn export_shopping_text_table(
+fn write_item_stain_checklist(out: &mut String, title: &str, rows: &[SortedItemStainRow]) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{title}");
+    for row in rows {
+        let _ = write!(out, "- [ ] {} × {}", row.name, row.count);
+        if let Some(stain) = &row.stain {
+            let _ = write!(out, " ({stain})");
+        }
+        if row.item_id != 0 {
+            let _ = write!(out, "  #{}", row.item_id);
+        }
+        out.push('\n');
+    }
+}
+
+fn write_material_checklist(out: &mut String, title: &str, rows: &[SortedMaterialRow]) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{title}");
+    for row in rows {
+        let _ = write!(out, "- [ ] {} × {}", row.name, row.count);
+        if row.item_id != 0 {
+            let _ = write!(out, "  #{}", row.item_id);
+        }
+        out.push('\n');
+    }
+}
+
+fn write_dye_checklist(out: &mut String, title: &str, rows: &[SortedDyeRow]) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{title}");
+    for row in rows {
+        let _ = writeln!(out, "- [ ] {} × {}", row.name, row.count);
+    }
+}
+
+pub fn export_shopping_text_checklist(
     list: &ShoppingList,
     resolve_item: impl Fn(ShoppingItemKind, u16, u32) -> String,
     resolve_stain: impl Fn(u8) -> String,
 ) -> String {
-    export_shopping_text_table_for_lang(list, UiLanguage::En, resolve_item, resolve_stain)
+    export_shopping_text_checklist_for_lang(list, UiLanguage::En, resolve_item, resolve_stain)
 }
 
-pub fn export_shopping_text_table_for_lang(
+pub fn export_shopping_text_checklist_for_lang(
     list: &ShoppingList,
     lang: UiLanguage,
     resolve_item: impl Fn(ShoppingItemKind, u16, u32) -> String,
     resolve_stain: impl Fn(u8) -> String,
 ) -> String {
     let mut out = String::new();
-    let scope_label = match list.scope {
-        ZoneScope::Interior => lang.t("interchange.shopping_scope_interior"),
-        ZoneScope::Exterior => lang.t("interchange.shopping_scope_exterior"),
-    };
+    let scope = scope_label(lang, list.scope);
     let _ = writeln!(
         out,
-        "{} — {} ({scope_label})",
+        "{} — {} ({scope})",
         list.preset_name,
         lang.t("interchange.shopping_title")
     );
@@ -566,39 +561,25 @@ pub fn export_shopping_text_table_for_lang(
         return out;
     }
 
-    let col_item = lang.t("interchange.shopping_col_item");
-    let col_stain = lang.t("interchange.shopping_col_stain");
-    let col_qty = lang.t("interchange.shopping_col_qty");
-    let col_item_id = lang.t("interchange.shopping_col_item_id");
-    let col_dye = lang.t("interchange.shopping_col_dye");
-
-    write_text_table(
+    write_item_stain_checklist(
         &mut out,
         lang.t("interchange.shopping_section_furniture"),
-        &[col_item, col_stain, col_qty, col_item_id],
         &furniture_rows,
-        &[false, false, true, true],
     );
-    write_text_table(
+    write_item_stain_checklist(
         &mut out,
         lang.t("interchange.shopping_section_fixtures"),
-        &[col_item, col_stain, col_qty, col_item_id],
         &fixture_rows,
-        &[false, false, true, true],
     );
-    write_text_table(
+    write_material_checklist(
         &mut out,
         lang.t("interchange.shopping_section_materials"),
-        &[col_item, col_qty, col_item_id],
         &material_rows,
-        &[false, true, true],
     );
-    write_text_table(
+    write_dye_checklist(
         &mut out,
         lang.t("interchange.shopping_section_dyes"),
-        &[col_dye, col_qty],
         &dye_rows,
-        &[false, true],
     );
 
     out
@@ -799,10 +780,11 @@ mod tests {
     }
 
     #[test]
-    fn text_table_localizes_and_aligns_cjk_columns() {
+    fn text_checklist_localizes_and_formats_checkbox_rows() {
         let mut stains = BTreeMap::new();
         stains.insert(5, 2);
         let list = ShoppingList {
+            preset_id: "tea-house".to_owned(),
             preset_name: "Tea House".to_owned(),
             scope: ZoneScope::Interior,
             items: vec![
@@ -833,17 +815,19 @@ mod tests {
             ],
             stains,
         };
-        let en = export_shopping_text_table(
+        let en = export_shopping_text_checklist(
             &list,
             |_, c, _| format!("Item #{c}"),
             |s| format!("Dye {s}"),
         );
         assert!(en.contains("Tea House — Shopping List (Interior)"));
         assert!(en.contains("[Furniture]"));
+        assert!(en.contains("- [ ] Item #10 × 1  #15148"));
+        assert!(en.contains("- [ ] Item #10 × 2 (Dye 5)  #15148"));
         assert!(en.contains("[Materials & Aquarium]"));
         assert!(en.contains("[Dyes]"));
 
-        let ko = export_shopping_text_table_for_lang(
+        let ko = export_shopping_text_checklist_for_lang(
             &list,
             UiLanguage::Ko,
             |_, _, id| match id {
@@ -853,28 +837,18 @@ mod tests {
             |_| "스노우 화이트".to_owned(),
         );
         assert!(ko.contains("Tea House — 쇼핑 리스트 (실내)"));
-        assert!(ko.contains("[가구]"));
+        assert!(ko.contains("- [ ] 글레이드 칸막이벽 × 2 (스노우 화이트)  #15148"));
         assert!(ko.contains("[소재 · 수조]"));
-        assert!(ko.contains("[염료]"));
-        // Verify CJK border lines align by display width across every line in the Furniture table.
-        let furn_lines: Vec<&str> = ko
-            .lines()
-            .skip_while(|l| *l != "[가구]")
-            .skip(1)
-            .take(4)
-            .collect();
-        let widths: Vec<usize> = furn_lines.iter().map(|l| display_width(l)).collect();
-        assert_eq!(widths[0], widths[1]);
-        assert_eq!(widths[1], widths[2]);
-        assert_eq!(widths[2], widths[3]);
+        assert!(ko.contains("- [ ] 스노우 화이트 × 2"));
     }
 
     #[test]
-    fn text_table_sorts_furniture_by_category_then_name_and_dyes_by_name() {
+    fn text_checklist_sorts_furniture_by_category_then_name_and_dyes_by_name() {
         let mut stains = BTreeMap::new();
         stains.insert(1, 2);
         stains.insert(2, 1);
         let list = ShoppingList {
+            preset_id: "order-test".to_owned(),
             preset_name: "Order Test".to_owned(),
             scope: ZoneScope::Interior,
             items: vec![
@@ -929,7 +903,7 @@ mod tests {
             ],
             stains,
         };
-        let txt = export_shopping_text_table(
+        let txt = export_shopping_text_checklist(
             &list,
             |_, cat, _| match cat {
                 1 => "A Floor".to_owned(),

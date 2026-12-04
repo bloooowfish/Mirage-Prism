@@ -4,7 +4,7 @@ use crate::editor::delta::{SceneDelta, ShellRebuildReason};
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::interchange::{
     NativeMprismCodec, PresetCodec, ShoppingItemKind, build_shopping_list,
-    export_shopping_text_table, teamcraft_import_url,
+    export_shopping_html_checklist, export_shopping_text_checklist, teamcraft_import_url,
 };
 use crate::editor::selection::SelectionMode;
 use crate::editor::{BudgetPolicy, HARD_SAFETY_MAX_OBJECTS};
@@ -213,11 +213,15 @@ fn native_codec_and_shopping_list_csv_markdown_export() {
     let tc_url = teamcraft_import_url(&list, None).unwrap();
     assert!(tc_url.starts_with("https://ffxivteamcraft.com/import/"));
 
-    let txt = export_shopping_text_table(&list, resolve_item, resolve_stain);
+    let txt = export_shopping_text_checklist(&list, resolve_item, resolve_stain);
     assert!(txt.contains("Tea House — Shopping List (Interior)"));
     assert!(txt.contains("Partition, \"White\""));
     assert!(txt.contains("[Dyes]"));
     assert!(txt.contains("Snow White"));
+
+    let html = export_shopping_html_checklist(&list, resolve_item, resolve_stain);
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("Partition, &quot;White&quot;"));
 }
 
 #[test]

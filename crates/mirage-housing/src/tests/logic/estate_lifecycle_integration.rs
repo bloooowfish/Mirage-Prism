@@ -17,8 +17,8 @@ use crate::editor::document::{
 };
 use crate::editor::history::MAX_UNDO_DEPTH;
 use crate::editor::interchange::{
-    NativeMprismCodec, PresetCodec, build_shopping_list, export_shopping_text_table,
-    teamcraft_import_url,
+    NativeMprismCodec, PresetCodec, build_shopping_list, export_shopping_html_checklist,
+    export_shopping_text_checklist, teamcraft_import_url,
 };
 use crate::editor::picking::{
     BVH_TRIANGLE_THRESHOLD, PickInstance, PickMesh, PickRay, marquee_select, pick_sorted,
@@ -277,7 +277,7 @@ fn verify_shopping_exports(doc: &PresetDocument) {
             .any(|r| r.catalog_id == 140 && r.count == 2)
     );
     assert!(int_list.stains.get(&31).copied().unwrap_or(0) >= 2);
-    let int_txt = export_shopping_text_table(
+    let int_txt = export_shopping_text_checklist(
         &int_list,
         |_, cat, _| format!("Indoor #{cat}"),
         |s| format!("Dye {s}"),
@@ -285,6 +285,12 @@ fn verify_shopping_exports(doc: &PresetDocument) {
     assert!(int_txt.contains("Shopping List (Interior)"));
     assert!(int_txt.contains("Indoor #140"));
     assert!(int_txt.contains("Dye 31"));
+    let int_html = export_shopping_html_checklist(
+        &int_list,
+        |_, cat, _| format!("Indoor #{cat}"),
+        |s| format!("Dye {s}"),
+    );
+    assert!(int_html.contains("Indoor #140"));
 
     let ext_list = build_shopping_list(doc, ZoneScope::Exterior, None);
     assert_eq!(ext_list.scope, ZoneScope::Exterior);
@@ -304,7 +310,7 @@ fn verify_shopping_exports(doc: &PresetDocument) {
     assert_eq!(ext_list.stains.get(&73), Some(&2));
     let ext_tc = teamcraft_import_url(&ext_list, None).unwrap();
     assert!(ext_tc.starts_with("https://ffxivteamcraft.com/import/"));
-    let ext_txt = export_shopping_text_table(
+    let ext_txt = export_shopping_text_checklist(
         &ext_list,
         |_, cat, _| format!("Yard #{cat}"),
         |s| format!("YardDye {s}"),

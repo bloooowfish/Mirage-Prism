@@ -562,7 +562,7 @@ fn preset_menu_keeps_shortcuts_out_of_labels() {
     let defaults = KeyBindings::default();
     for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
         let entries = preset_menu_entries(lang, &defaults);
-        assert_eq!(entries.len(), 15);
+        assert_eq!(entries.len(), 16);
         assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
         for (action, label, shortcut) in entries.iter().flatten() {
             assert!(

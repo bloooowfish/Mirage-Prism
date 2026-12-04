@@ -196,6 +196,7 @@ pub(crate) enum PresetMenuAction {
     ImportJson,
     ExportJson,
     ShoppingTeamcraft,
+    ShoppingHtml,
     ShoppingText,
     Settings,
     Exit,
@@ -208,7 +209,7 @@ pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, String
 pub(crate) fn preset_menu_entries(
     lang: UiLanguage,
     keybinds: &KeyBindings,
-) -> [PresetMenuEntry; 15] {
+) -> [PresetMenuEntry; 16] {
     use PresetMenuAction as A;
     [
         Some((
@@ -252,6 +253,11 @@ pub(crate) fn preset_menu_entries(
         Some((
             A::ShoppingTeamcraft,
             lang.t("topbar.menu.shopping_teamcraft"),
+            String::new(),
+        )),
+        Some((
+            A::ShoppingHtml,
+            lang.t("topbar.menu.shopping_html"),
             String::new(),
         )),
         Some((
@@ -403,9 +409,15 @@ fn run_preset_menu_action(
             }
             .into(),
         ),
+        A::ShoppingHtml => commands.push(
+            PresetCmd::ExportShoppingList {
+                format: ShoppingListFormat::HtmlChecklist,
+            }
+            .into(),
+        ),
         A::ShoppingText => commands.push(
             PresetCmd::ExportShoppingList {
-                format: ShoppingListFormat::TextTable,
+                format: ShoppingListFormat::TextChecklist,
             }
             .into(),
         ),

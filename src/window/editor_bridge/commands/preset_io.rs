@@ -6,8 +6,8 @@ use windows::Win32::Foundation::HWND;
 use super::{CommandDispatchEnv, EditorRuntime};
 use crate::editor::document::PresetId;
 use crate::editor::interchange::{
-    ShoppingItemKind, build_shopping_list, export_shopping_text_table_for_lang,
-    teamcraft_import_url,
+    ShoppingItemKind, build_shopping_list, export_shopping_html_checklist_for_lang,
+    export_shopping_text_checklist_for_lang, teamcraft_import_url,
 };
 use crate::editor::repo::current_unix_seconds;
 use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
@@ -386,7 +386,7 @@ impl EditorRuntime {
                     self.show_warning_toast(lang.t("cmd.shopping_teamcraft_copy_failed"));
                 }
             }
-            ShoppingListFormat::TextTable => {
+            ShoppingListFormat::HtmlChecklist | ShoppingListFormat::TextChecklist => {
                 let resolve_item = |kind: ShoppingItemKind, catalog_id: u16, item_id: u32| {
                     resolve_shopping_item_name(
                         catalog.as_deref(),
@@ -407,8 +407,21 @@ impl EditorRuntime {
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| shopping_fallback_stain_name(lang, stain_id))
                 };
-                let text =
-                    export_shopping_text_table_for_lang(&list, lang, resolve_item, resolve_stain);
+                let content = match format {
+                    ShoppingListFormat::HtmlChecklist => export_shopping_html_checklist_for_lang(
+                        &list,
+                        lang,
+                        resolve_item,
+                        resolve_stain,
+                    ),
+                    ShoppingListFormat::TextChecklist => export_shopping_text_checklist_for_lang(
+                        &list,
+                        lang,
+                        resolve_item,
+                        resolve_stain,
+                    ),
+                    ShoppingListFormat::Teamcraft => unreachable!(),
+                };
                 let (ext, filter_label, pattern, title) = shopping_dialog_meta(lang, format);
                 let default_name =
                     format!("{}-shopping.{ext}", self.session.document.meta.id.as_str());
@@ -426,7 +439,7 @@ impl EditorRuntime {
                 ) else {
                     return;
                 };
-                match std::fs::write(&dst, text) {
+                match std::fs::write(&dst, content) {
                     Ok(()) => {
                         let path = dst.display().to_string();
                         self.show_toast(lang.tf("cmd.shopping_list_saved", &[("path", &path)]));
@@ -546,7 +559,10 @@ pub(crate) fn shopping_dialog_meta(
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     let title = lang.t("cmd.shopping_export_title");
     match format {
-        ShoppingListFormat::Teamcraft | ShoppingListFormat::TextTable => {
+        ShoppingListFormat::HtmlChecklist => {
+            ("html", lang.t("cmd.shopping_filter_html"), "*.html", title)
+        }
+        ShoppingListFormat::Teamcraft | ShoppingListFormat::TextChecklist => {
             ("txt", lang.t("cmd.shopping_filter_text"), "*.txt", title)
         }
     }

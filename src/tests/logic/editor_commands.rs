@@ -141,8 +141,12 @@ fn localized_command_toasts_and_shopping_helpers_cover_all_languages() {
             shopping_dialog_meta(lang, ShoppingListFormat::Teamcraft);
         assert_eq!((tc_ext, tc_pat), ("txt", "*.txt"));
         assert!(!tc_filter.is_empty() && !tc_title.is_empty());
+        let (html_ext, html_filter, html_pat, html_title) =
+            shopping_dialog_meta(lang, ShoppingListFormat::HtmlChecklist);
+        assert_eq!((html_ext, html_pat), ("html", "*.html"));
+        assert!(!html_filter.is_empty() && !html_title.is_empty());
         let (txt_ext, txt_filter, txt_pat, txt_title) =
-            shopping_dialog_meta(lang, ShoppingListFormat::TextTable);
+            shopping_dialog_meta(lang, ShoppingListFormat::TextChecklist);
         assert_eq!((txt_ext, txt_pat), ("txt", "*.txt"));
         assert!(!txt_filter.is_empty() && !txt_title.is_empty());
     }

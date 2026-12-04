@@ -149,7 +149,8 @@ pub enum FixtureFloorTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShoppingListFormat {
     Teamcraft,
-    TextTable,
+    HtmlChecklist,
+    TextChecklist,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
