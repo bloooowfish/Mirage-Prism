@@ -43,20 +43,33 @@ pub(super) fn draw_right_scene_cards(
     }
 
     if let Some(insp_max) = slots.inspector_max_rect {
-        let rendered = draw_auto_height_glass_card(
-            ctx,
-            "mp_hud_inspector_card",
-            insp_max.min,
-            insp_max.width(),
-            insp_max.height(),
-            panel_frame_with_opacity(panel_opacity),
-            |ui, _max_inner_h| {
-                apply_panel_compact_style(ui.style_mut(), font_size_px);
-                inspector_panel::draw_inspector_panel(ui, state, data, commands);
-            },
-        );
-        rects.inspector_card = Some(rendered);
+        rects.inspector_card = Some(draw_right_inspector_card(
+            ctx, insp_max, state, data, commands,
+        ));
     }
+}
+
+pub(super) fn draw_right_inspector_card(
+    ctx: &egui::Context,
+    insp_max: Rect,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> Rect {
+    let font_size_px = state.prefs.font_size_px;
+    let panel_opacity = state.prefs.panel_opacity;
+    draw_auto_height_glass_card(
+        ctx,
+        "mp_hud_inspector_card",
+        insp_max.min,
+        insp_max.width(),
+        insp_max.height(),
+        panel_frame_with_opacity(panel_opacity),
+        |ui, _max_inner_h| {
+            apply_panel_compact_style(ui.style_mut(), font_size_px);
+            inspector_panel::draw_inspector_panel(ui, state, data, commands);
+        },
+    )
 }
 
 pub(super) fn draw_right_auxiliary_panel(
@@ -146,7 +159,9 @@ fn draw_floating_panel_header(
     lang: UiLanguage,
     on_close: impl FnOnce(),
 ) {
-    if draw_hud_header_shell(ui, lang, |ui| {
+    // Auxiliary right panels fall back to the Outliner rather than closing
+    // the whole dock, so the button is labelled for what it does.
+    if draw_hud_header_shell(ui, lang.t("hud.back_to_outliner_esc"), |ui| {
         ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
     }) {
         on_close();
@@ -283,7 +298,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
     let mut next_tab = None;
     let mut clear_fav = false;
     let mut clear_role = false;
-    if draw_hud_header_shell(ui, lang, |ui| {
+    if draw_hud_header_shell(ui, lang.t("hud.close_esc"), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = row_h;
             ui.spacing_mut().item_spacing.x = theme::sp::S;
@@ -302,6 +317,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
         });
     }) {
         state.dock.bottom_dock_open = false;
+        state.dock.restore_bottom_dock_after_ghost = false;
         state.modals.catalog_fav_menu = None;
     }
     if let Some(tab) = next_tab {

@@ -26,6 +26,12 @@ pub(crate) enum AutosaveEvent {
 }
 
 impl AutosaveTracker {
+    /// True while the most recent autosave attempt failed and retries are
+    /// pending; cleared by a successful autosave or a manual save.
+    pub(crate) fn is_failing(&self) -> bool {
+        self.failures > 0
+    }
+
     pub(crate) fn reset(&mut self, rev: u64) {
         *self = Self {
             last_seen_rev: rev,

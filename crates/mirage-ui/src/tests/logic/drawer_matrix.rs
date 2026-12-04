@@ -351,7 +351,7 @@ fn check_exterior_case(
     let fence = expect_ui_text(lang, "담장", "Fence", "塀");
     let united = expect_ui_text(
         lang,
-        "일체형 외벽 선택 적용...",
+        "일체형 외장재 선택 적용...",
         "Apply united exterior set...",
         "一体型外装を選択適用...",
     );

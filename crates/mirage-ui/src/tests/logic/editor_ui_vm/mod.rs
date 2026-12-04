@@ -4,6 +4,7 @@ mod drawer_matrix;
 mod ward_plot_edits;
 
 mod catalog;
+mod controls_sheet;
 mod designs_presets_theme;
 mod dye_picker;
 mod fixtures_and_ward;

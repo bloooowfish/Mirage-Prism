@@ -25,8 +25,8 @@ pub(crate) const GLASS_POPUP_BG: Color32 = rgba_glass(14, 17, 25, 246);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(255, 255, 255, 10);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
 pub(crate) const GLASS_INPUT_HOVER_BG: Color32 = rgba_glass(12, 16, 26, 240);
-pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 34);
-pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 32);
+pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 96);
+pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 56);
 pub(crate) const GLASS_HAIRLINE: Color32 = rgba_glass(255, 255, 255, 20);
 pub(crate) const GLASS_ROW_HOVER: Color32 = rgba_glass(255, 255, 255, 14);
 
@@ -34,7 +34,7 @@ pub(crate) const GLASS_ROW_HOVER: Color32 = rgba_glass(255, 255, 255, 14);
 pub(crate) const GLASS_BTN_BG: Color32 = rgba_glass(42, 50, 68, 220);
 pub(crate) const GLASS_BTN_HOVER: Color32 = rgba_glass(58, 70, 94, 238);
 pub(crate) const GLASS_BTN_ACTIVE: Color32 = rgba_glass(72, 88, 118, 245);
-pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 42);
+pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 96);
 pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 232);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
 
@@ -55,8 +55,8 @@ pub(crate) const GLASS_DANGER_TINT_PRESSED: Color32 = rgba_glass(235, 92, 92, 70
 
 // Text 3-tier + Disabled
 pub const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
-pub(crate) const GLASS_TEXT_DIM: Color32 = Color32::from_rgb(194, 202, 216);
-pub const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
+pub(crate) const GLASS_TEXT_DIM: Color32 = Color32::from_rgb(206, 214, 228);
+pub const GLASS_MUTED: Color32 = Color32::from_rgb(180, 190, 210);
 pub(crate) const GLASS_DISABLED: Color32 = Color32::from_rgb(107, 115, 133);
 
 // Status & Axis

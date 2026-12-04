@@ -5,7 +5,8 @@ use crate::assets::GameAssets;
 use crate::editor::command::MergeKey;
 use crate::editor::document::Transform3D;
 use crate::editor::transforms::{
-    align_objects, distribute_objects, mirror_objects, rotate_objects, translate_objects,
+    align_objects, distribute_objects, mirror_objects, rotate_objects, set_objects_axis,
+    set_objects_yaw, translate_objects,
 };
 use crate::housing_scene::ids::{
     ExteriorSurroundings, HouseSize, HousingDistrict, ObjectId, ZoneScope,
@@ -49,6 +50,23 @@ impl EditorRuntime {
                     vec![(id, transform)],
                 );
             }
+            TransformCmd::SetSelectedAxis { axis, value } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries =
+                    set_objects_axis(&self.session.document, scope, &editable, axis, value);
+                self.execute_snapped_transforms(env, "Set transform", None, false, entries);
+            }
+            TransformCmd::SetSelectedYaw { yaw_rad } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = set_objects_yaw(&self.session.document, scope, &editable, yaw_rad);
+                self.execute_snapped_transforms(env, "Set transform", None, false, entries);
+            }
             TransformCmd::TranslateSelected {
                 delta,
                 space,
@@ -65,7 +83,6 @@ impl EditorRuntime {
                     delta,
                     space,
                     self.session.selection.primary(),
-                    self.session.snap,
                 );
                 let merge_key = merge.then_some(MergeKey::Nudge(editable));
                 self.execute_snapped_transforms(env, "Move furniture", merge_key, false, entries);
@@ -199,9 +216,27 @@ impl EditorRuntime {
         let now_ms = self.now_ms();
         match cmd {
             AppearanceCmd::DyeSelected { stain } => {
-                self.edit_scene(env.renderer, env.assets, env.options, |session| {
-                    session.dye_selected(stain, now_ms)
+                let catalog = self.assets.catalog.clone();
+                let mut outcome = crate::editor::DyeSelectionOutcome::default();
+                let ok = self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    let (out, deltas) =
+                        session.dye_selected_with_catalog(stain, catalog.as_deref(), now_ms)?;
+                    outcome = out;
+                    Ok(deltas)
                 });
+                if ok && outcome.skipped_undyeable > 0 {
+                    let lang = self.ui_state.prefs.ui_lang;
+                    if outcome.applied == 0 {
+                        self.show_warning_toast(lang.t("cmd.dye_none_supported"));
+                    } else {
+                        let applied = outcome.applied.to_string();
+                        let skipped = outcome.skipped_undyeable.to_string();
+                        self.show_toast(lang.tf(
+                            "cmd.dye_applied_skipped",
+                            &[("applied", &applied), ("skipped", &skipped)],
+                        ));
+                    }
+                }
             }
             AppearanceCmd::SetObjectCustomData {
                 id,

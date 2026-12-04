@@ -611,13 +611,18 @@ fn draw_object_row_trailing(
             return;
         }
 
-        let delete_clicked = if let Some(n) = target.batch_count {
-            let count_str = n.to_string();
-            let base = lang.tf("outliner.delete_selected_tip", &[("count", &count_str)]);
-            let tip = state
-                .prefs
-                .keybinds
-                .hint_suffix(crate::keybinds::ShortcutAction::DeleteSelection, &base);
+        let delete_clicked = if target.batch_count.is_some() {
+            let n = target.deletable_count;
+            let tip = if n == 0 {
+                lang.t("inspector.all_selected_locked").to_owned()
+            } else {
+                let count_str = n.to_string();
+                let base = lang.tf("outliner.delete_selected_tip", &[("count", &count_str)]);
+                state
+                    .prefs
+                    .keybinds
+                    .hint_suffix(crate::keybinds::ShortcutAction::DeleteSelection, &base)
+            };
             draw_trash_badge_button(ui, n, btn_side, target.can_delete, &tip).clicked()
         } else {
             let tip = lang.t("outliner.delete_item_tip");

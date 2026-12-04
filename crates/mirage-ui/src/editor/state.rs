@@ -12,7 +12,7 @@ use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::settings::WheelMode;
 use mirage_housing::editor::document::{PresetId, Transform3D};
 use mirage_housing::editor::repo::{PresetSort, TrashEntry};
-use mirage_housing::editor::transforms::{CoordSpace, RotationPivot};
+use mirage_housing::editor::transforms::{Axis, CoordSpace, RotationPivot};
 
 use super::outliner_drawer;
 use super::style::{DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE, clamp_font_size};
@@ -177,6 +177,7 @@ pub struct NewPresetModalState {
     pub size: HouseSize,
     pub district: HousingDistrict,
     pub renovation_row_id: u16,
+    pub focus_name: bool,
 }
 
 impl NewPresetModalState {
@@ -187,6 +188,7 @@ impl NewPresetModalState {
             size: HouseSize::Large,
             district: HousingDistrict::LavenderBeds,
             renovation_row_id: 0,
+            focus_name: true,
         }
     }
 }
@@ -197,10 +199,21 @@ impl Default for NewPresetModalState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SaveAsModalState {
     pub open: bool,
     pub name: String,
+    pub focus_name: bool,
+}
+
+impl Default for SaveAsModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            name: String::new(),
+            focus_name: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +334,8 @@ pub struct DesignsDrawerState {
     pub rename_id: Option<PresetId>,
     pub rename_buffer: String,
     pub confirm_delete_id: Option<PresetId>,
+    /// Design card awaiting "overwrite with current selection?" confirmation.
+    pub confirm_overwrite_id: Option<PresetId>,
     pub focus_new_name: bool,
     pub(crate) cached_valid: bool,
     pub(crate) cached_fingerprint: u64,
@@ -344,15 +359,37 @@ pub struct ActiveMultiDrag {
     pub delta_yaw_deg: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MultiTransformMode {
+    #[default]
+    Relative,
+    Absolute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbsoluteDragTarget {
+    Axis(Axis),
+    Yaw,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveMultiAbsDrag {
+    pub target: AbsoluteDragTarget,
+    pub initial: Vec<(ObjectId, Transform3D)>,
+    pub value: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct InspectorPanelState {
     pub dye_search: String,
     pub material_search: String,
     pub fish_search: String,
     pub batch_pivot: RotationPivot,
+    pub multi_transform_mode: MultiTransformMode,
     pub batch_mirror_rotation: bool,
     pub active_single_drag: Option<ActiveSingleDrag>,
     pub active_multi_drag: Option<ActiveMultiDrag>,
+    pub active_multi_abs_drag: Option<ActiveMultiAbsDrag>,
 }
 
 impl Default for InspectorPanelState {
@@ -362,9 +399,11 @@ impl Default for InspectorPanelState {
             material_search: String::new(),
             fish_search: String::new(),
             batch_pivot: RotationPivot::SelectionCenter,
+            multi_transform_mode: MultiTransformMode::Relative,
             batch_mirror_rotation: true,
             active_single_drag: None,
             active_multi_drag: None,
+            active_multi_abs_drag: None,
         }
     }
 }
@@ -380,11 +419,15 @@ pub struct AppInfraState {
     pub verbose_logging: bool,
     pub log_dir: Option<&'static std::path::Path>,
     pub shader_cache_dir: Option<std::path::PathBuf>,
+    pub fonts_dir: Option<std::path::PathBuf>,
+    pub font_status: crate::ui::UiFontStatus,
     pub env_filter_active: bool,
     pub active_game_dir: std::path::PathBuf,
     pub configured_game_dir: Option<std::path::PathBuf>,
     pub extra_game_dirs: Vec<(std::path::PathBuf, Vec<ExhLang>)>,
     pub detected_ffxiv_cfgs: Vec<mirage_housing::ffxiv_cfg::DetectedFfxivCfg>,
+    /// Background autosave is currently failing (retrying with backoff).
+    pub autosave_failing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -395,6 +438,9 @@ pub struct UiPrefsState {
     pub ui_scale_override: Option<f32>,
     pub panel_opacity: f32,
     pub wheel_mode: WheelMode,
+    pub look: crate::settings::LookFeel,
+    /// Show the first-run "getting around" card.
+    pub show_controls_hint: bool,
     pub keybinds: crate::keybinds::KeyBindings,
     pub capturing_keybind: Option<crate::keybinds::ShortcutAction>,
     pub favorite_stains: Vec<u8>,
@@ -410,6 +456,8 @@ impl UiPrefsState {
             ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             panel_opacity: crate::settings::DEFAULT_PANEL_OPACITY,
             wheel_mode: WheelMode::FlySpeed,
+            look: crate::settings::LookFeel::default(),
+            show_controls_hint: false,
             keybinds: crate::keybinds::KeyBindings::default(),
             capturing_keybind: None,
             favorite_stains: Vec::new(),
@@ -422,6 +470,8 @@ impl UiPrefsState {
 pub struct DockLayoutState {
     pub bottom_tab: BottomDockTab,
     pub bottom_dock_open: bool,
+    /// Re-open the bottom dock once placement ends or is cancelled.
+    pub restore_bottom_dock_after_ghost: bool,
     pub right_tab: RightDockTab,
     pub right_dock_open: bool,
     pub inspector_collapsed: bool,
@@ -434,6 +484,7 @@ impl Default for DockLayoutState {
         Self {
             bottom_tab: BottomDockTab::Catalog,
             bottom_dock_open: false,
+            restore_bottom_dock_after_ghost: false,
             right_tab: RightDockTab::Scene,
             right_dock_open: true,
             inspector_collapsed: false,
@@ -445,7 +496,11 @@ impl Default for DockLayoutState {
 
 #[derive(Clone, Debug)]
 pub struct ModalDialogStates {
+    /// Controls cheat sheet (F1 / HUD help button).
+    pub controls_sheet_open: bool,
     pub options_modal_open: bool,
+    /// Options footer is showing the inline "reset all settings?" confirm row.
+    pub reset_settings_confirm: bool,
     pub options_tab: OptionsTab,
     pub ffxiv_cfg_import: Option<FfxivCfgImportUiState>,
     pub quit_confirm_open: bool,
@@ -453,6 +508,8 @@ pub struct ModalDialogStates {
     pub save_as_modal: SaveAsModalState,
     pub unsaved_prompt: Option<PendingUnsavedAction>,
     pub recovery_prompt: Option<RecoveryPromptState>,
+    /// Recovery banner is asking "discard permanently?" before deleting.
+    pub recovery_discard_confirm: bool,
     pub pending_size_change: Option<(HouseSize, HousingDistrict)>,
     pub dye_fav_menu: Option<DyeFavMenuState>,
     pub catalog_fav_menu: Option<CatalogFavMenuState>,
@@ -461,7 +518,9 @@ pub struct ModalDialogStates {
 impl ModalDialogStates {
     fn for_lang(ui_lang: UiLanguage) -> Self {
         Self {
+            controls_sheet_open: false,
             options_modal_open: false,
+            reset_settings_confirm: false,
             options_tab: OptionsTab::Display,
             ffxiv_cfg_import: None,
             quit_confirm_open: false,
@@ -469,6 +528,7 @@ impl ModalDialogStates {
             save_as_modal: SaveAsModalState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,
+            recovery_discard_confirm: false,
             pending_size_change: None,
             dye_fav_menu: None,
             catalog_fav_menu: None,
@@ -507,13 +567,18 @@ impl EditorUiState {
         self.inspector.active_multi_drag = None;
         self.designs.rename_id = None;
         self.designs.confirm_delete_id = None;
+        self.designs.confirm_overwrite_id = None;
         self.modals.pending_size_change = None;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn new() -> Self {
         let ui_lang = detect_system_ui_language();
         Self {
-            infra: AppInfraState::default(),
+            infra: AppInfraState {
+                font_status: crate::ui::ui_font_status(),
+                ..AppInfraState::default()
+            },
             prefs: UiPrefsState::for_lang(ui_lang),
             dock: DockLayoutState::default(),
             modals: ModalDialogStates::for_lang(ui_lang),
@@ -571,9 +636,11 @@ impl EditorUiState {
     pub fn select_bottom_tab(&mut self, tab: BottomDockTab) {
         self.dock.bottom_tab = tab;
         self.dock.bottom_dock_open = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn toggle_bottom_tab(&mut self, tab: BottomDockTab) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         if self.dock.bottom_dock_open && self.dock.bottom_tab == tab {
             self.dock.bottom_dock_open = false;
         } else {
@@ -622,17 +689,21 @@ impl EditorUiState {
         self.dock.bottom_tab = BottomDockTab::Catalog;
         self.dock.bottom_dock_open = true;
         self.dock.focus_catalog_search = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn open_save_design_prompt(&mut self) {
         self.dock.bottom_tab = BottomDockTab::Designs;
         self.dock.bottom_dock_open = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
         self.designs.focus_new_name = true;
         self.designs.rename_id = None;
         self.designs.confirm_delete_id = None;
+        self.designs.confirm_overwrite_id = None;
     }
 
     pub fn toggle_catalog_favorites(&mut self) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         let already_favs = self.dock.bottom_dock_open
             && self.dock.bottom_tab == BottomDockTab::Catalog
             && self.catalog.favorites_only
@@ -649,6 +720,7 @@ impl EditorUiState {
     }
 
     pub fn toggle_catalog_role(&mut self, role: CatalogRole) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         let already_active = self.dock.bottom_dock_open
             && self.dock.bottom_tab == BottomDockTab::Catalog
             && !self.catalog.favorites_only
@@ -664,9 +736,27 @@ impl EditorUiState {
         }
     }
 
+    /// Temporarily hides the bottom dock while placing a ghost so the viewport
+    /// stays clear; [`Self::restore_bottom_dock_after_ghost`] re-opens it.
+    pub fn hide_bottom_dock_for_ghost(&mut self) {
+        if self.dock.bottom_dock_open {
+            self.dock.bottom_dock_open = false;
+            self.dock.restore_bottom_dock_after_ghost = true;
+        }
+        self.modals.catalog_fav_menu = None;
+    }
+
+    /// Restores the bottom dock if it was hidden for ghost placement.
+    pub fn restore_bottom_dock_after_ghost(&mut self) {
+        if std::mem::take(&mut self.dock.restore_bottom_dock_after_ghost) {
+            self.dock.bottom_dock_open = true;
+        }
+    }
+
     pub fn dismiss_floating_overlay(&mut self) -> bool {
         if self.dock.bottom_dock_open {
             self.dock.bottom_dock_open = false;
+            self.dock.restore_bottom_dock_after_ghost = false;
             self.modals.catalog_fav_menu = None;
             return true;
         }
@@ -688,6 +778,7 @@ impl EditorUiState {
             size: size.canonical_ui(),
             district,
             renovation_row_id: 0,
+            focus_name: true,
         };
     }
 
@@ -698,6 +789,7 @@ impl EditorUiState {
                 .prefs
                 .ui_lang
                 .tf("editor_ui.save_as_copy_name", &[("name", current_name)]),
+            focus_name: true,
         };
     }
 
@@ -707,6 +799,7 @@ impl EditorUiState {
 
     pub fn set_recovery_prompt(&mut self, entry: Option<RecoveryPromptState>) {
         self.modals.recovery_prompt = entry;
+        self.modals.recovery_discard_confirm = false;
     }
 
     pub fn invalidate_trash_cache(&mut self) {
@@ -714,7 +807,8 @@ impl EditorUiState {
     }
 
     pub fn has_open_modal(&self) -> bool {
-        self.modals.unsaved_prompt.is_some()
+        self.modals.controls_sheet_open
+            || self.modals.unsaved_prompt.is_some()
             || self.modals.pending_size_change.is_some()
             || self.modals.quit_confirm_open
             || self.modals.options_modal_open
@@ -723,6 +817,10 @@ impl EditorUiState {
     }
 
     pub fn dismiss_top_modal(&mut self) -> bool {
+        if self.modals.controls_sheet_open {
+            self.modals.controls_sheet_open = false;
+            return true;
+        }
         if self.modals.unsaved_prompt.take().is_some() {
             return true;
         }
@@ -735,13 +833,19 @@ impl EditorUiState {
         }
         if self.modals.save_as_modal.open {
             self.modals.save_as_modal.open = false;
+            self.modals.save_as_modal.focus_name = true;
             return true;
         }
         if self.modals.new_preset_modal.open {
             self.modals.new_preset_modal.open = false;
+            self.modals.new_preset_modal.focus_name = true;
             return true;
         }
         if self.prefs.capturing_keybind.take().is_some() {
+            return true;
+        }
+        if self.modals.reset_settings_confirm {
+            self.modals.reset_settings_confirm = false;
             return true;
         }
         if self.modals.options_modal_open {

@@ -117,7 +117,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
         assert!(
             !texts
                 .iter()
-                .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+                .any(|(t, _, _)| t == "염색 안 함" || t == "No Color")
         );
     }
 
@@ -153,10 +153,10 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     let (popup_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
     let popup_texts = collect_rendered_texts(&popup_shapes);
     assert!(
-        popup_texts.iter().any(|(t, _, _)| t == "염색 없음")
+        popup_texts.iter().any(|(t, _, _)| t == "염색 안 함")
             && !popup_texts
                 .iter()
-                .any(|(t, _, _)| t.contains("염색 없음 (0)")),
+                .any(|(t, _, _)| t.contains("염색 안 함 (0)")),
         "left-clicking inline dye square must open dye palette popover"
     );
 
@@ -176,7 +176,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
         )]
     );
 
-    // Interior Window/Door rows also use inline square dye swatches (single row, no "염색 없음" row).
+    // Interior Window/Door rows also use inline square dye swatches (single row, no "염색 안 함" row).
     session.document.shell.active_scope = ZoneScope::Interior;
     session.document.interior.fixtures.window_style = 301;
     session.document.interior.fixtures.window_stain = 1;
@@ -190,7 +190,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     assert!(
         !int_texts
             .iter()
-            .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+            .any(|(t, _, _)| t == "염색 안 함" || t == "No Color")
     );
     let win_label_rect = int_texts
         .iter()
@@ -253,11 +253,11 @@ fn stain_zero_uses_ui_language_label_even_when_catalog_has_english_no_color() {
     });
     assert_eq!(
         stain_display_name_for(UiLanguage::Ko, 0, Some(&catalog)),
-        "염색 없음"
+        "염색 안 함"
     );
     assert_eq!(
         stain_display_name_for(UiLanguage::En, 0, Some(&catalog)),
-        "No Dye"
+        "No Color"
     );
     assert_eq!(
         stain_display_name_for(UiLanguage::Ja, 0, Some(&catalog)),
@@ -302,7 +302,7 @@ fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
     let trigger_pos = f0
         .texts
         .iter()
-        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .find(|(t, r, _)| t == "염색 안 함" && insp_rect.contains(r.center()))
         .map(|(_, r, _)| r.center())
         .expect("inspector dye trigger");
 
@@ -319,7 +319,9 @@ fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
         "flyout should appear to the left of inspector: search={search_rect:?}, insp={insp_rect:?}"
     );
     assert!(
-        !f2.texts.iter().any(|(t, _, _)| t.contains("염색 없음 (0)")),
+        !f2.texts
+            .iter()
+            .any(|(t, _, _)| t.contains("염색 안 함 (0)")),
         "reset button should not show (0)"
     );
 
@@ -450,7 +452,7 @@ fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
     let trigger_pos = f0
         .texts
         .iter()
-        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .find(|(t, r, _)| t == "염색 안 함" && insp_rect.contains(r.center()))
         .map(|(_, r, _)| r.center())
         .expect("inspector dye trigger");
 
@@ -488,5 +490,114 @@ fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
         (inner_right - bar_rect.right()).abs() <= 2.5,
         "scrollbar should sit flush with flyout right inner edge ({inner_right:.1} vs bar_right={:.1}, flyout={flyout_rect:?})",
         bar_rect.right()
+    );
+}
+
+#[test]
+fn batch_dye_trigger_clears_on_right_click_and_reports_shared_stain() {
+    use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, shared_stain};
+
+    assert_eq!(shared_stain([]), None);
+    assert_eq!(shared_stain([17, 17, 17]), Some(Some(17)));
+    assert_eq!(shared_stain([17, 3]), Some(None));
+
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut ui_state = EditorUiState::new();
+    let dye_env = DyePickerEnv { catalog: None };
+    let mut trigger_center = Pos2::new(60.0, 20.0);
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let before = ui.cursor().min;
+                let _ = draw_batch_stain_swatch_popover(
+                    ui,
+                    "test_batch_dye",
+                    Some(17),
+                    &mut ui_state,
+                    &dye_env,
+                );
+                trigger_center = Pos2::new(before.x + 30.0, before.y + 12.0);
+            });
+        },
+    );
+
+    // Right-click on the batch trigger (both shared stain and Mixed) clears to "No Dye" (0).
+    for shared in [Some(17), None] {
+        let mut picked = None;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: right_click_events_at(trigger_center),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    picked = draw_batch_stain_swatch_popover(
+                        ui,
+                        "test_batch_dye",
+                        shared,
+                        &mut ui_state,
+                        &dye_env,
+                    );
+                });
+            },
+        );
+        assert_eq!(
+            picked,
+            Some(0),
+            "right-click with shared={shared:?} must clear to 0"
+        );
+    }
+}
+
+#[test]
+fn batch_dye_trigger_tooltip_shows_right_click_clear_and_mixed_label() {
+    use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, stain_trigger_tooltip};
+
+    let lang = UiLanguage::En;
+    let single_tip = stain_trigger_tooltip(lang, Some(17), "Soot Black", true);
+    let clear_zero_tip = stain_trigger_tooltip(lang, Some(0), "No Color", true);
+    let mixed_tip = stain_trigger_tooltip(lang, None, lang.t("inspector.batch_dye_mixed"), true);
+    assert!(single_tip.contains(lang.t("dye.trigger_hint_clear")));
+    assert!(clear_zero_tip.contains(lang.t("dye.trigger_hint_pick")));
+    assert!(mixed_tip.contains(lang.t("inspector.batch_dye_mixed")));
+    assert!(mixed_tip.contains(lang.t("dye.trigger_hint_clear")));
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = lang;
+    let dye_env = DyePickerEnv { catalog: None };
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let _ = draw_batch_stain_swatch_popover(
+                    ui,
+                    "test_batch_mixed",
+                    None,
+                    &mut ui_state,
+                    &dye_env,
+                );
+            });
+        },
+    );
+    let texts = collect_rendered_texts(&out.shapes);
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "Mixed"),
+        "expected Mixed label on trigger button, got {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|(t, _, _)| t == lang.t("dye.no_dye")),
+        "mixed trigger must not display No Dye"
     );
 }

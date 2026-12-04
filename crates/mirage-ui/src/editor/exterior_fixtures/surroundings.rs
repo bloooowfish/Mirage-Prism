@@ -137,7 +137,7 @@ fn ward_plot_option_label(lang: UiLanguage, plot_number: u8, meta: Option<WardPl
     let plot_str = plot_number.to_string();
     let base = lang.tf("exterior.ward_plot_number", &[("plot", &plot_str)]);
     match meta {
-        Some(m) => format!("{base} ({})", house_size_short(m.size)),
+        Some(m) => format!("{base} ({})", house_size_short(lang, m.size)),
         None => base,
     }
 }

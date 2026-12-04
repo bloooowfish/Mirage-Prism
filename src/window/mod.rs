@@ -18,6 +18,7 @@ pub(crate) mod recovery_state;
 pub(crate) mod settings_writer;
 mod timing;
 mod title;
+pub(crate) mod toasts;
 mod wndproc;
 
 use std::path::{Path, PathBuf};
@@ -38,7 +39,9 @@ use crate::ui::editor::clamp_font_size;
 use crate::ui::{UiOverlay, WindowCommand};
 
 #[cfg(test)]
-pub(crate) use self::actions::{rotate_shortcut_command, select_all_command};
+pub(crate) use self::actions::{
+    dialog_owns_key, rotate_shortcut_command, select_all_command, ui_nav_key_blocked,
+};
 use self::editor_bridge::EditorRuntime;
 #[cfg(test)]
 pub(crate) use self::editor_bridge::{
@@ -98,7 +101,7 @@ struct WindowState {
     previous_window: (bool, Option<(u32, u32)>),
     settings_save_now: bool,
     last_title: String,
-    had_toast_last_frame: bool,
+    last_toast_id: Option<u64>,
     force_redraw: bool,
     screenshot_requested: bool,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -158,6 +161,7 @@ fn update_window_settings_with_bounds(
     next.interface.show_validation_highlights = state.editor.view_flags.show_validation_highlights;
     next.interface.auto_attach_wall_mounted = state.editor.view_flags.auto_attach_wall_mounted;
     next.camera.wheel_mode = state.editor.viewport.arbitrator.wheel_mode();
+    next.camera.set_look_feel(state.editor.ui_state.prefs.look);
 }
 
 fn request_user_window_command(state: &mut WindowState, window: &NativeWindow, cmd: WindowCommand) {
@@ -325,7 +329,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         previous_window: (window.is_borderless(), window.windowed_client_size()),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -448,7 +452,7 @@ fn run_event_loop(
         })? {
             continue;
         }
-        state.had_toast_last_frame = state.editor.active_toast().is_some();
+        state.last_toast_id = state.editor.active_toast_id();
         persist_frame_settings(state, window);
         if state.quit || window.messages.closing.get() {
             break;
@@ -486,15 +490,14 @@ fn should_redraw_frame(
     input_or_scene_activity: bool,
 ) -> bool {
     let forced = std::mem::take(&mut state.force_redraw);
-    let toast_now = state.editor.active_toast().is_some();
-    let toast_expired = state.had_toast_last_frame && !toast_now;
+    let toast_changed = state.last_toast_id != state.editor.active_toast_id();
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let compare_active = state.pair_capture_requested || state.debug_compare.is_sync_enabled();
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let compare_active = false;
     input_or_scene_activity
         || forced
-        || toast_expired
+        || toast_changed
         || state.screenshot_requested
         || compare_active
         || state.editor.has_pending_async_work()

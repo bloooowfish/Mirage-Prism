@@ -83,7 +83,13 @@ pub(super) fn draw_axis_prefixed_label(
         .galley(pos, galley, prefix_col);
 }
 
-fn draw_axis_letter_cell(ui: &mut egui::Ui, size: Vec2, letter: &str, color: Color32, tip: &str) {
+pub(super) fn draw_axis_letter_cell(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    letter: &str,
+    color: Color32,
+    tip: &str,
+) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let fg = if ui.is_enabled() {
         color
@@ -102,7 +108,7 @@ fn draw_axis_letter_cell(ui: &mut egui::Ui, size: Vec2, letter: &str, color: Col
     }
 }
 
-fn draw_rot_label_cell(ui: &mut egui::Ui, size: Vec2, tip: &str) {
+pub(super) fn draw_rot_label_cell(ui: &mut egui::Ui, size: Vec2, tip: &str) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let fg = if ui.is_enabled() {
         GLASS_MUTED

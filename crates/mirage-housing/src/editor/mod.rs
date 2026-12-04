@@ -23,6 +23,7 @@ pub mod shopping;
 pub mod shopping_html;
 pub mod transforms;
 pub mod validation;
+pub mod viewport_cursor;
 
 use std::collections::{HashMap, HashSet};
 
@@ -62,6 +63,22 @@ pub struct BudgetStatus {
     pub hidden_count: usize,
     pub near_limit: bool,
     pub over_limit: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DyeSelectionOutcome {
+    pub applied: usize,
+    pub skipped_undyeable: usize,
+}
+
+pub fn is_furniture_dyeable(
+    catalog: Option<&crate::catalog::HousingCatalog>,
+    scope: ZoneScope,
+    catalog_id: u16,
+) -> bool {
+    catalog
+        .and_then(|cat| cat.furniture_by_catalog(scope, catalog_id))
+        .is_none_or(|entry| entry.dye_count > 0)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -357,7 +374,6 @@ impl EditorSession {
             delta_world,
             space,
             self.selection.primary(),
-            self.snap,
         );
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -492,20 +508,60 @@ impl EditorSession {
     }
 
     pub fn dye_selected(&mut self, stain: u8, now_ms: u64) -> Result<Vec<SceneDelta>> {
+        self.dye_selected_with_catalog(stain, None, now_ms)
+            .map(|(_, deltas)| deltas)
+    }
+
+    pub fn dye_selected_with_catalog(
+        &mut self,
+        stain: u8,
+        catalog: Option<&crate::catalog::HousingCatalog>,
+        now_ms: u64,
+    ) -> Result<(DyeSelectionOutcome, Vec<SceneDelta>)> {
         let scope = self.active_scope();
         let (editable, _) = self.selection.partition_editable(&self.document, scope);
         if editable.is_empty() {
-            return Ok(Vec::new());
+            return Ok((DyeSelectionOutcome::default(), Vec::new()));
         }
-        let entries = editable.into_iter().map(|id| (id, stain)).collect();
-        self.history.execute(
+        let objects = self.document.scope_objects(scope);
+        let mut entries = Vec::with_capacity(editable.len());
+        let mut skipped_undyeable = 0usize;
+        for id in editable {
+            let Some(obj) = objects.iter().find(|o| o.id == id) else {
+                continue;
+            };
+            let dyeable = is_furniture_dyeable(catalog, scope, obj.catalog_id);
+            if dyeable || (stain == 0 && obj.stain != 0) {
+                entries.push((id, stain));
+            } else if stain != 0 {
+                skipped_undyeable += 1;
+            }
+        }
+        if entries.is_empty() {
+            return Ok((
+                DyeSelectionOutcome {
+                    applied: 0,
+                    skipped_undyeable,
+                },
+                Vec::new(),
+            ));
+        }
+        let applied = entries.len();
+        let deltas = self.history.execute(
             &mut self.document,
             &self.selection,
             "Dye furniture",
             None,
             now_ms,
             vec![EditOp::SetStains { scope, entries }],
-        )
+        )?;
+        Ok((
+            DyeSelectionOutcome {
+                applied,
+                skipped_undyeable,
+            },
+            deltas,
+        ))
     }
 
     pub fn group_selected(&mut self, name: String, now_ms: u64) -> Result<Option<GroupId>> {

@@ -96,7 +96,9 @@ impl EditorRuntime {
             Ok(doc) => doc.into_owned(),
             Err(err) => {
                 crate::logging::report_input_error("preset_save", &err);
-                self.show_warning_toast(lang.t("bridge.save_failed"));
+                self.show_warning_toast(
+                    lang.tf("bridge.save_failed", &[("error", &err.to_string())]),
+                );
                 return;
             }
         };

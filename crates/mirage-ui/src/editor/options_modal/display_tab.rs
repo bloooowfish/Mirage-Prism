@@ -130,7 +130,7 @@ fn draw_display_mode_card(
                     .color(windowed_lbl_col),
             );
             ui.add_space(sp::S);
-            draw_resolution_preset_grid(ui, display, is_windowed, actions);
+            draw_resolution_preset_grid(ui, display, is_windowed, actions, lang);
 
             ui.add_space(sp::L);
             ui.label(
@@ -139,10 +139,12 @@ fn draw_display_mode_card(
                     .color(windowed_lbl_col),
             );
             ui.add_space(sp::S);
+            let windowed_tip = lang.t("options.display.windowed_only_tip");
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
                 for (label, aspect) in ASPECT_PRESETS {
                     if theme::toned_button(ui, label, ButtonTone::Secondary, false, is_windowed)
+                        .on_disabled_hover_text(windowed_tip)
                         .clicked()
                     {
                         actions.window_cmd = Some(WindowCommand::FitWindowedAspect(aspect));
@@ -158,12 +160,16 @@ fn draw_resolution_preset_grid(
     display: OptionsDisplayInfo,
     is_windowed: bool,
     actions: &mut UiActions,
+    lang: UiLanguage,
 ) {
+    let windowed_tip = lang.t("options.display.windowed_only_tip");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
         for &(w, h, label) in &RESOLUTION_PRESETS {
             let active = is_windowed && display.width == w && display.height == h;
-            if theme::toned_button(ui, label, ButtonTone::Secondary, active, is_windowed).clicked()
+            if theme::toned_button(ui, label, ButtonTone::Secondary, active, is_windowed)
+                .on_disabled_hover_text(windowed_tip)
+                .clicked()
             {
                 actions.window_cmd = Some(WindowCommand::SetWindowedResolution(w, h));
             }
@@ -305,6 +311,7 @@ fn draw_gamma_and_accessibility_card(
                         min: 0.0,
                         max: 1.0,
                         step: 0.05,
+                        logarithmic: false,
                         enabled: true,
                         tooltip: "",
                     },

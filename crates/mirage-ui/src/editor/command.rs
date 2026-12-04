@@ -30,6 +30,8 @@ pub enum WorkspaceCmd {
     Redo,
     UndoSteps(usize),
     RedoSteps(usize),
+    /// Close the status toast on screen (next queued one shows).
+    DismissToast,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,8 @@ pub enum SettingsCmd {
     SetUiScale(Option<f32>),
     SetUiLanguage(UiLanguage),
     SetWheelMode(WheelMode),
+    /// The first-run controls card was closed; remember it.
+    DismissControlsHint,
     SetKeyBinding(crate::keybinds::ShortcutAction, crate::keybinds::KeyCombo),
     ResetKeyBinding(crate::keybinds::ShortcutAction),
     ClearKeyBinding(crate::keybinds::ShortcutAction),
@@ -46,10 +50,14 @@ pub enum SettingsCmd {
     RemoveExtraGameDir(std::path::PathBuf),
     PreviewFfxivCfgPath(std::path::PathBuf),
     PickFfxivCfgFile,
-    ApplyFfxivCfgImport { include_display: bool },
+    ApplyFfxivCfgImport {
+        include_display: bool,
+    },
     CancelFfxivCfgImport,
     OpenLogsFolder,
     OpenShaderCacheFolder,
+    OpenFontsFolder,
+    OpenFontDownloadPage(UiLanguage),
     OpenFeedbackPage,
     ClearShaderCache,
     SetVerboseLogging(bool),
@@ -122,6 +130,7 @@ pub enum DesignCmd {
     RenameCustomDesign { id: PresetId, new_name: String },
     DeleteCustomDesign(PresetId),
     ArmDesignGhost(PresetId),
+    OpenDesignTrashFolder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +199,13 @@ pub enum TransformCmd {
     SetObjectTransform {
         id: ObjectId,
         transform: Transform3D,
+    },
+    SetSelectedAxis {
+        axis: Axis,
+        value: f32,
+    },
+    SetSelectedYaw {
+        yaw_rad: f32,
     },
     TranslateSelected {
         delta: [f32; 3],
@@ -273,6 +289,8 @@ impl EditorUiCommand {
                     | SettingsCmd::RestartApp
                     | SettingsCmd::OpenLogsFolder
                     | SettingsCmd::OpenShaderCacheFolder
+                    | SettingsCmd::OpenFontsFolder
+                    | SettingsCmd::OpenFontDownloadPage(_)
                     | SettingsCmd::OpenFeedbackPage
                     | SettingsCmd::ClearShaderCache
                     | SettingsCmd::SetVerboseLogging(_)

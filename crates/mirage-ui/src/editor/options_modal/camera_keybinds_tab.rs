@@ -5,7 +5,7 @@ use crate::keybinds::{KeyBindings, ShortcutAction, ShortcutGroup};
 use crate::scene::camera::{
     Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP,
 };
-use crate::settings::WheelMode;
+use crate::settings::{MAX_LOOK_SENSITIVITY, MIN_LOOK_SENSITIVITY, WheelMode};
 use crate::ui::UiActions;
 
 use super::super::theme::{self, ButtonTone, GLASS_MUTED, GLASS_TEXT_DIM, sp};
@@ -48,8 +48,9 @@ fn draw_camera_settings_card(
                 min: MOVE_SPEED_MIN,
                 max: MOVE_SPEED_MAX,
                 step: f64::from(MOVE_SPEED_STEP),
+                logarithmic: true,
                 enabled: true,
-                tooltip: "",
+                tooltip: lang.t("options.camera.move_speed_tip"),
             },
         );
 
@@ -65,9 +66,13 @@ fn draw_camera_settings_card(
             (
                 WheelMode::FlySpeed,
                 lang.t("options.camera.wheel_fly_speed"),
-                "",
+                lang.t("options.camera.wheel_fly_speed_tip"),
             ),
-            (WheelMode::Dolly, lang.t("options.camera.wheel_dolly"), ""),
+            (
+                WheelMode::Dolly,
+                lang.t("options.camera.wheel_dolly"),
+                lang.t("options.camera.wheel_dolly_tip"),
+            ),
         ];
         if theme::segmented(ui, &mut next_wheel, &wheel_choices) && next_wheel != *args.wheel_mode {
             *args.wheel_mode = next_wheel;
@@ -87,8 +92,35 @@ fn draw_camera_settings_card(
         );
 
         theme::hairline(ui);
+        draw_look_feel_controls(ui, state, lang);
+
+        theme::hairline(ui);
         draw_camera_fov_controls(ui, args.camera, !args.locks.camera, lang);
     });
+}
+
+/// Mouse-look speed and vertical inversion. Edits land in `state.prefs.look`;
+/// the window loop persists them with the other preferences.
+fn draw_look_feel_controls(ui: &mut egui::Ui, state: &mut EditorUiState, lang: UiLanguage) {
+    let look = &mut state.prefs.look;
+    let value_text = format!("×{:.2}", look.sensitivity);
+    draw_stacked_slider(
+        ui,
+        &mut look.sensitivity,
+        SliderSpec {
+            label: lang.t("options.camera.look_sensitivity"),
+            value_text,
+            min: MIN_LOOK_SENSITIVITY,
+            max: MAX_LOOK_SENSITIVITY,
+            step: 0.05,
+            logarithmic: false,
+            enabled: true,
+            tooltip: lang.t("options.camera.look_sensitivity_tip"),
+        },
+    );
+    ui.add_space(sp::M);
+    ui.checkbox(&mut look.invert_y, lang.t("options.camera.invert_look_y"))
+        .on_hover_text(lang.t("options.camera.invert_look_y_tip"));
 }
 
 fn draw_camera_fov_controls(
@@ -115,6 +147,7 @@ fn draw_camera_fov_controls(
             min: HFOV_MIN_DEG,
             max: HFOV_MAX_DEG,
             step: 0.5,
+            logarithmic: false,
             enabled: fov_enabled,
             tooltip: &fov_tip,
         },

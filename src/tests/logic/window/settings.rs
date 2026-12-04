@@ -283,12 +283,15 @@ fn app_settings_defaults_and_json_roundtrip() {
             favorite_furniture: FurnitureFavorites::from_legacy(vec![101, 202]),
             show_validation_highlights: false,
             auto_attach_wall_mounted: false,
+            controls_hint_dismissed: true,
             verbose_logging: true,
         },
         camera: CameraSettings {
             move_speed: 12.5,
             hfov_deg: Some(85.0),
             wheel_mode: WheelMode::Dolly,
+            look_sensitivity: 1.75,
+            invert_look_y: true,
         },
         keybinds: {
             let mut kb = crate::keybinds::KeyBindings::default();
@@ -358,12 +361,15 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             },
             show_validation_highlights: false,
             auto_attach_wall_mounted: true,
+            controls_hint_dismissed: false,
             verbose_logging: true,
         },
         camera: CameraSettings {
             move_speed: f32::NAN,
             hfov_deg: Some(200.0),
             wheel_mode: WheelMode::FlySpeed,
+            look_sensitivity: 50.0,
+            invert_look_y: false,
         },
         keybinds: crate::keybinds::KeyBindings::default(),
     }
@@ -386,6 +392,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     assert!(!dirty.interface.show_validation_highlights);
     assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
     assert_eq!(dirty.camera.hfov_deg, Some(120.0));
+    assert!((dirty.camera.look_sensitivity - crate::settings::MAX_LOOK_SENSITIVITY).abs() < 1e-6);
 
     let low_speed = AppSettings {
         camera: CameraSettings {

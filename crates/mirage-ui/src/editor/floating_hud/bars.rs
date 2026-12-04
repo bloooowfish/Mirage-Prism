@@ -172,18 +172,24 @@ pub(super) type UtilityStripReturn = (Rect, UtilityStripButtons);
 #[cfg(not(test))]
 pub(super) type UtilityStripReturn = Rect;
 
+#[derive(Clone, Copy)]
+pub(super) struct UtilityStripSpec {
+    pub active_right_tab: RightDockTab,
+    pub scope: ZoneScope,
+    pub has_debug: bool,
+}
+
 pub(super) fn draw_utility_strip(
     ctx: &egui::Context,
     screen: Rect,
     state: &mut EditorUiState,
-    active_right_tab: RightDockTab,
-    has_debug: bool,
+    spec: UtilityStripSpec,
     commands: &mut Vec<EditorUiCommand>,
 ) -> UtilityStripReturn {
     let spacing_x = 3.0;
     let divider_w = 7.0;
-    let btn_count = if has_debug { 7 } else { 6 };
-    let divider_count = 2usize;
+    let btn_count = if spec.has_debug { 7 } else { 6 };
+    let divider_count = 1usize;
     let inner_w = btn_count as f32 * STRIP_BTN_SIDE
         + divider_count as f32 * divider_w
         + (btn_count + divider_count - 1) as f32 * spacing_x;
@@ -207,12 +213,10 @@ pub(super) fn draw_utility_strip(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(spacing_x, 0.0);
-                        let (r_out, r_atmo, r_dbg) =
-                            draw_utility_right_group(ui, state, active_right_tab, has_debug);
+                        let (r_out, r_atmo, r_dbg, r_fix) =
+                            draw_utility_panel_group(ui, state, spec);
                         draw_strip_vertical_divider(ui, STRIP_BTN_SIDE);
-                        let (r_fix, r_pre) = draw_utility_bottom_group(ui, state);
-                        draw_strip_vertical_divider(ui, STRIP_BTN_SIDE);
-                        let (r_hide, r_gear) = draw_utility_app_group(ui, state, commands);
+                        let (r_ctrl, r_hide, r_gear) = draw_utility_app_group(ui, state, commands);
                         #[cfg(test)]
                         {
                             buttons = UtilityStripButtons {
@@ -220,13 +224,13 @@ pub(super) fn draw_utility_strip(
                                 atmosphere: r_atmo,
                                 debug: r_dbg,
                                 fixtures: r_fix,
-                                presets: r_pre,
+                                controls: r_ctrl,
                                 hud_hide: r_hide,
                                 settings: r_gear,
                             };
                         }
                         #[cfg(not(test))]
-                        let _ = (r_out, r_atmo, r_dbg, r_fix, r_pre, r_hide, r_gear);
+                        let _ = (r_out, r_atmo, r_dbg, r_fix, r_ctrl, r_hide, r_gear);
                     },
                 );
             });
@@ -241,15 +245,15 @@ pub(super) fn draw_utility_strip(
     }
 }
 
-fn draw_utility_right_group(
+fn draw_utility_panel_group(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
-    active_right_tab: RightDockTab,
-    has_debug: bool,
-) -> (Rect, Rect, Option<Rect>) {
+    spec: UtilityStripSpec,
+) -> (Rect, Rect, Option<Rect>, Rect) {
     let lang = state.prefs.ui_lang;
     let btn_size = Vec2::splat(STRIP_BTN_SIDE);
-    let outliner_active = state.dock.right_dock_open && active_right_tab == RightDockTab::Scene;
+    let outliner_active =
+        state.dock.right_dock_open && spec.active_right_tab == RightDockTab::Scene;
     let out_resp = theme::selectable_icon_button(
         ui,
         outliner_active,
@@ -265,7 +269,8 @@ fn draw_utility_right_group(
         state.toggle_right_tab(RightDockTab::Scene);
     }
 
-    let atmo_active = state.dock.right_dock_open && active_right_tab == RightDockTab::Atmosphere;
+    let atmo_active =
+        state.dock.right_dock_open && spec.active_right_tab == RightDockTab::Atmosphere;
     let atmo_resp = theme::selectable_icon_button(
         ui,
         atmo_active,
@@ -281,9 +286,9 @@ fn draw_utility_right_group(
         state.toggle_right_tab(RightDockTab::Atmosphere);
     }
 
-    let dbg_rect = if has_debug {
+    let dbg_rect = if spec.has_debug {
         let dbg_active =
-            state.dock.right_dock_open && active_right_tab == RightDockTab::DebugCompare;
+            state.dock.right_dock_open && spec.active_right_tab == RightDockTab::DebugCompare;
         let dbg_resp = draw_debug_compare_strip_button(ui, dbg_active, btn_size, lang);
         if dbg_resp.clicked() {
             state.toggle_tab(LeftDrawerTab::DebugCompare);
@@ -292,14 +297,14 @@ fn draw_utility_right_group(
     } else {
         None
     };
-    (out_resp.rect, atmo_resp.rect, dbg_rect)
-}
 
-fn draw_utility_bottom_group(ui: &mut egui::Ui, state: &mut EditorUiState) -> (Rect, Rect) {
-    let lang = state.prefs.ui_lang;
-    let btn_size = Vec2::splat(STRIP_BTN_SIDE);
     let fixtures_active =
         state.dock.bottom_dock_open && state.dock.bottom_tab == BottomDockTab::Fixtures;
+    let fixtures_base = if spec.scope == ZoneScope::Exterior {
+        lang.t("hud.tab.exterior_tip")
+    } else {
+        lang.t("hud.fixtures_renovation")
+    };
     let fix_resp = theme::selectable_icon_button(
         ui,
         fixtures_active,
@@ -308,40 +313,38 @@ fn draw_utility_bottom_group(ui: &mut egui::Ui, state: &mut EditorUiState) -> (R
         GLASS_TEXT,
         &state.prefs.keybinds.hint_suffix(
             crate::keybinds::ShortcutAction::ToggleFixturesDrawer,
-            lang.t("hud.fixtures_renovation"),
+            fixtures_base,
         ),
     );
     if fix_resp.clicked() {
         state.toggle_bottom_tab(BottomDockTab::Fixtures);
     }
-
-    let presets_active =
-        state.dock.bottom_dock_open && state.dock.bottom_tab == BottomDockTab::Presets;
-    let pre_resp = theme::selectable_icon_button(
-        ui,
-        presets_active,
-        IconKind::Presets,
-        btn_size,
-        GLASS_TEXT,
-        &state.prefs.keybinds.hint_suffix(
-            crate::keybinds::ShortcutAction::TogglePresetsDrawer,
-            lang.t("hud.utility.presets_tip"),
-        ),
-    );
-    if pre_resp.clicked() {
-        state.toggle_bottom_tab(BottomDockTab::Presets);
-    }
-    (fix_resp.rect, pre_resp.rect)
+    (out_resp.rect, atmo_resp.rect, dbg_rect, fix_resp.rect)
 }
 
 fn draw_utility_app_group(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
-) -> (Rect, Rect) {
+) -> (Rect, Rect, Rect) {
     let lang = state.prefs.ui_lang;
     let btn_size = Vec2::splat(STRIP_BTN_SIDE);
     let kb = &state.prefs.keybinds;
+    let help_resp = theme::selectable_icon_button(
+        ui,
+        state.modals.controls_sheet_open,
+        IconKind::Info,
+        btn_size,
+        GLASS_TEXT,
+        &kb.hint_suffix(
+            crate::keybinds::ShortcutAction::ShowControls,
+            lang.t("hud.utility.controls_tip"),
+        ),
+    );
+    if help_resp.clicked() {
+        state.modals.controls_sheet_open = !state.modals.controls_sheet_open;
+    }
+
     let ui_key = kb.label(crate::keybinds::ShortcutAction::ToggleUiMode);
     let hide_tip = if ui_key.is_empty() {
         lang.t("hud.utility.hide_hud_tip").to_owned()
@@ -374,7 +377,7 @@ fn draw_utility_app_group(
     if gear_resp.clicked() {
         state.modals.options_modal_open = !state.modals.options_modal_open;
     }
-    (hide_resp.rect, gear_resp.rect)
+    (help_resp.rect, hide_resp.rect, gear_resp.rect)
 }
 
 fn draw_debug_compare_strip_button(

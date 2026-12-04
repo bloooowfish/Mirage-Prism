@@ -55,20 +55,24 @@ fn format_title_clean_release_omits_telemetry_and_preserves_dirty_and_hud_tags()
     use crate::window::format_clean_title;
 
     assert_eq!(
-        format_clean_title("My House", false, WorkspaceMode::Edit),
+        format_clean_title("My House", false, WorkspaceMode::Edit, UiLanguage::En),
         "Mirage Prism — My House"
     );
     assert_eq!(
-        format_clean_title("My House", true, WorkspaceMode::Edit),
+        format_clean_title("My House", true, WorkspaceMode::Edit, UiLanguage::En),
         "Mirage Prism — My House*"
     );
     assert_eq!(
-        format_clean_title("My House", false, WorkspaceMode::View),
-        "Mirage Prism — My House [HUD OFF]"
+        format_clean_title("My House", false, WorkspaceMode::View, UiLanguage::En),
+        "Mirage Prism — My House [HUD hidden]"
     );
 
-    let dirty_view = format_clean_title("My House", true, WorkspaceMode::View);
-    assert_eq!(dirty_view, "Mirage Prism — My House* [HUD OFF]");
+    let dirty_view = format_clean_title("My House", true, WorkspaceMode::View, UiLanguage::En);
+    assert_eq!(dirty_view, "Mirage Prism — My House* [HUD hidden]");
+    assert_eq!(
+        format_clean_title("My House", false, WorkspaceMode::View, UiLanguage::Ko),
+        "Mirage Prism — My House [HUD 숨김]"
+    );
     for forbidden in [
         "FPS",
         "ms)",
@@ -124,7 +128,7 @@ fn format_title_debug_includes_telemetry_and_compare_tags() {
     );
     assert_eq!(
         full,
-        "Mirage Prism — Test House* [HUD OFF] | 144.0 FPS (6.94 ms) | 12/300 items | draws=87 | UI_L=3 | ET=17:30 | 2:Albedo | cam=(1.5,2.0,-3.5) [144 FPS] [SPRINT] [SYNC] [WRITE] [REF]"
+        "Mirage Prism — Test House* [HUD hidden] | 144.0 FPS (6.94 ms) | 12/300 items | draws=87 | UI_L=3 | ET=17:30 | 2:Albedo | cam=(1.5,2.0,-3.5) [144 FPS] [SPRINT] [SYNC] [WRITE] [REF]"
     );
 
     let bg = format_debug_title(
@@ -257,12 +261,15 @@ fn quick_no_assets_idle_fps_timeout_and_target_caps() {
 
 // Moved from editor_ui_vm.rs when pure UI tests extracted to `crates/mirage-ui`.
 #[test]
-fn fly_speed_wheel_steps_cleanly_by_one() {
+fn fly_speed_wheel_steps_logarithmically() {
+    use crate::renderer::camera::FLY_SPEED_STOPS;
+
     assert_eq!(crate::window::step_fly_speed(5.0, 1.0), 6.0);
-    assert_eq!(crate::window::step_fly_speed(6.0, 1.0), 7.0);
+    assert_eq!(crate::window::step_fly_speed(6.0, 1.0), 7.5);
+    assert_eq!(crate::window::step_fly_speed(7.5, -1.0), 6.0);
     assert_eq!(crate::window::step_fly_speed(6.0, -1.0), 5.0);
-    assert_eq!(crate::window::step_fly_speed(5.0, 2.0), 7.0);
-    assert_eq!(crate::window::step_fly_speed(5.0, -2.0), 3.0);
+    assert_eq!(crate::window::step_fly_speed(5.0, 2.0), 7.5);
+    assert_eq!(crate::window::step_fly_speed(5.0, -2.0), 3.2);
     assert_eq!(crate::window::step_fly_speed(5.5, 1.0), 6.0);
     assert_eq!(crate::window::step_fly_speed(5.5, -1.0), 5.0);
     assert_eq!(crate::window::step_fly_speed(5.3, 1.0), 6.0);
@@ -272,13 +279,19 @@ fn fly_speed_wheel_steps_cleanly_by_one() {
     assert_eq!(crate::window::step_fly_speed(5.0, 0.0), 5.0);
     assert_eq!(crate::window::step_fly_speed(5.5, 0.0), 5.5);
     assert_eq!(crate::window::step_fly_speed(1.0, -1.0), 1.0);
-    assert_eq!(crate::window::step_fly_speed(1.0, 1.0), 2.0);
+    assert_eq!(crate::window::step_fly_speed(1.0, 1.0), 1.2);
     assert_eq!(crate::window::step_fly_speed(0.5, -1.0), 1.0);
-    assert_eq!(crate::window::step_fly_speed(0.5, 1.0), 2.0);
+    assert_eq!(crate::window::step_fly_speed(0.5, 1.0), 1.2);
     assert_eq!(crate::window::step_fly_speed(40.0, 1.0), 40.0);
-    assert_eq!(crate::window::step_fly_speed(39.0, 3.0), 40.0);
+    assert_eq!(crate::window::step_fly_speed(29.0, 3.0), 40.0);
     assert_eq!(crate::window::step_fly_speed(39.5, 1.0), 40.0);
-    assert_eq!(crate::window::step_fly_speed(39.5, -1.0), 39.0);
+    assert_eq!(crate::window::step_fly_speed(39.5, -1.0), 34.0);
+
+    // Every consecutive pair in FLY_SPEED_STOPS round-trips cleanly.
+    for pair in FLY_SPEED_STOPS.windows(2) {
+        assert_eq!(crate::window::step_fly_speed(pair[0], 1.0), pair[1]);
+        assert_eq!(crate::window::step_fly_speed(pair[1], -1.0), pair[0]);
+    }
 }
 
 #[test]
@@ -386,4 +399,36 @@ fn shortcut_command_helpers_build_expected_ui_commands() {
             pivot: RotationPivot::SelectionCenter,
         })
     );
+}
+
+#[test]
+fn tab_and_space_reach_dialogs_but_stay_viewport_keys_otherwise() {
+    use crate::editor::arbitration::{InputArbitrator, KeyMods, WorkspaceMode};
+    use crate::window::{dialog_owns_key, ui_nav_key_blocked};
+    const TAB: u16 = 0x09;
+    const SPACE: u16 = 0x20;
+    const DELETE: u16 = 0x2E;
+    const KEY_A: u16 = 0x41;
+
+    // No dialog, no text field: Tab toggles the HUD, Space flies up.
+    assert!(ui_nav_key_blocked(TAB, false, false));
+    assert!(ui_nav_key_blocked(SPACE, false, false));
+    assert!(!dialog_owns_key(TAB, false));
+    assert!(!dialog_owns_key(DELETE, false));
+
+    // Dialog open: Tab/Space reach the UI, and all scene/editor hotkeys are owned by the dialog.
+    for key in [TAB, SPACE, DELETE, KEY_A] {
+        assert!(dialog_owns_key(key, true));
+    }
+    for key in [TAB, SPACE] {
+        assert!(!ui_nav_key_blocked(key, false, true));
+    }
+    // A focused text field always gets them; other keys are unaffected when no dialog is open.
+    assert!(!ui_nav_key_blocked(TAB, true, false));
+    assert!(!ui_nav_key_blocked(KEY_A, false, false));
+    assert!(!dialog_owns_key(KEY_A, false));
+
+    // When a dialog is open (passed as ui_wants_keyboard || dialog_open), WASD/Space flight stays blocked.
+    let arb = InputArbitrator::new(WorkspaceMode::Edit);
+    assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
 }

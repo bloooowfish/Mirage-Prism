@@ -375,3 +375,101 @@ fn group_selected_clears_hidden_when_merging_visible_object_into_hidden_group() 
     assert!(session.document.interior.groups[0].hidden);
     assert_eq!(session.document.interior.furniture[2].group_id, None);
 }
+
+#[test]
+fn dye_selected_with_catalog_skips_undyeable_furniture_and_shopping_list_ignores_stray_stain() {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::{FurnitureEntry, PlacementCategory, SpecialBehavior};
+    use crate::editor::DyeSelectionOutcome;
+    use crate::editor::shopping::build_shopping_list;
+
+    let make_entry = |catalog_id: u16, item_id: u32, dye_count: u8, name: &str| FurnitureEntry {
+        domain: ZoneScope::Interior,
+        catalog_id,
+        item_id,
+        model_key: catalog_id,
+        category: PlacementCategory::Floor,
+        sub_tags: Default::default(),
+        role_mask: 0,
+        has_sgb_light: false,
+        has_lightshaft: false,
+        has_vfx: false,
+        sgb_switch: Default::default(),
+        special: SpecialBehavior::None,
+        pile_limit_id: 0,
+        dye_count,
+        destroy_on_removal: false,
+        allow_storeroom: true,
+        icon_id: 0,
+        sort_key: catalog_id,
+        name: name.to_owned(),
+        description: String::new(),
+        alias_name: name.to_owned(),
+        name_folded: name.to_ascii_lowercase(),
+        alias_folded: name.to_ascii_lowercase(),
+        chosung: String::new(),
+    };
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(1, 1001, 1, "Dyeable Chair"),
+            make_entry(2, 1002, 0, "Fixed Statue"),
+        ],
+        Vec::new(),
+    );
+
+    let mut session = blank_session(HouseSize::Large);
+    let (dyeable_id, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 1)
+        .unwrap();
+    let (fixed_id, _) = session
+        .spawn_object(2, 1002, Transform3D::default(), 2)
+        .unwrap();
+
+    // Selecting only non-dyeable item emits zero deltas and pushes no undo step.
+    session.select(&[fixed_id], SelectionMode::Replace, true);
+    let rev_before = session.history.current_revision();
+    let (outcome, deltas) = session
+        .dye_selected_with_catalog(17, Some(&catalog), 3)
+        .unwrap();
+    assert_eq!(
+        outcome,
+        DyeSelectionOutcome {
+            applied: 0,
+            skipped_undyeable: 1,
+        }
+    );
+    assert!(deltas.is_empty());
+    assert_eq!(session.history.current_revision(), rev_before);
+    assert_eq!(session.document.interior.furniture[1].stain, 0);
+
+    // Mixed selection applies stain only to the dyeable item and skips the non-dyeable one.
+    session.select(&[dyeable_id, fixed_id], SelectionMode::Replace, true);
+    let (outcome, deltas) = session
+        .dye_selected_with_catalog(17, Some(&catalog), 4)
+        .unwrap();
+    assert_eq!(
+        outcome,
+        DyeSelectionOutcome {
+            applied: 1,
+            skipped_undyeable: 1,
+        }
+    );
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(session.document.interior.furniture[0].stain, 17);
+    assert_eq!(session.document.interior.furniture[1].stain, 0);
+    session.undo().unwrap();
+    assert_eq!(session.document.interior.furniture[0].stain, 0);
+    assert_eq!(session.document.interior.furniture[1].stain, 0);
+
+    // Shopping list ignores stray non-zero stain saved on a non-dyeable catalog item.
+    session.document.interior.furniture[1].stain = 9;
+    let shopping = build_shopping_list(&session.document, ZoneScope::Interior, Some(&catalog));
+    assert!(!shopping.stains.contains_key(&9));
+    // Clearing (`stain = 0`) still resets a legacy stray stain on an undyeable item.
+    session.select(&[fixed_id], SelectionMode::Replace, true);
+    let (clear_out, _) = session
+        .dye_selected_with_catalog(0, Some(&catalog), 5)
+        .unwrap();
+    assert_eq!(clear_out.applied, 1);
+    assert_eq!(session.document.interior.furniture[1].stain, 0);
+}

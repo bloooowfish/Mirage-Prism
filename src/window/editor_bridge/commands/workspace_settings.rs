@@ -2,7 +2,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{CommandDispatchEnv, EditorRuntime};
 use crate::editor::EditorSession;
-use crate::settings::{AppSettings, DisplayModeSetting};
+use crate::settings::DisplayModeSetting;
 use crate::ui::WindowCommand;
 use crate::ui::editor::{SettingsCmd, WorkspaceCmd};
 use crate::window::arbitration::ArbitrationEvent;
@@ -54,6 +54,7 @@ impl EditorRuntime {
             WorkspaceCmd::Redo => self.step_history(false, 1, env),
             WorkspaceCmd::UndoSteps(steps) => self.step_history(true, steps, env),
             WorkspaceCmd::RedoSteps(steps) => self.step_history(false, steps, env),
+            WorkspaceCmd::DismissToast => self.toasts.dismiss(std::time::Instant::now()),
         }
     }
 
@@ -73,11 +74,19 @@ impl EditorRuntime {
                 self.ui_state.prefs.ui_lang = lang;
                 env.settings.interface.ui_language = Some(lang);
                 *env.settings_save_now = true;
+                if mirage_ui::ui_font_status().missing_for_language(lang) {
+                    self.show_warning_toast(lang.t("options.language.missing_font_toast"));
+                }
             }
             SettingsCmd::SetWheelMode(mode) => {
                 self.viewport.arbitrator.set_wheel_mode(mode);
                 self.ui_state.prefs.wheel_mode = mode;
                 env.settings.camera.wheel_mode = mode;
+                *env.settings_save_now = true;
+            }
+            SettingsCmd::DismissControlsHint => {
+                self.ui_state.prefs.show_controls_hint = false;
+                env.settings.interface.controls_hint_dismissed = true;
                 *env.settings_save_now = true;
             }
             SettingsCmd::SetKeyBinding(action, combo) => {
@@ -117,6 +126,10 @@ impl EditorRuntime {
             SettingsCmd::CancelFfxivCfgImport => self.ui_state.modals.ffxiv_cfg_import = None,
             SettingsCmd::OpenLogsFolder => self.open_logs_folder(env.hwnd),
             SettingsCmd::OpenShaderCacheFolder => self.open_shader_cache_folder(env.hwnd),
+            SettingsCmd::OpenFontsFolder => self.open_fonts_folder(env.hwnd),
+            SettingsCmd::OpenFontDownloadPage(target_lang) => {
+                self.open_font_download_page(env.hwnd, target_lang);
+            }
             SettingsCmd::OpenFeedbackPage => self.open_feedback_page(env.hwnd),
             SettingsCmd::ClearShaderCache => self.clear_shader_cache(),
             SettingsCmd::SetVerboseLogging(verbose) => {
@@ -156,11 +169,7 @@ impl EditorRuntime {
     }
 
     fn reset_app_settings(&mut self, env: &mut CommandDispatchEnv<'_>) {
-        let fav_stains = env.settings.interface.favorite_stains.clone();
-        let fav_furniture = env.settings.interface.favorite_furniture.clone();
-        let mut defaults = AppSettings::default();
-        defaults.interface.favorite_stains = fav_stains;
-        defaults.interface.favorite_furniture = fav_furniture;
+        let defaults = env.settings.defaults_preserving_user_data();
 
         self.preview
             .reset_graphics_housing_ssao(defaults.graphics.enable_housing_ssao);
@@ -195,6 +204,7 @@ impl EditorRuntime {
         self.ui_state
             .set_panel_opacity(defaults.interface.panel_opacity);
         self.ui_state.prefs.wheel_mode = defaults.camera.wheel_mode;
+        self.ui_state.prefs.look = defaults.camera.look_feel();
         self.ui_state.prefs.keybinds = defaults.keybinds.clone();
         self.ui_state.prefs.capturing_keybind = None;
         self.ui_state.modals.ffxiv_cfg_import = None;
@@ -440,7 +450,7 @@ impl EditorRuntime {
         true
     }
 
-    fn open_folder_in_shell(
+    pub(super) fn open_folder_in_shell(
         &self,
         hwnd: HWND,
         directory: &std::path::Path,
@@ -494,6 +504,37 @@ impl EditorRuntime {
                     .ui_lang
                     .t("cmd.open_shader_cache_failed"),
             );
+        }
+    }
+
+    fn open_fonts_folder(&mut self, hwnd: HWND) {
+        let directory = mirage_ui::custom_fonts_dir();
+        if let Err(err) = std::fs::create_dir_all(&directory) {
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = "open_fonts_folder",
+                os_error = err.raw_os_error(),
+                io_kind = ?err.kind(),
+                "Could not prepare fonts folder"
+            );
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_fonts_failed"));
+            return;
+        }
+        if !self.open_folder_in_shell(hwnd, &directory, "open_fonts_folder") {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_fonts_failed"));
+        }
+    }
+
+    fn open_font_download_page(&mut self, hwnd: HWND, target_lang: crate::i18n::UiLanguage) {
+        let url = match target_lang {
+            crate::i18n::UiLanguage::Ko => "https://fonts.google.com/noto/specimen/Noto+Sans+KR",
+            crate::i18n::UiLanguage::Ja => "https://fonts.google.com/noto/specimen/Noto+Sans+JP",
+            crate::i18n::UiLanguage::En | crate::i18n::UiLanguage::External(_) => {
+                "https://fonts.google.com/noto"
+            }
+        };
+        if !self.open_shell_target(hwnd, std::ffi::OsStr::new(url), "open_font_download_page") {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_font_page_failed"));
         }
     }
 

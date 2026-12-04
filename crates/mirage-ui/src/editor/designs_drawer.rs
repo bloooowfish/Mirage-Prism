@@ -22,6 +22,7 @@ enum DesignCardMode {
     Normal { is_armed: bool },
     Renaming { submit: bool, cancel: bool },
     ConfirmingDelete,
+    ConfirmingOverwrite,
 }
 
 pub fn draw_designs_drawer(
@@ -197,7 +198,9 @@ fn draw_designs_toolbar(
 
     let mut submit_save = false;
     let mut trigger_import = false;
-    let stacked = avail_w < measured_save_w + measured_import_w + 320.0;
+    let mut trigger_open_trash = false;
+    let trash_slot = ctrl_h + theme::sp::M;
+    let stacked = avail_w < measured_save_w + measured_import_w + trash_slot + 320.0;
 
     ui.scope(|ui| {
         theme::apply_recessed_input_visuals(ui);
@@ -225,7 +228,8 @@ fn draw_designs_toolbar(
                     ui.set_max_width(avail_w);
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     let import_w = measured_import_w.min((avail_w * 0.38).max(70.0));
-                    let search_w = (avail_w - import_w - theme::sp::XL - theme::sp::M).max(80.0);
+                    let search_w =
+                        (avail_w - import_w - trash_slot - theme::sp::XL - theme::sp::M).max(80.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut state.designs.search)
                             .desired_width(search_w)
@@ -233,6 +237,9 @@ fn draw_designs_toolbar(
                     );
                     if draw_import_design_button(ui, import_lbl, lang).clicked() {
                         trigger_import = true;
+                    }
+                    if draw_design_trash_button(ui, lang).clicked() {
+                        trigger_open_trash = true;
                     }
                 },
             );
@@ -243,9 +250,15 @@ fn draw_designs_toolbar(
                 |ui| {
                     ui.set_max_width(avail_w);
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
-                    let search_w = ((avail_w - measured_save_w - measured_import_w) * 0.34)
+                    let search_w = ((avail_w - measured_save_w - measured_import_w - trash_slot)
+                        * 0.34)
                         .clamp(110.0, 190.0);
-                    let name_w = (avail_w - measured_save_w - measured_import_w - search_w - 48.0)
+                    let name_w = (avail_w
+                        - measured_save_w
+                        - measured_import_w
+                        - trash_slot
+                        - search_w
+                        - 48.0)
                         .max(100.0);
                     submit_save = draw_new_design_input(ui, state, name_w, name_hint, sel_count);
                     if draw_save_selection_button(ui, &save_lbl, sel_count > 0, lang).clicked() {
@@ -253,6 +266,9 @@ fn draw_designs_toolbar(
                     }
                     if draw_import_design_button(ui, import_lbl, lang).clicked() {
                         trigger_import = true;
+                    }
+                    if draw_design_trash_button(ui, lang).clicked() {
+                        trigger_open_trash = true;
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut state.designs.search)
@@ -272,11 +288,24 @@ fn draw_designs_toolbar(
     if trigger_import {
         commands.push(DesignCmd::ImportCustomDesigns.into());
     }
+    if trigger_open_trash {
+        commands.push(DesignCmd::OpenDesignTrashFolder.into());
+    }
 }
 
 fn draw_import_design_button(ui: &mut egui::Ui, label: &str, lang: UiLanguage) -> egui::Response {
     theme::toned_button(ui, label, ButtonTone::Secondary, false, true)
         .on_hover_text(lang.t("designs.import_tip"))
+}
+
+fn draw_design_trash_button(ui: &mut egui::Ui, lang: UiLanguage) -> egui::Response {
+    theme::icon_btn(
+        ui,
+        IconKind::Trash,
+        ButtonTone::Ghost,
+        true,
+        lang.t("designs.open_trash_tip"),
+    )
 }
 
 fn draw_new_design_input(
@@ -354,19 +383,21 @@ fn draw_design_card(
 
         let is_renaming = state.designs.rename_id.as_ref() == Some(&summary.id);
         let is_confirming_delete = state.designs.confirm_delete_id.as_ref() == Some(&summary.id);
+        let is_confirming_overwrite =
+            state.designs.confirm_overwrite_id.as_ref() == Some(&summary.id);
+        let confirm_prompt = if is_confirming_delete {
+            Some(lang.t("designs.confirm_delete_prompt"))
+        } else if is_confirming_overwrite {
+            Some(lang.t("designs.confirm_overwrite_prompt"))
+        } else {
+            None
+        };
         let (rename_submit, rename_cancel) = ui
             .allocate_ui_with_layout(
                 Vec2::new(inner_w, layout.title_row_h),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    draw_design_middle_row(
-                        ui,
-                        inner_w,
-                        summary,
-                        is_renaming,
-                        is_confirming_delete,
-                        state,
-                    )
+                    draw_design_middle_row(ui, inner_w, summary, is_renaming, confirm_prompt, state)
                 },
             )
             .inner;
@@ -379,6 +410,8 @@ fn draw_design_card(
             }
         } else if is_confirming_delete {
             DesignCardMode::ConfirmingDelete
+        } else if is_confirming_overwrite {
+            DesignCardMode::ConfirmingOverwrite
         } else {
             DesignCardMode::Normal { is_armed }
         };
@@ -458,7 +491,7 @@ fn draw_design_middle_row(
     inner_w: f32,
     summary: &DesignSummary,
     is_renaming: bool,
-    is_confirming_delete: bool,
+    confirm_prompt: Option<&str>,
     state: &mut EditorUiState,
 ) -> (bool, bool) {
     let lang = state.prefs.ui_lang;
@@ -482,14 +515,9 @@ fn draw_design_middle_row(
         return (submit, cancel);
     }
 
-    if is_confirming_delete {
+    if let Some(prompt) = confirm_prompt {
         ui.add(
-            egui::Label::new(
-                RichText::new(lang.t("designs.confirm_delete_prompt"))
-                    .small()
-                    .color(theme::GLASS_DANGER),
-            )
-            .truncate(),
+            egui::Label::new(RichText::new(prompt).small().color(theme::GLASS_DANGER)).truncate(),
         );
         return (false, false);
     }
@@ -557,32 +585,22 @@ fn draw_design_card_actions(
             return;
         }
         DesignCardMode::ConfirmingDelete => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::sp::S;
-                if theme::toned_button(
-                    ui,
-                    lang.t("designs.confirm"),
-                    ButtonTone::Danger,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
+            if let Some(confirmed) = draw_card_confirm_row(ui, lang) {
+                if confirmed {
                     commands.push(DesignCmd::DeleteCustomDesign(summary.id.clone()).into());
-                    state.designs.confirm_delete_id = None;
                 }
-                if theme::toned_button(
-                    ui,
-                    lang.t("designs.cancel"),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.designs.confirm_delete_id = None;
+                state.designs.confirm_delete_id = None;
+            }
+            return;
+        }
+        DesignCardMode::ConfirmingOverwrite => {
+            if let Some(confirmed) = draw_card_confirm_row(ui, lang) {
+                // Selection may have been cleared while the prompt was open.
+                if confirmed && sel_count > 0 {
+                    commands.push(DesignCmd::OverwriteCustomDesign(summary.id.clone()).into());
                 }
-            });
+                state.designs.confirm_overwrite_id = None;
+            }
             return;
         }
         DesignCardMode::Normal { is_armed } => is_armed,
@@ -603,14 +621,45 @@ fn draw_design_card_actions(
             place_clicked = place_resp.clicked();
         },
         |ui| {
-            draw_design_overflow_menu(ui, summary, sel_count, state, commands);
+            draw_design_overflow_menu(ui, summary, sel_count, state);
         },
     );
     if place_clicked {
         commands.push(DesignCmd::ArmDesignGhost(summary.id.clone()).into());
-        state.dock.bottom_dock_open = false;
-        state.modals.catalog_fav_menu = None;
+        state.hide_bottom_dock_for_ghost();
     }
+}
+
+/// Danger "Confirm" + "Cancel" pair shared by the destructive card prompts.
+/// Returns `Some(true)` on confirm, `Some(false)` on cancel, `None` otherwise.
+fn draw_card_confirm_row(ui: &mut egui::Ui, lang: UiLanguage) -> Option<bool> {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::sp::S;
+        let confirm = theme::toned_button(
+            ui,
+            lang.t("designs.confirm"),
+            ButtonTone::Danger,
+            false,
+            true,
+        )
+        .clicked();
+        let cancel = theme::toned_button(
+            ui,
+            lang.t("designs.cancel"),
+            ButtonTone::Secondary,
+            false,
+            true,
+        )
+        .clicked();
+        if confirm {
+            Some(true)
+        } else if cancel {
+            Some(false)
+        } else {
+            None
+        }
+    })
+    .inner
 }
 
 fn draw_design_overflow_menu(
@@ -618,7 +667,6 @@ fn draw_design_overflow_menu(
     summary: &DesignSummary,
     sel_count: usize,
     state: &mut EditorUiState,
-    commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
     let menu_id = ui.make_persistent_id(("mp_design_more_menu", &summary.id));
@@ -652,7 +700,9 @@ fn draw_design_overflow_menu(
             .on_hover_text(lang.t("designs.overwrite_tip"))
             .on_disabled_hover_text(lang.t("designs.overwrite_disabled_tip"));
             if ow_resp.clicked() {
-                commands.push(DesignCmd::OverwriteCustomDesign(summary.id.clone()).into());
+                state.designs.confirm_overwrite_id = Some(summary.id.clone());
+                state.designs.confirm_delete_id = None;
+                state.designs.rename_id = None;
                 ui.memory_mut(|m| m.close_popup());
             }
 
@@ -662,6 +712,7 @@ fn draw_design_overflow_menu(
                 state.designs.rename_id = Some(summary.id.clone());
                 state.designs.rename_buffer = summary.name.clone();
                 state.designs.confirm_delete_id = None;
+                state.designs.confirm_overwrite_id = None;
                 ui.memory_mut(|m| m.close_popup());
             }
 
@@ -671,6 +722,7 @@ fn draw_design_overflow_menu(
                 .clicked()
             {
                 state.designs.confirm_delete_id = Some(summary.id.clone());
+                state.designs.confirm_overwrite_id = None;
                 state.designs.rename_id = None;
                 ui.memory_mut(|m| m.close_popup());
             }

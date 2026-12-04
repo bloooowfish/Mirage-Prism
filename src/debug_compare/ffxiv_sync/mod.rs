@@ -14,11 +14,7 @@ pub use decode::{
     extract_camera_from_ffxiv_matrices,
 };
 #[cfg(test)]
-pub use signatures::{
-    CAM_MGR_AOB, ENV_MGR_AOB, FRAMEWORK_AOB, FfxivResolvedRvas, GAME_MAIN_AOB, GRAPHICS_CONFIG_AOB,
-    HOUSING_MGR_AOB, WEATHER_MGR_AOB, count_aob_matches, parse_pe_text_section,
-    resolve_cam_mgr_rva_from_pe_bytes, resolve_ffxiv_rvas_from_pe_bytes,
-};
+pub use signatures::parse_pe_text_section;
 pub use write_plan::{ClientWriteControlState, WriteChannel};
 
 use std::time::{Duration, Instant};

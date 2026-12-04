@@ -72,8 +72,6 @@ use crate::ui::icon_loader::AsyncIconDecoder;
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
 const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
-const TOAST_TTL_SECS: u64 = 4;
-const TOAST_WARNING_TTL_SECS: u64 = 7;
 
 pub(super) struct EditorRuntime {
     pub(super) preview: crate::launch::PreviewOverrides,
@@ -89,7 +87,7 @@ pub(super) struct EditorRuntime {
     cached_validation_key: Option<(u64, ZoneScope, bool, usize)>,
     pub frame_index: u64,
     start_instant: Instant,
-    status_toast: Option<(String, bool, Instant)>,
+    pub(in crate::window) toasts: crate::window::toasts::ToastQueue,
     pub viewport: ViewportInteractionState,
 }
 
@@ -135,6 +133,8 @@ impl EditorRuntime {
         ui_state.prefs.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.prefs.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.prefs.wheel_mode = settings.camera.wheel_mode;
+        ui_state.prefs.look = settings.camera.look_feel();
+        ui_state.prefs.show_controls_hint = !settings.interface.controls_hint_dismissed;
         ui_state.infra.verbose_logging = settings.interface.verbose_logging;
         ui_state.prefs.keybinds = settings.keybinds.clone();
         ui_state.infra.configured_game_dir = settings.game_dir.clone();
@@ -193,7 +193,7 @@ impl EditorRuntime {
             cached_validation_key: None,
             frame_index: 0,
             start_instant: Instant::now(),
-            status_toast: None,
+            toasts: crate::window::toasts::ToastQueue::default(),
             viewport: ViewportInteractionState {
                 arbitrator,
                 placement_target: None,
@@ -216,6 +216,10 @@ impl EditorRuntime {
             },
         };
         runtime.refresh_detected_ffxiv_cfgs();
+        let initial_lang = runtime.ui_state.prefs.ui_lang;
+        if mirage_ui::ui_font_status().missing_for_language(initial_lang) {
+            runtime.show_warning_toast(initial_lang.t("options.language.missing_font_toast"));
+        }
         runtime
     }
 
@@ -255,31 +259,23 @@ impl EditorRuntime {
     }
 
     pub(super) fn show_toast(&mut self, msg: impl Into<String>) {
-        self.status_toast = Some((msg.into(), false, Instant::now()));
+        self.toasts.push(msg.into(), false, Instant::now());
     }
 
     pub(super) fn show_warning_toast(&mut self, msg: impl Into<String>) {
-        self.status_toast = Some((msg.into(), true, Instant::now()));
+        self.toasts.push(msg.into(), true, Instant::now());
     }
 
     pub(super) fn active_toast(&self) -> Option<(&str, bool)> {
-        let (msg, is_warning, at) = self.status_toast.as_ref()?;
-        let ttl = if *is_warning {
-            TOAST_WARNING_TTL_SECS
-        } else {
-            TOAST_TTL_SECS
-        };
-        (at.elapsed() < Duration::from_secs(ttl)).then_some((msg.as_str(), *is_warning))
+        self.toasts.active(Instant::now())
+    }
+
+    pub(super) fn active_toast_id(&self) -> Option<u64> {
+        self.toasts.active_id(Instant::now())
     }
 
     pub(super) fn next_toast_remaining(&self) -> Option<Duration> {
-        let (_, is_warning, at) = self.status_toast.as_ref()?;
-        let ttl = Duration::from_secs(if *is_warning {
-            TOAST_WARNING_TTL_SECS
-        } else {
-            TOAST_TTL_SECS
-        });
-        ttl.checked_sub(at.elapsed()).filter(|d| !d.is_zero())
+        self.toasts.remaining(Instant::now())
     }
 
     pub(super) fn has_pending_async_work(&mut self) -> bool {
@@ -324,16 +320,21 @@ impl EditorRuntime {
             {
                 Some(AutosaveEvent::Failed(error_kind)) => {
                     tracing::warn!(target: "mirage_prism::editor::io", revision = written_rev, error_kind, retry_secs = 5, "Autosave failed");
+                    let lang = self.ui_state.prefs.ui_lang;
+                    self.show_warning_toast(lang.t("bridge.autosave_failed"));
                 }
                 Some(AutosaveEvent::Recovered {
                     failures,
                     suppressed,
                 }) => {
                     tracing::info!(target: "mirage_prism::editor::io", revision = written_rev, failures, suppressed, "Autosave recovered");
+                    let lang = self.ui_state.prefs.ui_lang;
+                    self.show_toast(lang.t("bridge.autosave_recovered"));
                 }
                 None => {}
             }
         }
+        self.ui_state.infra.autosave_failing = self.library.autosave.is_failing();
         if self.library.autosave_worker.is_busy() {
             return;
         }

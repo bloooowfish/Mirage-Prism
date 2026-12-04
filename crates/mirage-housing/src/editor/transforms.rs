@@ -106,6 +106,33 @@ pub fn snap_position(pos: [f32; 3], step: Option<f32>) -> [f32; 3] {
     ]
 }
 
+/// Grid snap for the placement preview: X/Z land on the grid, Y keeps the
+/// hit surface (table top, shelf) or the chosen placement height, which a
+/// full XYZ snap would round into or above the surface.
+pub fn snap_ghost_position(pos: [f32; 3], step: Option<f32>) -> [f32; 3] {
+    let snapped = snap_position(pos, step);
+    [snapped[0], pos[1], snapped[2]]
+}
+
+/// Grid-snaps a drag of `raw` metres along the unit `axis`. The step is
+/// measured so the reference point `origin` (the gizmo pivot) lands on the
+/// grid along that axis; the result is the snapped offset, which callers
+/// apply identically to every dragged object. Coordinates on the other axes
+/// and the spacing between objects are left untouched.
+pub fn snap_axis_offset(origin: Vec3, axis: Vec3, raw: f32, step: Option<f32>) -> f32 {
+    let Some(s) = step.filter(|s| s.is_finite() && *s > 1e-6) else {
+        return raw;
+    };
+    // World/cardinal axes align the gizmo origin onto the world grid; oblique
+    // rotated local axes step in clean grid_step increments from the drag start.
+    if axis.abs().max_element() >= 1.0 - 1e-4 {
+        let base = origin.dot(axis);
+        snap_scalar(base + raw, s) - base
+    } else {
+        snap_scalar(raw, s)
+    }
+}
+
 pub fn snap_yaw(rad: f32, angle_step_deg: Option<f32>) -> f32 {
     let Some(deg) = angle_step_deg.filter(|d| d.is_finite() && *d > 1e-4) else {
         return normalize_yaw(rad);
@@ -165,7 +192,6 @@ pub fn translate_objects(
     delta_world: [f32; 3],
     space: CoordSpace,
     primary_id: Option<ObjectId>,
-    snap: SnapSettings,
 ) -> Vec<(ObjectId, Transform3D)> {
     let targets = collect_targets(doc, scope, ids);
     if targets.is_empty() {
@@ -191,9 +217,11 @@ pub fn translate_objects(
                 }
             };
             let rot = glam::Quat::from_rotation_y(yaw);
+            // Explicit deltas (typed in the inspector) are applied exactly;
+            // grid snapping belongs to interactive drags only.
             let moved = Vec3::from_array(o.transform.pos) + rot * d;
             let mut next = o.transform;
-            next.pos = snap_position(moved.to_array(), snap.grid_step);
+            next.pos = moved.to_array();
             (o.id, next)
         })
         .collect()
@@ -238,7 +266,6 @@ pub fn rotate_objects(
                 // Right-handed +Y rotation: x' = x*cos + z*sin, z' = -x*sin + z*cos
                 next.pos[0] = piv.x + dx * cos_d + dz * sin_d;
                 next.pos[2] = piv.y - dx * sin_d + dz * cos_d;
-                next.pos = snap_position(next.pos, snap.grid_step);
             }
             (o.id, next)
         })
@@ -482,6 +509,119 @@ pub fn compute_multi_transform_preview(
             (id, next)
         })
         .collect()
+}
+
+pub fn set_objects_axis(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    ids: &[ObjectId],
+    axis: Axis,
+    value: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    if !value.is_finite() {
+        return Vec::new();
+    }
+    collect_targets(doc, scope, ids)
+        .into_iter()
+        .map(|o| {
+            let mut next = o.transform;
+            set_axis_coord(&mut next.pos, axis, value);
+            (o.id, next)
+        })
+        .collect()
+}
+
+pub fn set_objects_yaw(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    ids: &[ObjectId],
+    yaw_rad: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    if !yaw_rad.is_finite() {
+        return Vec::new();
+    }
+    let normalized = normalize_yaw(yaw_rad);
+    collect_targets(doc, scope, ids)
+        .into_iter()
+        .map(|o| {
+            let mut next = o.transform;
+            next.rotation_rad = normalized;
+            (o.id, next)
+        })
+        .collect()
+}
+
+pub fn compute_multi_absolute_axis_preview(
+    initial: &[(ObjectId, Transform3D)],
+    axis: Axis,
+    value: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    if !value.is_finite() {
+        return initial.to_vec();
+    }
+    initial
+        .iter()
+        .map(|&(id, mut tf)| {
+            set_axis_coord(&mut tf.pos, axis, value);
+            (id, tf)
+        })
+        .collect()
+}
+
+pub fn compute_multi_absolute_yaw_preview(
+    initial: &[(ObjectId, Transform3D)],
+    yaw_rad: f32,
+) -> Vec<(ObjectId, Transform3D)> {
+    if !yaw_rad.is_finite() {
+        return initial.to_vec();
+    }
+    let normalized = normalize_yaw(yaw_rad);
+    initial
+        .iter()
+        .map(|&(id, mut tf)| {
+            tf.rotation_rad = normalized;
+            (id, tf)
+        })
+        .collect()
+}
+
+pub fn shared_axis_value(transforms: &[Transform3D], axis: Axis) -> (Option<f32>, f32) {
+    let Some(first_tf) = transforms.first() else {
+        return (None, 0.0);
+    };
+    let first = axis_coord(first_tf.pos, axis);
+    let mut sum = 0.0f32;
+    let mut same = true;
+    for tf in transforms {
+        let v = axis_coord(tf.pos, axis);
+        sum += v;
+        if (v - first).abs() > 1e-3 {
+            same = false;
+        }
+    }
+    let mean = sum / transforms.len() as f32;
+    if same {
+        (Some(first), first)
+    } else {
+        (None, mean)
+    }
+}
+
+pub fn shared_yaw_deg(transforms: &[Transform3D]) -> (Option<f32>, f32) {
+    let Some(first_tf) = transforms.first() else {
+        return (None, 0.0);
+    };
+    let first_deg = normalize_yaw(first_tf.rotation_rad).to_degrees();
+    let same = transforms.iter().all(|tf| {
+        let deg = normalize_yaw(tf.rotation_rad).to_degrees();
+        let diff = (deg - first_deg).rem_euclid(360.0);
+        diff.min(360.0 - diff) <= 0.05
+    });
+    if same {
+        (Some(first_deg), first_deg)
+    } else {
+        (None, first_deg)
+    }
 }
 
 #[cfg(test)]

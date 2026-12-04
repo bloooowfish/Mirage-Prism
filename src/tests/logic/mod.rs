@@ -9,4 +9,5 @@ mod live_edit;
 mod pointer_routing;
 pub(crate) mod regressions;
 mod runtime_diagnostics;
+mod toasts;
 mod window;

@@ -2,11 +2,12 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use egui::TextureId;
+use egui::{CursorIcon, TextureId};
 
 use super::arbitration::{KeyMods, WorkspaceMode};
 use super::{NativeWindow, WindowState, clipboard};
 use crate::assets::GameAssets;
+use crate::editor::viewport_cursor::ViewportCursor;
 use crate::renderer::Renderer;
 use crate::ui::editor::EditorUiContext;
 use crate::ui::icon_atlas::ICON_ATLAS_USER_ID;
@@ -15,6 +16,26 @@ use crate::ui::{UiRenderContext, UiRenderInputs};
 #[cfg(test)]
 #[path = "../tests/sqpack/atmosphere_input.rs"]
 mod atmosphere_input_tests;
+
+/// The UI's cursor over panels; over the viewport, a cursor that says what a
+/// click or drag does there (grab a gizmo handle, pan, place an item).
+fn viewport_cursor_icon(state: &WindowState, ui_icon: CursorIcon) -> CursorIcon {
+    if ui_icon != CursorIcon::Default {
+        return ui_icon;
+    }
+    let viewport = &state.editor.viewport;
+    let hit_ui = state.ui.wants_pointer_at(viewport.last_mouse_px);
+    match viewport
+        .arbitrator
+        .viewport_cursor(hit_ui, viewport.hovered_gizmo_handle.is_some())
+    {
+        ViewportCursor::Default => ui_icon,
+        ViewportCursor::GizmoHover => CursorIcon::Grab,
+        ViewportCursor::GizmoDrag => CursorIcon::Grabbing,
+        ViewportCursor::Pan => CursorIcon::Move,
+        ViewportCursor::Aim => CursorIcon::Crosshair,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct OverlayFrameTiming {
@@ -51,11 +72,12 @@ pub(super) fn update_input(
         ctrl: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0),
         alt: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0),
     };
+    let dialog_open = state.editor.ui_state.has_open_modal();
     let allows_wasd = state
         .editor
         .viewport
         .arbitrator
-        .allows_camera_wasd(state.ui.wants_keyboard(), mods);
+        .allows_camera_wasd(state.ui.wants_keyboard() || dialog_open, mods);
 
     if allow_manual_cam && state.window_active && allows_wasd {
         let is_exterior =
@@ -72,6 +94,7 @@ pub(super) fn update_input(
         );
         if moved {
             cam_moved = true;
+            state.editor.viewport.arbitrator.note_camera_moved();
             if state.editor.active_ghost().is_some() {
                 state.editor.mark_ghost_hover_dirty();
             }
@@ -226,7 +249,7 @@ pub(super) fn overlay(
     let effective_ppp = state.ui.effective_pixels_per_point(cw, ch, dpi_scale);
     state.editor.viewport.last_ui_ppp = effective_ppp;
     window.sync_ime(ui_actions.platform.ime, effective_ppp);
-    window.apply_cursor_icon(ui_actions.platform.cursor_icon);
+    window.apply_cursor_icon(viewport_cursor_icon(state, ui_actions.platform.cursor_icon));
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     handle_debug_compare_request(state, renderer, window, comparison);

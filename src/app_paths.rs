@@ -10,6 +10,7 @@ pub(crate) struct AppDataPaths {
     pub presets_dir: PathBuf,
     pub captures_dir: PathBuf,
     pub shader_cache_dir: PathBuf,
+    pub fonts_dir: PathBuf,
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -101,6 +102,7 @@ pub(crate) fn resolve_app_paths(cli_presets: Option<&Path>) -> AppDataPaths {
     AppDataPaths {
         captures_dir: data_root.join("captures"),
         shader_cache_dir: data_root.join("cache").join("shaders"),
+        fonts_dir: data_root.join("fonts"),
         presets_dir,
         data_root,
     }

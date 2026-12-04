@@ -172,7 +172,7 @@ fn draw_trash_body(
                                 egui::Label::new(
                                     RichText::new(format!(
                                         "[{}] {}",
-                                        house_size_short(entry.size),
+                                        house_size_short(lang, entry.size),
                                         entry.name
                                     ))
                                     .small()

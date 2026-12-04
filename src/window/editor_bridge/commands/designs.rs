@@ -44,11 +44,13 @@ impl EditorRuntime {
         let lang = self.ui_state.prefs.ui_lang;
         if scope != self.session.active_scope() {
             self.show_warning_toast(furniture_zone_changed_toast(lang));
+            self.ui_state.restore_bottom_dock_after_ghost();
             return;
         }
         if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id) {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "placement_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(lang.t("cmd.placement_invalid_furniture"));
+            self.ui_state.restore_bottom_dock_after_ghost();
             return;
         }
         self.viewport.placement_target = Some(PlacementTarget::Furniture {
@@ -64,6 +66,7 @@ impl EditorRuntime {
         self.viewport.ghost_hover = None;
         self.viewport.placement_target = None;
         if self.active_ghost().is_none() {
+            self.ui_state.restore_bottom_dock_after_ghost();
             return;
         }
         let mut vp = env.viewport_env();
@@ -114,7 +117,7 @@ impl EditorRuntime {
                 }
             }
             DesignCmd::DeleteCustomDesign(id) => match self.library.design_repo.delete(&id) {
-                Ok(()) => {
+                Ok(_) => {
                     if self
                         .viewport
                         .placement_target
@@ -133,6 +136,7 @@ impl EditorRuntime {
                 }
             },
             DesignCmd::ArmDesignGhost(id) => self.arm_design_ghost(id, env),
+            DesignCmd::OpenDesignTrashFolder => self.open_design_trash_folder(env.hwnd),
         }
     }
 
@@ -296,6 +300,7 @@ impl EditorRuntime {
                 }) {
                     tracing::error!(target: "mirage_prism::editor::commands", operation = "design_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                     self.show_warning_toast(design_zone_mismatch_toast(lang));
+                    self.ui_state.restore_bottom_dock_after_ghost();
                     return;
                 }
                 self.prewarm_radii_for_design(env.renderer, env.assets, scope, &design);
@@ -304,7 +309,36 @@ impl EditorRuntime {
             }
             Err(err) => {
                 self.show_toast(lang.tf("cmd.design_load_failed", &[("error", &err.to_string())]));
+                self.ui_state.restore_bottom_dock_after_ghost();
             }
+        }
+    }
+
+    fn open_design_trash_folder(&mut self, hwnd: HWND) {
+        let dir = self.library.design_repo.trash_dir();
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = "open_design_trash_folder",
+                os_error = err.raw_os_error(),
+                io_kind = ?err.kind(),
+                "Could not prepare designs trash folder"
+            );
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.design_trash_open_failed"),
+            );
+            return;
+        }
+        if !self.open_folder_in_shell(hwnd, &dir, "open_design_trash_folder") {
+            self.show_warning_toast(
+                self.ui_state
+                    .prefs
+                    .ui_lang
+                    .t("cmd.design_trash_open_failed"),
+            );
         }
     }
 }

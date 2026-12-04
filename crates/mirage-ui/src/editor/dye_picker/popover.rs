@@ -20,6 +20,8 @@ pub(super) struct StainPopoverSpec<'a> {
     pub id_salt: &'a str,
     pub current_stain: u8,
     pub search_slot: DyeSearchSlot,
+    /// Right-click on the trigger clears to "No Dye".
+    pub clear_on_secondary_click: bool,
 }
 
 struct DyePopoverPlacement {
@@ -91,12 +93,13 @@ pub(super) fn handle_stain_popover(
         id_salt,
         current_stain,
         search_slot,
+        clear_on_secondary_click,
     } = spec;
     let lang = state.prefs.ui_lang;
     let popup_id = ui.make_persistent_id(id_salt);
     let was_open = ui.memory(|m| m.is_popup_open(popup_id));
 
-    if btn_resp.secondary_clicked() {
+    if clear_on_secondary_click && btn_resp.secondary_clicked() {
         if was_open {
             ui.memory_mut(|m| m.close_popup());
         }

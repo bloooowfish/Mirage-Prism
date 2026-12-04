@@ -236,9 +236,9 @@ pub(in crate::tests::logic) fn mock_united_catalog() -> crate::catalog::HousingC
         linear_rgb: [0.06, 0.07, 0.1],
         is_metallic: false,
         is_housing_applicable: true,
-        name: "염색 없음".to_owned(),
+        name: "염색 안 함".to_owned(),
         alias_name: "No Color".to_owned(),
-        name_folded: fold_text("염색 없음"),
+        name_folded: fold_text("염색 안 함"),
         alias_folded: fold_text("No Color"),
         chosung: String::new(),
     });

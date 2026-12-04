@@ -13,7 +13,8 @@ use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::keybinds::KeyBindings;
 use crate::scene::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN};
 use crate::ui_prefs::{
-    DEFAULT_FONT_SIZE_PX, FurnitureFavorites, clamp_font_size, sanitize_favorite_stains,
+    DEFAULT_FONT_SIZE_PX, FurnitureFavorites, MAX_UI_SCALE, MIN_UI_SCALE, clamp_font_size,
+    sanitize_favorite_stains,
 };
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
@@ -30,6 +31,46 @@ pub fn clamp_panel_opacity(val: f32) -> f32 {
     }
 }
 
+pub const MIN_LOOK_SENSITIVITY: f32 = 0.25;
+pub const MAX_LOOK_SENSITIVITY: f32 = 3.0;
+pub const DEFAULT_LOOK_SENSITIVITY: f32 = 1.0;
+
+pub fn clamp_look_sensitivity(val: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(MIN_LOOK_SENSITIVITY, MAX_LOOK_SENSITIVITY)
+    } else {
+        DEFAULT_LOOK_SENSITIVITY
+    }
+}
+
+/// How mouse-look and orbit drags turn into camera rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookFeel {
+    /// Multiplier on the base rotation speed (1.0 = original feel).
+    pub sensitivity: f32,
+    /// Moving the mouse up looks down (flight-sim style).
+    pub invert_y: bool,
+}
+
+impl Default for LookFeel {
+    fn default() -> Self {
+        Self {
+            sensitivity: DEFAULT_LOOK_SENSITIVITY,
+            invert_y: false,
+        }
+    }
+}
+
+impl LookFeel {
+    /// Scales a raw mouse delta (pixels) into the delta passed to
+    /// `Camera::rotate`.
+    pub fn apply(self, dx: f32, dy: f32) -> (f32, f32) {
+        let k = clamp_look_sensitivity(self.sensitivity);
+        let dy = if self.invert_y { -dy } else { dy };
+        (dx * k, dy * k)
+    }
+}
+
 const DEFAULT_WINDOWED_WIDTH: u32 = 1600;
 const DEFAULT_WINDOWED_HEIGHT: u32 = 900;
 const MIN_WINDOWED_WIDTH: u32 = 640;
@@ -37,8 +78,6 @@ const MAX_WINDOWED_WIDTH: u32 = 7680;
 const MIN_WINDOWED_HEIGHT: u32 = 480;
 const MAX_WINDOWED_HEIGHT: u32 = 4320;
 const MAX_FPS_LIMIT: u32 = 1000;
-const MIN_UI_SCALE: f32 = 0.75;
-const MAX_UI_SCALE: f32 = 2.5;
 const MIN_OS_DPI_SCALE: f32 = 0.75;
 const MAX_OS_DPI_SCALE: f32 = 4.0;
 
@@ -142,6 +181,8 @@ pub struct InterfaceSettings {
     pub favorite_furniture: FurnitureFavorites,
     pub show_validation_highlights: bool,
     pub auto_attach_wall_mounted: bool,
+    /// The first-run "getting around" card was closed.
+    pub controls_hint_dismissed: bool,
 }
 
 impl Default for InterfaceSettings {
@@ -157,6 +198,7 @@ impl Default for InterfaceSettings {
             favorite_furniture: FurnitureFavorites::default(),
             show_validation_highlights: true,
             auto_attach_wall_mounted: true,
+            controls_hint_dismissed: false,
         }
     }
 }
@@ -177,6 +219,7 @@ impl InterfaceSettings {
             favorite_furniture: self.favorite_furniture.sanitized(),
             show_validation_highlights: self.show_validation_highlights,
             auto_attach_wall_mounted: self.auto_attach_wall_mounted,
+            controls_hint_dismissed: self.controls_hint_dismissed,
         }
     }
 }
@@ -187,6 +230,8 @@ pub struct CameraSettings {
     pub move_speed: f32,
     pub hfov_deg: Option<f32>,
     pub wheel_mode: WheelMode,
+    pub look_sensitivity: f32,
+    pub invert_look_y: bool,
 }
 
 impl Default for CameraSettings {
@@ -195,11 +240,25 @@ impl Default for CameraSettings {
             move_speed: Camera::default().move_speed,
             hfov_deg: None,
             wheel_mode: WheelMode::FlySpeed,
+            look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
+            invert_look_y: false,
         }
     }
 }
 
 impl CameraSettings {
+    pub fn look_feel(&self) -> LookFeel {
+        LookFeel {
+            sensitivity: clamp_look_sensitivity(self.look_sensitivity),
+            invert_y: self.invert_look_y,
+        }
+    }
+
+    pub fn set_look_feel(&mut self, look: LookFeel) {
+        self.look_sensitivity = clamp_look_sensitivity(look.sensitivity);
+        self.invert_look_y = look.invert_y;
+    }
+
     fn sanitized(self) -> Self {
         let default_speed = Camera::default().move_speed;
         let move_speed = if self.move_speed.is_finite() {
@@ -215,6 +274,8 @@ impl CameraSettings {
             move_speed,
             hfov_deg,
             wheel_mode: self.wheel_mode,
+            look_sensitivity: clamp_look_sensitivity(self.look_sensitivity),
+            invert_look_y: self.invert_look_y,
         }
     }
 }
@@ -250,6 +311,23 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Defaults used by "Reset Defaults": every preference returns to its
+    /// default, but the game install paths, the onboarding flag, and the
+    /// user's favorites survive so a reset never sends the user back through
+    /// first-run setup or drops their curated lists.
+    pub fn defaults_preserving_user_data(&self) -> Self {
+        let mut defaults = Self {
+            game_dir: self.game_dir.clone(),
+            extra_game_dirs: self.extra_game_dirs.clone(),
+            onboarding_completed: self.onboarding_completed,
+            ..Self::default()
+        };
+        defaults.interface.favorite_stains = self.interface.favorite_stains.clone();
+        defaults.interface.favorite_furniture = self.interface.favorite_furniture.clone();
+        defaults.interface.controls_hint_dismissed = self.interface.controls_hint_dismissed;
+        defaults
+    }
+
     pub fn sanitized(self) -> Self {
         let primary = self.game_dir.filter(|p| !p.as_os_str().is_empty());
         let mut extra_game_dirs: Vec<PathBuf> = Vec::new();

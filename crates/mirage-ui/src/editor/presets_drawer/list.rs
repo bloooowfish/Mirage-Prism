@@ -192,7 +192,7 @@ pub(super) fn draw_preset_card(
             let meta_line = lang.tf(
                 "presets.card_meta",
                 &[
-                    ("size", house_size_short(summary.size)),
+                    ("size", house_size_short(lang, summary.size)),
                     ("district", district_label(lang, summary.district)),
                     ("count", &count_str),
                 ],

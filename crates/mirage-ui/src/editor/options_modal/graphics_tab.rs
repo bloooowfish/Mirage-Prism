@@ -116,7 +116,11 @@ fn draw_general_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, la
         }
 
         ui.add_space(sp::L);
-        draw_section_label(ui, lang.t("options.graphics.anisotropy_label"), "");
+        draw_section_label(
+            ui,
+            lang.t("options.graphics.anisotropy_label"),
+            lang.t("options.graphics.anisotropy_tip"),
+        );
         let aniso_items = [
             (
                 TextureAnisotropy::X4,
@@ -220,7 +224,11 @@ fn draw_shadows_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
         let any_shadows = options.shadow.enabled || options.shadow.omni_enabled;
         ui.add_space(sp::M);
         ui.add_enabled_ui(any_shadows, |ui| {
-            draw_section_label(ui, lang.t("options.graphics.shadow_softness"), "");
+            draw_section_label(
+                ui,
+                lang.t("options.graphics.shadow_softness"),
+                lang.t("options.graphics.shadow_softness_tip"),
+            );
             let softness_items = [
                 (
                     ShadowSoftness::Weak,
@@ -241,7 +249,11 @@ fn draw_shadows_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
             theme::segmented(ui, &mut options.shadow.softness, &softness_items);
 
             ui.add_space(sp::L);
-            draw_section_label(ui, lang.t("options.graphics.shadow_resolution"), "");
+            draw_section_label(
+                ui,
+                lang.t("options.graphics.shadow_resolution"),
+                lang.t("options.graphics.shadow_resolution_tip"),
+            );
             let res_items = [
                 (
                     ShadowResolution::Low,
@@ -264,7 +276,11 @@ fn draw_shadows_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
 
         ui.add_space(sp::L);
         ui.add_enabled_ui(options.shadow.enabled, |ui| {
-            draw_section_label(ui, lang.t("options.graphics.shadow_cascades"), "");
+            draw_section_label(
+                ui,
+                lang.t("options.graphics.shadow_cascades"),
+                lang.t("options.graphics.shadow_cascades_tip"),
+            );
             let cascade_items = [
                 (
                     ShadowCascades::Off,
@@ -375,9 +391,11 @@ fn draw_post_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
                 );
             },
             |ui| {
-                ui.checkbox(
+                render_pass_checkbox(
+                    ui,
                     &mut options.scene.enable_lightshafts,
                     lang.t("options.graphics.lightshafts"),
+                    lang.t("options.graphics.lightshafts_tip"),
                 );
             },
         );
@@ -427,18 +445,22 @@ fn draw_simulator_effects_card(
                     });
                 },
                 |ui| {
-                    ui.checkbox(
+                    render_pass_checkbox(
+                        ui,
                         &mut options.scene.enable_vfx,
                         lang.t("options.graphics.furnishing_effects"),
+                        lang.t("options.graphics.furnishing_effects_tip"),
                     );
                 },
             );
             draw_two_col_row(
                 ui,
                 |ui| {
-                    ui.checkbox(
+                    render_pass_checkbox(
+                        ui,
                         &mut options.scene.enable_sgb_anim,
                         lang.t("options.graphics.furniture_anim"),
+                        lang.t("options.graphics.furniture_anim_tip"),
                     );
                 },
                 |ui| {
@@ -448,12 +470,19 @@ fn draw_simulator_effects_card(
                             &mut options.scene.enable_light_flicker,
                             lang.t("options.graphics.light_flicker"),
                         ),
-                    );
+                    )
+                    .on_hover_text(lang.t("options.graphics.light_flicker_tip"))
+                    .on_disabled_hover_text(lang.t("options.graphics.light_flicker_disabled_tip"));
                 },
             );
 
             ui.add_space(6.0);
             let anim_speed_text = format!("{:.1}×", options.scene.sgb_anim_speed);
+            let anim_speed_tip = if options.scene.enable_sgb_anim {
+                lang.t("options.graphics.anim_speed_tip")
+            } else {
+                lang.t("options.graphics.anim_speed_disabled_tip")
+            };
             draw_stacked_slider(
                 ui,
                 &mut options.scene.sgb_anim_speed,
@@ -463,8 +492,9 @@ fn draw_simulator_effects_card(
                     min: 0.0,
                     max: 3.0,
                     step: 0.1,
+                    logarithmic: false,
                     enabled: options.scene.enable_sgb_anim,
-                    tooltip: "",
+                    tooltip: anim_speed_tip,
                 },
             );
         },
@@ -487,6 +517,7 @@ fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, l
             let mut use_native = !options.scene.legacy_vfx_hlsl;
             if ui
                 .checkbox(&mut use_native, lang.t("options.graphics.native_particles"))
+                .on_hover_text(lang.t("options.graphics.native_particles_tip"))
                 .changed()
             {
                 options.scene.legacy_vfx_hlsl = !use_native;

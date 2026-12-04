@@ -192,6 +192,18 @@ pub enum ArbitrationEffect {
     PromptExit,
 }
 
+impl ArbitrationEffect {
+    fn moves_camera(&self) -> bool {
+        matches!(
+            self,
+            Self::CameraRotate { .. }
+                | Self::CameraPan { .. }
+                | Self::CameraOrbit { .. }
+                | Self::CameraDolly(_)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GhostPress {
     px: [f32; 2],
@@ -353,7 +365,18 @@ impl InputArbitrator {
                 self.tool = tool;
             }
         }
+        if out.iter().any(ArbitrationEffect::moves_camera) {
+            // The same screen pixel now shows a different scene, so a click
+            // there is a fresh pick, not "the next object under the cursor".
+            self.reset_click_cycle();
+        }
         out
+    }
+
+    /// Called when the camera moved outside the arbitrator (keyboard fly,
+    /// focus-on-selection) so the next click starts a fresh pick cycle.
+    pub fn note_camera_moved(&mut self) {
+        self.reset_click_cycle();
     }
 
     fn alloc_tx_id(&mut self) -> u64 {

@@ -640,10 +640,10 @@ fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
 
     let _ = session.switch_active_scope(ZoneScope::Interior);
     for (id, expected) in [
-        (id_wall, "#38123 · 벽걸이"),
-        (id_floor, "#10011 · 일반 가구"),
-        (id_tabletop, "#28456 · 탁상 소품"),
-        (id_rug, "#28789 · 깔개"),
+        (id_wall, "#38123 · 가구(벽걸이)"),
+        (id_floor, "#10011 · 가구"),
+        (id_tabletop, "#28456 · 가구(탁상)"),
+        (id_rug, "#28789 · 가구(깔개)"),
     ] {
         session.select(&[id], SelectionMode::Replace, true);
         let (_, texts) = run_single_inspector_pass(
@@ -674,8 +674,8 @@ fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
         Vec::new(),
     );
     assert!(
-        texts.iter().any(|(t, _, _)| t == "#29001 · 정원용품"),
-        "expected outdoor caption `#29001 · 정원용품`, got {:?}",
+        texts.iter().any(|(t, _, _)| t == "#29001 · 조경물"),
+        "expected outdoor caption `#29001 · 조경물`, got {:?}",
         texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
     );
 }
@@ -713,5 +713,261 @@ fn single_selection_omits_save_design_button_while_multi_selection_keeps_it() {
     assert!(
         multi_texts.iter().any(|(t, _, _)| t == "디자인 저장"),
         "multi-selection inspector must keep Save Design button"
+    );
+}
+
+#[test]
+fn multi_inspector_delete_excludes_locked_and_absolute_mode_shows_mixed_or_sets_axis() {
+    use crate::ui::editor::{MultiTransformMode, TransformCmd};
+
+    let (_tmp, repo, mut session) = setup_test_session("multi_abs_delete");
+    let (id1, _) = session
+        .spawn_object(
+            1,
+            10_001,
+            Transform3D {
+                pos: [1.0, 0.25, 0.0],
+                rotation_rad: 0.0,
+            },
+            0,
+        )
+        .unwrap();
+    let (id2, _) = session
+        .spawn_object(
+            2,
+            10_002,
+            Transform3D {
+                pos: [1.0, 1.5, 0.0],
+                rotation_rad: 0.0,
+            },
+            1,
+        )
+        .unwrap();
+    let (id3, _) = session
+        .spawn_object(
+            3,
+            10_003,
+            Transform3D {
+                pos: [2.0, 2.0, 0.0],
+                rotation_rad: 0.0,
+            },
+            2,
+        )
+        .unwrap();
+    session.document.interior.furniture[2].locked = true;
+    session.select(&[id1, id2, id3], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    let (_, rel_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    // 3 selected with 1 locked -> trash count badge shows 2 (not 3).
+    assert!(
+        rel_texts.iter().any(|(t, _, _)| t == "2") && !rel_texts.iter().any(|(t, _, _)| t == "3"),
+        "multi-inspector delete badge must show unlocked count (2): {:?}",
+        rel_texts
+            .iter()
+            .map(|(t, _, _)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    let abs_btn_pos = rel_texts
+        .iter()
+        .find(|(t, _, _)| t == "절대값")
+        .map(|(_, r, _)| r.center())
+        .expect("Absolute mode toggle rendered");
+    let click_at = |p: Pos2| {
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        click_at(abs_btn_pos),
+    );
+    assert_eq!(
+        ui_state.inspector.multi_transform_mode,
+        MultiTransformMode::Absolute
+    );
+
+    let (_, abs_texts) =
+        run_single_inspector_pass(&ctx, &session, &repo, None, &mut ui_state, true, Vec::new());
+    assert!(
+        abs_texts.iter().any(|(t, _, _)| t == "혼합"),
+        "differing Y axes in Absolute mode must display Mixed"
+    );
+    // X is shared across unlocked id1 & id2 (1.000), while locked id3 (2.0) is excluded.
+    assert!(
+        abs_texts.iter().any(|(t, _, _)| t == "1.000"),
+        "shared X among unlocked items should display 1.000: {:?}",
+        abs_texts
+            .iter()
+            .map(|(t, _, _)| t.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    // Clicking Mixed cell and entering 1.0 emits SetSelectedAxis { axis: Axis::Y, value: 1.0 }.
+    let mixed_rect = abs_texts
+        .iter()
+        .find(|(t, _, _)| t == "혼합")
+        .map(|(_, r, _)| *r)
+        .expect("Mixed Y cell rendered");
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        click_at(mixed_rect.center()),
+    );
+    let (edit_cmds, _) = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        None,
+        &mut ui_state,
+        true,
+        vec![
+            egui::Event::Text("1.0".to_owned()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        edit_cmds.iter().any(|c| matches!(
+            c,
+            EditorUiCommand::Transform(TransformCmd::SetSelectedAxis {
+                axis: mirage_housing::editor::transforms::Axis::Y,
+                value,
+            }) if (*value - 1.0).abs() < 1e-4
+        )),
+        "entering 1.0 in Absolute Y cell must emit SetSelectedAxis: {edit_cmds:?}"
+    );
+}
+
+#[test]
+fn multi_inspector_batch_dye_ignores_undyeable_in_shared_stain_and_shows_notes() {
+    let mut dyeable_entry = mock_furniture_entry(1, "Dyeable Chair");
+    dyeable_entry.dye_count = 1;
+    let mut fixed_a = mock_furniture_entry(2, "Fixed Statue A");
+    fixed_a.dye_count = 0;
+    let mut fixed_b = mock_furniture_entry(3, "Fixed Statue B");
+    fixed_b.dye_count = 0;
+
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![dyeable_entry, fixed_a, fixed_b],
+        vec![],
+    );
+    catalog.add_test_stain(StainEntry {
+        id: 17,
+        shade: 1,
+        sub_order: 1,
+        item_id: 5740,
+        srgb: [40, 40, 45],
+        linear_rgb: [0.02, 0.02, 0.025],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "Coal Black".to_owned(),
+        alias_name: "Soot Black".to_owned(),
+        name_folded: fold_text("Coal Black"),
+        alias_folded: fold_text("Soot Black"),
+        chosung: String::new(),
+    });
+
+    let (_tmp, repo, mut session) = setup_test_session("multi_batch_dye_undyeable");
+    let (id_dye, _) = session
+        .spawn_object(1, 101, Transform3D::default(), 10)
+        .unwrap();
+    let (id_fix_a, _) = session
+        .spawn_object(2, 102, Transform3D::default(), 11)
+        .unwrap();
+    let (id_fix_b, _) = session
+        .spawn_object(3, 103, Transform3D::default(), 12)
+        .unwrap();
+    session.document.interior.furniture[0].stain = 17;
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    // Case 1: Mixed dyeable (stain=17) + non-dyeable (stain=0) -> shows Soot Black (not Mixed) + partial note.
+    session.select(&[id_dye, id_fix_a], SelectionMode::Replace, true);
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        Some(&catalog),
+        &mut ui_state,
+        true,
+        Vec::new(),
+    );
+    let (_, mixed_texts) = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        Some(&catalog),
+        &mut ui_state,
+        true,
+        Vec::new(),
+    );
+    assert!(
+        mixed_texts.iter().any(|(t, _, _)| t == "Coal Black"),
+        "shared stain must ignore non-dyeable items: {mixed_texts:?}"
+    );
+    assert!(
+        !mixed_texts.iter().any(|(t, _, _)| t == "혼합"),
+        "non-dyeable item with stain=0 must not turn dye trigger into Mixed"
+    );
+    let expected_partial = UiLanguage::Ko.tf(
+        "inspector.batch_dye_partial_note",
+        &[("dyeable", "1"), ("skipped", "1")],
+    );
+    assert!(
+        mixed_texts.iter().any(|(t, _, _)| t == &expected_partial),
+        "missing partial batch dye note `{expected_partial}` in {mixed_texts:?}"
+    );
+
+    // Case 2: Only non-dyeable items selected -> displays unsupported message instead of picker.
+    session.select(&[id_fix_a, id_fix_b], SelectionMode::Replace, true);
+    let (_, fixed_texts) = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        Some(&catalog),
+        &mut ui_state,
+        true,
+        Vec::new(),
+    );
+    let expected_none = UiLanguage::Ko.t("inspector.batch_dye_none_supported");
+    assert!(
+        fixed_texts.iter().any(|(t, _, _)| t == expected_none),
+        "expected unsupported message `{expected_none}`, got {fixed_texts:?}"
     );
 }

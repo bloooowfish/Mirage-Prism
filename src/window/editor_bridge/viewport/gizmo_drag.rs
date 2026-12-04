@@ -21,11 +21,19 @@ impl EditorRuntime {
         ctx: &mut ViewportEnv<'_>,
     ) {
         let scope = self.session.active_scope();
-        let (editable, _) = self
+        let (editable, locked) = self
             .session
             .selection
             .partition_editable(&self.session.document, scope);
         if editable.is_empty() {
+            if locked > 0 {
+                self.show_warning_toast(
+                    self.ui_state
+                        .prefs
+                        .ui_lang
+                        .t("inspector.all_selected_locked"),
+                );
+            }
             return;
         }
         let Some(basis) = self.compute_gizmo_basis(ctx.camera, ctx.options.scene.show_furniture)

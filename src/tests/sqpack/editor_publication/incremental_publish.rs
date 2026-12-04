@@ -46,12 +46,7 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
             .check_recovery(&original.meta.id)
             .is_none()
     );
-    assert!(
-        f.editor
-            .status_toast
-            .as_ref()
-            .is_some_and(|(_, warning, _)| *warning)
-    );
+    assert!(f.editor.active_toast().is_some_and(|(_, warning)| warning));
     f.command(EditorUiCommand::Selection(SelectionCmd::DuplicateSelected));
     let applied = f.editor.session.document.clone();
     assert_eq!(applied.interior.furniture.len(), 4);
@@ -309,7 +304,7 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
         previous_window: (false, None),
         settings_save_now: false,
         last_title: String::new(),
-        had_toast_last_frame: false,
+        last_toast_id: None,
         force_redraw: true,
         screenshot_requested: false,
         pending_window_cmd: None,

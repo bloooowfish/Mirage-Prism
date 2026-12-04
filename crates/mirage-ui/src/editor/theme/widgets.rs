@@ -454,35 +454,23 @@ pub fn paint_left_accent_bar(painter: &egui::Painter, rect: Rect, color: Color32
 /// Inner inset between the segmented track and its segments.
 const SEGMENT_INSET: f32 = 2.0;
 
-/// Borderless segmented control: one subtle track; the selected segment is an accent-tinted
-/// pill inside it. No per-segment outlines.
-pub fn segmented<T: Copy + PartialEq>(
+struct SegmentedMetrics<'a> {
+    font: &'a FontId,
+    seg_h: f32,
+    track_h: f32,
+}
+
+fn draw_segmented_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     current: &mut T,
     items: &[(T, &str, &str)],
+    widths: &[f32],
+    row: &[usize],
+    metrics: &SegmentedMetrics<'_>,
 ) -> bool {
-    if items.is_empty() {
-        return false;
-    }
     let mut changed = false;
-    let font = button_font(ui);
-    let mut widths = Vec::with_capacity(items.len());
-    let mut max_text_h = 0.0_f32;
-    for (_, label, _) in items {
-        let size = ui
-            .painter()
-            .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
-            .size();
-        max_text_h = max_text_h.max(size.y);
-        widths.push(size.x);
-    }
-    let seg_h = (control_h(ui) - SEGMENT_INSET * 2.0).max(max_text_h.ceil() + 4.0);
-    let h = seg_h + SEGMENT_INSET * 2.0;
-    for w in &mut widths {
-        *w = (*w + sp::L * 2.0).ceil().max(seg_h);
-    }
-    let track_w = widths.iter().sum::<f32>() + SEGMENT_INSET * 2.0;
-    let (track, _) = ui.allocate_exact_size(Vec2::new(track_w, h), Sense::hover());
+    let track_w = row.iter().map(|&idx| widths[idx]).sum::<f32>() + SEGMENT_INSET * 2.0;
+    let (track, _) = ui.allocate_exact_size(Vec2::new(track_w, metrics.track_h), Sense::hover());
     ui.painter().rect_filled(
         track,
         CornerRadius::same(radius::CTRL + 1),
@@ -490,10 +478,12 @@ pub fn segmented<T: Copy + PartialEq>(
     );
 
     let mut x = track.left() + SEGMENT_INSET;
-    for (idx, (&(val, label, tip), &w)) in items.iter().zip(&widths).enumerate() {
+    for &idx in row {
+        let (val, label, tip) = items[idx];
+        let w = widths[idx];
         let rect = Rect::from_min_size(
             Pos2::new(x, track.top() + SEGMENT_INSET),
-            Vec2::new(w, seg_h),
+            Vec2::new(w, metrics.seg_h),
         );
         x += w;
         let id = ui.auto_id_with(("mp_segment", idx));
@@ -515,7 +505,7 @@ pub fn segmented<T: Copy + PartialEq>(
         }
         paint_focus_ring(painter, rect, cr, &resp);
 
-        let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
+        let galley = painter.layout_no_wrap(label.to_owned(), metrics.font.clone(), fg);
         let pos = Pos2::new(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
@@ -530,6 +520,70 @@ pub fn segmented<T: Copy + PartialEq>(
             changed = true;
         }
     }
+    changed
+}
+
+/// Borderless segmented control: one subtle track; the selected segment is an accent-tinted
+/// pill inside it. Wraps onto additional tracks when a single row exceeds available width.
+pub fn segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    items: &[(T, &str, &str)],
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    let font = button_font(ui);
+    let mut widths = Vec::with_capacity(items.len());
+    let mut max_text_h = 0.0_f32;
+    for (_, label, _) in items {
+        let size = ui
+            .painter()
+            .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
+            .size();
+        max_text_h = max_text_h.max(size.y);
+        widths.push(size.x);
+    }
+    let seg_h = (control_h(ui) - SEGMENT_INSET * 2.0).max(max_text_h.ceil() + 4.0);
+    let h = seg_h + SEGMENT_INSET * 2.0;
+    for w in &mut widths {
+        *w = (*w + sp::L * 2.0).ceil().max(seg_h);
+    }
+
+    let max_w = ui.available_width().max(1.0);
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut current_row: Vec<usize> = Vec::new();
+    let mut row_w = 0.0_f32;
+    for (idx, &w) in widths.iter().enumerate() {
+        if !current_row.is_empty() && row_w + w + SEGMENT_INSET * 2.0 > max_w + 0.5 {
+            rows.push(current_row);
+            current_row = Vec::new();
+            row_w = 0.0;
+        }
+        current_row.push(idx);
+        row_w += w;
+    }
+    if !current_row.is_empty() {
+        rows.push(current_row);
+    }
+
+    let metrics = SegmentedMetrics {
+        font: &font,
+        seg_h,
+        track_h: h,
+    };
+    if rows.len() == 1 {
+        return draw_segmented_row(ui, current, items, &widths, &rows[0], &metrics);
+    }
+    let mut changed = false;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = sp::XS;
+        for row in &rows {
+            if draw_segmented_row(ui, current, items, &widths, row, &metrics) {
+                changed = true;
+            }
+        }
+    });
     changed
 }
 

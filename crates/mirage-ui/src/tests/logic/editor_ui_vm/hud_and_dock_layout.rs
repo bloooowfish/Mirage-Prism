@@ -370,9 +370,29 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
                 BottomDockTab::Catalog,
                 &format!("{tag} collapsed"),
             );
+        }
+    }
+}
 
-            ui_state.dock.inspector_collapsed = false;
+#[test]
+fn atmosphere_panel_coexists_with_inspector_when_selected() {
+    let (_tmp, repo, mut session) = setup_test_session("atmosphere_inspector_coexist");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 100)
+        .expect("spawn 1");
+    let mut atlas = IconAtlasCache::new();
+
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1707.0, 960.0), (1920.0, 1080.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
+        for font_px in [14.0f32, 20.0f32] {
+            let egui_ctx = egui::Context::default();
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(font_px);
+            ui_state.select_bottom_tab(BottomDockTab::Catalog);
             ui_state.select_right_tab(RightDockTab::Atmosphere);
+            let tag = format!("{res_w:.0}x{res_h:.0}@{font_px:.0}px");
+
+            session.select(&[id1], SelectionMode::Replace, true);
             let (vp, hud) = run_dock_layout_measured(
                 &egui_ctx,
                 screen,
@@ -383,14 +403,40 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
                 12,
             );
             assert_eq!(vp, screen);
-            assert!(hud.right_panel.is_some());
+            let atmo = hud.right_panel.expect("atmosphere panel visible");
+            let insp = hud
+                .inspector_card
+                .expect("inspector remains visible below atmosphere when selected");
             assert!(hud.outliner_card.is_none());
-            assert!(hud.inspector_card.is_none());
+            assert!(
+                atmo.bottom() < insp.top(),
+                "{tag} atmosphere+inspector overlap: {atmo:?} vs {insp:?}"
+            );
             assert_floating_hud_disjoint(
                 &hud,
                 screen,
                 BottomDockTab::Catalog,
                 &format!("{tag} atmosphere"),
+            );
+
+            session.select(&[], SelectionMode::Replace, true);
+            ui_state.dock.inspector_pinned = false;
+            let (_vp2, hud_no_sel) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                13,
+            );
+            assert!(hud_no_sel.right_panel.is_some());
+            assert!(hud_no_sel.inspector_card.is_none());
+            assert_floating_hud_disjoint(
+                &hud_no_sel,
+                screen,
+                BottomDockTab::Catalog,
+                &format!("{tag} atmosphere_no_sel"),
             );
         }
     }
@@ -725,25 +771,119 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
         );
         let b = hud.utility_buttons;
         assert!(b.outliner.right() < b.atmosphere.left());
+        let inner_gap = b.atmosphere.left() - b.outliner.right();
         if let Some(dbg_rect) = b.debug {
             assert!(b.atmosphere.right() < dbg_rect.left());
             assert!(dbg_rect.right() < b.fixtures.left());
-            let inner_gap = b.atmosphere.left() - b.outliner.right();
-            let group_gap = b.fixtures.left() - dbg_rect.right();
-            assert!(group_gap > inner_gap + 4.0);
         } else {
             assert!(b.atmosphere.right() < b.fixtures.left());
-            let inner_gap = b.atmosphere.left() - b.outliner.right();
-            let group_gap = b.fixtures.left() - b.atmosphere.right();
-            assert!(group_gap > inner_gap + 4.0);
         }
-        assert!(b.fixtures.right() < b.presets.left());
-        assert!(b.presets.right() < b.hud_hide.left());
-        let mid_gap = b.presets.left() - b.fixtures.right();
-        let right_group_gap = b.hud_hide.left() - b.presets.right();
-        assert!(right_group_gap > mid_gap + 4.0);
+        assert!(b.fixtures.right() < b.controls.left());
+        let group_gap = b.controls.left() - b.fixtures.right();
+        assert!(group_gap > inner_gap + 4.0);
+        assert!(b.controls.right() < b.hud_hide.left());
         assert!(b.hud_hide.right() < b.settings.left());
     }
+}
+
+#[test]
+fn utility_strip_fixtures_tooltip_follows_active_scope() {
+    use crate::housing_scene::ids::ZoneScope;
+
+    let (_tmp, repo, mut session) = setup_test_session("utility_strip_scope_tip");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    egui_ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+
+    let mut run_hover = |sess: &EditorSession, state: &mut EditorUiState, frame_base: u64| {
+        let mut fix_center = Pos2::ZERO;
+        for step in 0..5u64 {
+            let events = if step == 2 {
+                vec![egui::Event::PointerMoved(fix_center)]
+            } else {
+                Vec::new()
+            };
+            let out = egui_ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    time: Some((frame_base + step) as f64),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    let mut data = EditorUiContext {
+                        session: sess,
+                        repo: &repo,
+                        designs: &[],
+                        placement_hint: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: frame_base + step,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Select,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        auto_attach_wall_mounted: true,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    let mut cmds = Vec::new();
+                    let hud =
+                        draw_floating_hud_measured(ctx, state, &mut data, &mut cmds, |_| {}, None);
+                    fix_center = hud.utility_buttons.fixtures.center();
+                },
+            );
+            if step == 4 {
+                return collect_rendered_texts(&out.shapes);
+            }
+        }
+        Vec::new()
+    };
+
+    session
+        .switch_active_scope(ZoneScope::Exterior)
+        .expect("large plot supports exterior");
+    let ext_texts = run_hover(&session, &mut ui_state, 10);
+    assert!(
+        ext_texts
+            .iter()
+            .any(|(t, _, _)| t.contains(UiLanguage::Ko.t("hud.tab.exterior_tip"))),
+        "expected exterior tooltip, got: {ext_texts:?}"
+    );
+    assert!(
+        !ext_texts
+            .iter()
+            .any(|(t, _, _)| t.contains(UiLanguage::Ko.t("hud.fixtures_renovation"))),
+        "interior tooltip leaked in exterior mode: {ext_texts:?}"
+    );
+
+    session
+        .switch_active_scope(ZoneScope::Interior)
+        .expect("large plot supports interior");
+    let int_texts = run_hover(&session, &mut ui_state, 20);
+    assert!(
+        int_texts
+            .iter()
+            .any(|(t, _, _)| t.contains(UiLanguage::Ko.t("hud.fixtures_renovation"))),
+        "expected interior tooltip, got: {int_texts:?}"
+    );
 }
 
 #[test]
