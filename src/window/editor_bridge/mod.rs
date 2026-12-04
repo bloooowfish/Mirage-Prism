@@ -20,9 +20,9 @@ use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 pub(super) use self::commands::CommandDispatchEnv;
 #[cfg(test)]
 pub(crate) use self::commands::{
-    design_zone_mismatch_toast, format_delete_toast, furniture_zone_changed_toast,
-    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_raw_item_name,
-    shopping_fallback_stain_name, trash_emptied_toast,
+    build_teamcraft_redirect_html, design_zone_mismatch_toast, format_delete_toast,
+    furniture_zone_changed_toast, shopping_dialog_meta, shopping_fallback_item_name,
+    shopping_fallback_raw_item_name, shopping_fallback_stain_name, trash_emptied_toast,
 };
 pub(crate) use self::lifecycle::format_save_toast;
 pub(super) use self::overlay::format_missing_items_note;
@@ -102,6 +102,7 @@ impl EditorRuntime {
         height: u32,
         settings: &AppSettings,
     ) -> Self {
+        commands::cleanup_stale_teamcraft_redirect();
         let mut extra_sqpacks = Vec::new();
         let mut extra_ui = Vec::new();
         for (index, raw_dir) in settings.extra_game_dirs.iter().enumerate() {

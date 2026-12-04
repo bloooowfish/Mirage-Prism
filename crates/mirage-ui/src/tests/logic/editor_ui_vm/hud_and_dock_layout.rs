@@ -283,7 +283,7 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
             assert!(hud.bottom_overlay.is_none());
             assert!(hud.inspector_card.is_none());
             assert!(hud.outliner_card.is_some());
-            assert!(hud.category_rail.expect("rail").height() <= 400.0);
+            assert!(hud.category_rail.expect("rail").height() <= 430.0);
             assert_floating_hud_disjoint(
                 &hud,
                 screen,

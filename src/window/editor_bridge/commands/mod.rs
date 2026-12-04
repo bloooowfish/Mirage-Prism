@@ -25,10 +25,11 @@ pub(in crate::window) use self::transform_appearance::reposition_camera_for_scop
 
 #[cfg(test)]
 pub(crate) use self::designs::{design_zone_mismatch_toast, furniture_zone_changed_toast};
+pub(super) use self::preset_io::cleanup_stale_teamcraft_redirect;
 #[cfg(test)]
 pub(crate) use self::preset_io::{
-    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_raw_item_name,
-    shopping_fallback_stain_name, trash_emptied_toast,
+    build_teamcraft_redirect_html, shopping_dialog_meta, shopping_fallback_item_name,
+    shopping_fallback_raw_item_name, shopping_fallback_stain_name, trash_emptied_toast,
 };
 #[cfg(test)]
 pub(crate) use self::selection_outliner::format_delete_toast;

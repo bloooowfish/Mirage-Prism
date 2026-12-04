@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use windows::Win32::Foundation::HWND;
 
 use super::{CommandDispatchEnv, EditorRuntime};
@@ -371,14 +374,11 @@ impl EditorRuntime {
         let list = build_shopping_list(&self.session.document, scope, catalog.as_deref());
         match format {
             ShoppingListFormat::Teamcraft => {
-                const MAX_TEAMCRAFT_URL_LEN: usize = 2048;
                 let Some(url) = teamcraft_import_url(&list, catalog.as_deref()) else {
                     self.show_warning_toast(lang.t("cmd.shopping_teamcraft_empty"));
                     return;
                 };
-                if url.len() <= MAX_TEAMCRAFT_URL_LEN
-                    && self.open_shell_target(hwnd, std::ffi::OsStr::new(&url), "open_teamcraft")
-                {
+                if self.open_teamcraft_url(hwnd, &url) {
                     self.show_toast(lang.t("cmd.shopping_teamcraft_opened"));
                 } else if crate::window::clipboard::copy_text(hwnd, &url).is_ok() {
                     self.show_toast(lang.t("cmd.shopping_teamcraft_copied"));
@@ -549,5 +549,78 @@ pub(crate) fn shopping_dialog_meta(
         ShoppingListFormat::Teamcraft | ShoppingListFormat::TextTable => {
             ("txt", lang.t("cmd.shopping_filter_text"), "*.txt", title)
         }
+    }
+}
+
+const TEAMCRAFT_DIRECT_URL_MAX_LEN: usize = 2000;
+const TEAMCRAFT_REDIRECT_FILE: &str = "mirage-prism-teamcraft-import.html";
+static TEAMCRAFT_REDIRECT_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(in crate::window::editor_bridge) fn cleanup_stale_teamcraft_redirect() {
+    let path = std::env::temp_dir().join(TEAMCRAFT_REDIRECT_FILE);
+    if let Err(err) = std::fs::remove_file(&path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::debug!(
+            target: "mirage_prism::editor::io",
+            operation = "cleanup_teamcraft_redirect",
+            error_kind = crate::logging::error_kind(&err.into()),
+            "Failed removing stale Teamcraft redirect file"
+        );
+    }
+}
+
+pub(crate) fn build_teamcraft_redirect_html(url: &str) -> Option<String> {
+    const PREFIX: &str = "https://ffxivteamcraft.com/import/";
+    if !url.starts_with(PREFIX)
+        || url.len() <= PREFIX.len()
+        || !url.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b':' | b'/' | b'.' | b'+' | b'-' | b'_')
+        })
+    {
+        return None;
+    }
+    Some(format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"refresh\" content=\"0;url={url}\">\
+         <title>FFXIV Teamcraft Import</title></head>\
+         <body><script>window.location.replace(\"{url}\");</script>\
+         <p><a href=\"{url}\">Open in FFXIV Teamcraft</a></p></body></html>"
+    ))
+}
+
+impl EditorRuntime {
+    fn open_teamcraft_url(&self, hwnd: HWND, url: &str) -> bool {
+        if url.len() <= TEAMCRAFT_DIRECT_URL_MAX_LEN {
+            return self.open_shell_target(hwnd, std::ffi::OsStr::new(url), "open_teamcraft");
+        }
+        let Some(html) = build_teamcraft_redirect_html(url) else {
+            return false;
+        };
+        let redirect_gen = TEAMCRAFT_REDIRECT_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let temp_path = std::env::temp_dir().join(TEAMCRAFT_REDIRECT_FILE);
+        if let Err(err) = std::fs::write(&temp_path, html) {
+            tracing::warn!(
+                target: "mirage_prism::editor::io",
+                operation = "write_teamcraft_redirect",
+                os_error = err.raw_os_error(),
+                "Failed writing temporary Teamcraft redirect file"
+            );
+            let _ = std::fs::remove_file(&temp_path);
+            return false;
+        }
+        if !self.open_shell_target(hwnd, temp_path.as_os_str(), "open_teamcraft_redirect") {
+            let _ = std::fs::remove_file(&temp_path);
+            return false;
+        }
+        let _ = std::thread::Builder::new()
+            .name("teamcraft-tmp-clean".to_owned())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(30));
+                if TEAMCRAFT_REDIRECT_GEN.load(Ordering::Acquire) == redirect_gen {
+                    let _ = std::fs::remove_file(&temp_path);
+                }
+            });
+        true
     }
 }

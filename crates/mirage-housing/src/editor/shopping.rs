@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::catalog::HousingCatalog;
-use crate::catalog::types::FixtureSlotKind;
+use crate::catalog::types::{FixtureSlotKind, PlacementCategory};
 use crate::editor::document::PresetDocument;
 use crate::housing_scene::ids::{ExteriorFixtureKind, HouseSize, ZoneScope};
 use crate::i18n::UiLanguage;
@@ -20,6 +20,7 @@ pub enum ShoppingItemKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShoppingItemRow {
     pub kind: ShoppingItemKind,
+    pub category: Option<PlacementCategory>,
     pub catalog_id: u16,
     pub item_id: u32,
     pub stain: u8,
@@ -39,6 +40,7 @@ type ItemKey = (ShoppingItemKind, u16, u32, u8);
 struct ShoppingCollector<'a> {
     catalog: Option<&'a HousingCatalog>,
     item_counts: BTreeMap<ItemKey, u32>,
+    item_categories: BTreeMap<ItemKey, PlacementCategory>,
     stain_counts: BTreeMap<u8, u32>,
 }
 
@@ -47,15 +49,24 @@ impl<'a> ShoppingCollector<'a> {
         Self {
             catalog,
             item_counts: BTreeMap::new(),
+            item_categories: BTreeMap::new(),
             stain_counts: BTreeMap::new(),
         }
     }
 
-    fn add_item(&mut self, kind: ShoppingItemKind, catalog_id: u16, item_id: u32, stain: u8) {
-        *self
-            .item_counts
-            .entry((kind, catalog_id, item_id, stain))
-            .or_default() += 1;
+    fn add_item(
+        &mut self,
+        kind: ShoppingItemKind,
+        category: Option<PlacementCategory>,
+        catalog_id: u16,
+        item_id: u32,
+        stain: u8,
+    ) {
+        let key = (kind, catalog_id, item_id, stain);
+        *self.item_counts.entry(key).or_default() += 1;
+        if let Some(cat) = category {
+            self.item_categories.entry(key).or_insert(cat);
+        }
     }
 
     fn add_stain(&mut self, stain: u8) {
@@ -73,15 +84,17 @@ impl<'a> ShoppingCollector<'a> {
                 .map_or(&[][..], |ext| ext.furniture.as_slice()),
         };
         for obj in objects {
+            let catalog_entry = self
+                .catalog
+                .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id));
             let item_id = if obj.item_id != 0 {
                 obj.item_id
             } else {
-                self.catalog
-                    .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
-                    .map_or(0, |e| e.item_id)
+                catalog_entry.map_or(0, |e| e.item_id)
             };
             self.add_item(
                 ShoppingItemKind::Furniture,
+                catalog_entry.map(|e| e.category),
                 obj.catalog_id,
                 item_id,
                 obj.stain,
@@ -94,16 +107,16 @@ impl<'a> ShoppingCollector<'a> {
                     .and_then(|c| c.material_by_key(obj.material_item_key))
                 && mat.item_id != 0
             {
-                self.add_item(ShoppingItemKind::Material, 0, mat.item_id, 0);
+                self.add_item(ShoppingItemKind::Material, None, 0, mat.item_id, 0);
             }
 
             if let Some(aq) = obj.object_data.aquarium.as_ref() {
                 if aq.trim_item_id != 0 {
-                    self.add_item(ShoppingItemKind::Material, 0, aq.trim_item_id, 0);
+                    self.add_item(ShoppingItemKind::Material, None, 0, aq.trim_item_id, 0);
                 }
                 for &fish_item_id in &aq.fish_item_ids {
                     if fish_item_id != 0 {
-                        self.add_item(ShoppingItemKind::Material, 0, fish_item_id, 0);
+                        self.add_item(ShoppingItemKind::Material, None, 0, fish_item_id, 0);
                     }
                 }
             }
@@ -115,7 +128,7 @@ impl<'a> ShoppingCollector<'a> {
             && let Some(entry) = self.catalog.and_then(|c| c.fixture_by_id(slot, fixture_id))
             && entry.item_id != 0
         {
-            self.add_item(ShoppingItemKind::Fixture, 0, entry.item_id, stain);
+            self.add_item(ShoppingItemKind::Fixture, None, 0, entry.item_id, stain);
         }
         self.add_stain(stain);
     }
@@ -170,7 +183,13 @@ impl<'a> ShoppingCollector<'a> {
                 })
                 .unwrap_or(0);
             if united.item_id != 0 {
-                self.add_item(ShoppingItemKind::Fixture, 0, united.item_id, united_stain);
+                self.add_item(
+                    ShoppingItemKind::Fixture,
+                    None,
+                    0,
+                    united.item_id,
+                    united_stain,
+                );
             }
             self.add_stain(united_stain);
             return;
@@ -188,15 +207,17 @@ impl<'a> ShoppingCollector<'a> {
         let items = self
             .item_counts
             .into_iter()
-            .map(
-                |((kind, catalog_id, item_id, stain), count)| ShoppingItemRow {
+            .map(|(key, count)| {
+                let (kind, catalog_id, item_id, stain) = key;
+                ShoppingItemRow {
                     kind,
+                    category: self.item_categories.get(&key).copied(),
                     catalog_id,
                     item_id,
                     stain,
                     count,
-                },
-            )
+                }
+            })
             .collect();
         ShoppingList {
             preset_name: doc.meta.name.clone(),
@@ -390,6 +411,109 @@ fn item_id_cell(item_id: u32) -> String {
     }
 }
 
+const fn placement_category_rank(cat: Option<PlacementCategory>) -> u8 {
+    match cat {
+        Some(PlacementCategory::Floor) => 0,
+        Some(PlacementCategory::Table) => 1,
+        Some(PlacementCategory::Tabletop) => 2,
+        Some(PlacementCategory::WallMounted) => 3,
+        Some(PlacementCategory::Rug) => 4,
+        Some(PlacementCategory::OutdoorFurnishing) => 5,
+        None => 6,
+    }
+}
+
+fn sorted_item_stain_rows(
+    list: &ShoppingList,
+    kind: ShoppingItemKind,
+    sort_by_category: bool,
+    resolve_item: &impl Fn(ShoppingItemKind, u16, u32) -> String,
+    resolve_stain: &impl Fn(u8) -> String,
+) -> Vec<Vec<String>> {
+    let mut entries: Vec<_> = list
+        .items
+        .iter()
+        .filter(|r| r.kind == kind)
+        .map(|row| {
+            let name = resolve_item(row.kind, row.catalog_id, row.item_id);
+            let stain = if row.stain == 0 {
+                "-".to_owned()
+            } else {
+                resolve_stain(row.stain)
+            };
+            let cat_rank = if sort_by_category {
+                placement_category_rank(row.category)
+            } else {
+                0
+            };
+            (
+                cat_rank,
+                name.to_lowercase(),
+                row.stain != 0,
+                stain.to_lowercase(),
+                row.item_id,
+                vec![
+                    name,
+                    stain,
+                    row.count.to_string(),
+                    item_id_cell(row.item_id),
+                ],
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.5[0].cmp(&b.5[0]))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    entries.into_iter().map(|entry| entry.5).collect()
+}
+
+fn sorted_material_rows(
+    list: &ShoppingList,
+    resolve_item: &impl Fn(ShoppingItemKind, u16, u32) -> String,
+) -> Vec<Vec<String>> {
+    let mut entries: Vec<_> = list
+        .items
+        .iter()
+        .filter(|r| r.kind == ShoppingItemKind::Material)
+        .map(|row| {
+            let name = resolve_item(row.kind, row.catalog_id, row.item_id);
+            (
+                name.to_lowercase(),
+                row.item_id,
+                vec![name, row.count.to_string(), item_id_cell(row.item_id)],
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.2[0].cmp(&b.2[0]))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    entries.into_iter().map(|entry| entry.2).collect()
+}
+
+fn sorted_dye_rows(list: &ShoppingList, resolve_stain: &impl Fn(u8) -> String) -> Vec<Vec<String>> {
+    let mut entries: Vec<_> = list
+        .stains
+        .iter()
+        .map(|(&stain, &count)| {
+            let name = resolve_stain(stain);
+            (name.to_lowercase(), stain, vec![name, count.to_string()])
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.2[0].cmp(&b.2[0]))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    entries.into_iter().map(|entry| entry.2).collect()
+}
+
 pub fn export_shopping_text_table(
     list: &ShoppingList,
     resolve_item: impl Fn(ShoppingItemKind, u16, u32) -> String,
@@ -416,62 +540,22 @@ pub fn export_shopping_text_table_for_lang(
         lang.t("interchange.shopping_title")
     );
 
-    let furniture_rows: Vec<Vec<String>> = list
-        .items
-        .iter()
-        .filter(|r| r.kind == ShoppingItemKind::Furniture)
-        .map(|row| {
-            let stain = if row.stain == 0 {
-                "-".to_owned()
-            } else {
-                resolve_stain(row.stain)
-            };
-            vec![
-                resolve_item(row.kind, row.catalog_id, row.item_id),
-                stain,
-                row.count.to_string(),
-                item_id_cell(row.item_id),
-            ]
-        })
-        .collect();
-
-    let fixture_rows: Vec<Vec<String>> = list
-        .items
-        .iter()
-        .filter(|r| r.kind == ShoppingItemKind::Fixture)
-        .map(|row| {
-            let stain = if row.stain == 0 {
-                "-".to_owned()
-            } else {
-                resolve_stain(row.stain)
-            };
-            vec![
-                resolve_item(row.kind, row.catalog_id, row.item_id),
-                stain,
-                row.count.to_string(),
-                item_id_cell(row.item_id),
-            ]
-        })
-        .collect();
-
-    let material_rows: Vec<Vec<String>> = list
-        .items
-        .iter()
-        .filter(|r| r.kind == ShoppingItemKind::Material)
-        .map(|row| {
-            vec![
-                resolve_item(row.kind, row.catalog_id, row.item_id),
-                row.count.to_string(),
-                item_id_cell(row.item_id),
-            ]
-        })
-        .collect();
-
-    let dye_rows: Vec<Vec<String>> = list
-        .stains
-        .iter()
-        .map(|(&stain, &count)| vec![resolve_stain(stain), count.to_string()])
-        .collect();
+    let furniture_rows = sorted_item_stain_rows(
+        list,
+        ShoppingItemKind::Furniture,
+        true,
+        &resolve_item,
+        &resolve_stain,
+    );
+    let fixture_rows = sorted_item_stain_rows(
+        list,
+        ShoppingItemKind::Fixture,
+        false,
+        &resolve_item,
+        &resolve_stain,
+    );
+    let material_rows = sorted_material_rows(list, &resolve_item);
+    let dye_rows = sorted_dye_rows(list, &resolve_stain);
 
     if furniture_rows.is_empty()
         && fixture_rows.is_empty()
@@ -724,6 +808,7 @@ mod tests {
             items: vec![
                 ShoppingItemRow {
                     kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::WallMounted),
                     catalog_id: 10,
                     item_id: 15148,
                     stain: 0,
@@ -731,6 +816,7 @@ mod tests {
                 },
                 ShoppingItemRow {
                     kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::WallMounted),
                     catalog_id: 10,
                     item_id: 15148,
                     stain: 5,
@@ -738,6 +824,7 @@ mod tests {
                 },
                 ShoppingItemRow {
                     kind: ShoppingItemKind::Material,
+                    category: None,
                     catalog_id: 0,
                     item_id: 16901,
                     stain: 0,
@@ -780,5 +867,94 @@ mod tests {
         assert_eq!(widths[0], widths[1]);
         assert_eq!(widths[1], widths[2]);
         assert_eq!(widths[2], widths[3]);
+    }
+
+    #[test]
+    fn text_table_sorts_furniture_by_category_then_name_and_dyes_by_name() {
+        let mut stains = BTreeMap::new();
+        stains.insert(1, 2);
+        stains.insert(2, 1);
+        let list = ShoppingList {
+            preset_name: "Order Test".to_owned(),
+            scope: ZoneScope::Interior,
+            items: vec![
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::Rug),
+                    catalog_id: 5,
+                    item_id: 500,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::WallMounted),
+                    catalog_id: 4,
+                    item_id: 400,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::Floor),
+                    catalog_id: 2,
+                    item_id: 200,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::Floor),
+                    catalog_id: 1,
+                    item_id: 100,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::Tabletop),
+                    catalog_id: 3,
+                    item_id: 300,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    kind: ShoppingItemKind::Furniture,
+                    category: Some(PlacementCategory::Table),
+                    catalog_id: 6,
+                    item_id: 600,
+                    stain: 0,
+                    count: 1,
+                },
+            ],
+            stains,
+        };
+        let txt = export_shopping_text_table(
+            &list,
+            |_, cat, _| match cat {
+                1 => "A Floor".to_owned(),
+                2 => "B Floor".to_owned(),
+                3 => "C Tabletop".to_owned(),
+                4 => "D Wall".to_owned(),
+                5 => "E Rug".to_owned(),
+                _ => "B Table".to_owned(),
+            },
+            |s| match s {
+                1 => "Zeta Dye".to_owned(),
+                _ => "Alpha Dye".to_owned(),
+            },
+        );
+        let pos_a = txt.find("A Floor").unwrap();
+        let pos_b_floor = txt.find("B Floor").unwrap();
+        let pos_b_table = txt.find("B Table").unwrap();
+        let pos_c = txt.find("C Tabletop").unwrap();
+        let pos_d = txt.find("D Wall").unwrap();
+        let pos_e = txt.find("E Rug").unwrap();
+        assert!(pos_a < pos_b_floor);
+        assert!(pos_b_floor < pos_b_table);
+        assert!(pos_b_table < pos_c);
+        assert!(pos_c < pos_d);
+        assert!(pos_d < pos_e);
+        assert!(txt.find("Alpha Dye").unwrap() < txt.find("Zeta Dye").unwrap());
     }
 }
