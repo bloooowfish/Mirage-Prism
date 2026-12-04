@@ -204,7 +204,7 @@ fn gizmo_drag_commits_on_lmb_up_and_cancels_on_rmb_esc_or_focus_loss() {
 fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
     let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
 
-    // Esc cascade in Edit mode: Ghost -> CancelGhost; Selection -> ClearSelection; Idle empty -> no-op (Esc never prompts exit).
+    // Esc cascade in Edit mode: Ghost -> CancelGhost; Selection -> ClearSelection; Idle empty -> PromptExit.
     arb.handle(ArbitrationEvent::ArmGhost(sample_ghost()));
     assert_eq!(
         arb.handle(ArbitrationEvent::Escape {
@@ -225,7 +225,7 @@ fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
             ui_wants_keyboard: false,
             has_selection: false,
         }),
-        Vec::new()
+        vec![ArbitrationEffect::PromptExit]
     );
     // Esc while typing in UI is ignored.
     assert!(

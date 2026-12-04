@@ -626,8 +626,7 @@ fn draw_design_card_actions(
     );
     if place_clicked {
         commands.push(DesignCmd::ArmDesignGhost(summary.id.clone()).into());
-        state.dock.bottom_dock_open = false;
-        state.modals.catalog_fav_menu = None;
+        state.hide_bottom_dock_for_ghost();
     }
 }
 

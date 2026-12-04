@@ -444,6 +444,8 @@ impl UiPrefsState {
 pub struct DockLayoutState {
     pub bottom_tab: BottomDockTab,
     pub bottom_dock_open: bool,
+    /// Re-open the bottom dock once placement ends or is cancelled.
+    pub restore_bottom_dock_after_ghost: bool,
     pub right_tab: RightDockTab,
     pub right_dock_open: bool,
     pub inspector_collapsed: bool,
@@ -456,6 +458,7 @@ impl Default for DockLayoutState {
         Self {
             bottom_tab: BottomDockTab::Catalog,
             bottom_dock_open: false,
+            restore_bottom_dock_after_ghost: false,
             right_tab: RightDockTab::Scene,
             right_dock_open: true,
             inspector_collapsed: false,
@@ -540,6 +543,7 @@ impl EditorUiState {
         self.designs.confirm_delete_id = None;
         self.designs.confirm_overwrite_id = None;
         self.modals.pending_size_change = None;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn new() -> Self {
@@ -603,9 +607,11 @@ impl EditorUiState {
     pub fn select_bottom_tab(&mut self, tab: BottomDockTab) {
         self.dock.bottom_tab = tab;
         self.dock.bottom_dock_open = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn toggle_bottom_tab(&mut self, tab: BottomDockTab) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         if self.dock.bottom_dock_open && self.dock.bottom_tab == tab {
             self.dock.bottom_dock_open = false;
         } else {
@@ -654,11 +660,13 @@ impl EditorUiState {
         self.dock.bottom_tab = BottomDockTab::Catalog;
         self.dock.bottom_dock_open = true;
         self.dock.focus_catalog_search = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
     }
 
     pub fn open_save_design_prompt(&mut self) {
         self.dock.bottom_tab = BottomDockTab::Designs;
         self.dock.bottom_dock_open = true;
+        self.dock.restore_bottom_dock_after_ghost = false;
         self.designs.focus_new_name = true;
         self.designs.rename_id = None;
         self.designs.confirm_delete_id = None;
@@ -666,6 +674,7 @@ impl EditorUiState {
     }
 
     pub fn toggle_catalog_favorites(&mut self) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         let already_favs = self.dock.bottom_dock_open
             && self.dock.bottom_tab == BottomDockTab::Catalog
             && self.catalog.favorites_only
@@ -682,6 +691,7 @@ impl EditorUiState {
     }
 
     pub fn toggle_catalog_role(&mut self, role: CatalogRole) {
+        self.dock.restore_bottom_dock_after_ghost = false;
         let already_active = self.dock.bottom_dock_open
             && self.dock.bottom_tab == BottomDockTab::Catalog
             && !self.catalog.favorites_only
@@ -697,9 +707,27 @@ impl EditorUiState {
         }
     }
 
+    /// Temporarily hides the bottom dock while placing a ghost so the viewport
+    /// stays clear; [`Self::restore_bottom_dock_after_ghost`] re-opens it.
+    pub fn hide_bottom_dock_for_ghost(&mut self) {
+        if self.dock.bottom_dock_open {
+            self.dock.bottom_dock_open = false;
+            self.dock.restore_bottom_dock_after_ghost = true;
+        }
+        self.modals.catalog_fav_menu = None;
+    }
+
+    /// Restores the bottom dock if it was hidden for ghost placement.
+    pub fn restore_bottom_dock_after_ghost(&mut self) {
+        if std::mem::take(&mut self.dock.restore_bottom_dock_after_ghost) {
+            self.dock.bottom_dock_open = true;
+        }
+    }
+
     pub fn dismiss_floating_overlay(&mut self) -> bool {
         if self.dock.bottom_dock_open {
             self.dock.bottom_dock_open = false;
+            self.dock.restore_bottom_dock_after_ghost = false;
             self.modals.catalog_fav_menu = None;
             return true;
         }

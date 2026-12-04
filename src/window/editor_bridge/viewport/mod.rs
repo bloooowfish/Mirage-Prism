@@ -219,6 +219,7 @@ impl EditorRuntime {
                 self.viewport.ghost_hover = None;
                 self.viewport.ghost_hover_dirty = false;
                 self.viewport.placement_target = None;
+                self.ui_state.restore_bottom_dock_after_ghost();
             }
             ArbitrationEffect::ClearSelection => {
                 let prev = self.session.selection.ordered_ids().to_vec();
@@ -256,6 +257,9 @@ impl EditorRuntime {
             }
             ArbitrationEffect::RestoreHud => {
                 ctx.ui.visible = true;
+            }
+            ArbitrationEffect::PromptExit => {
+                self.prompt_exit_app();
             }
         }
     }

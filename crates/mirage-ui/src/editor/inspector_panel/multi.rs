@@ -370,9 +370,6 @@ fn draw_multi_align_rows(
     let min_lbl = lang.t("inspector.align_min");
     let mid_lbl = lang.t("inspector.align_mid");
     let max_lbl = lang.t("inspector.align_max");
-    let min_tip = lang.t("inspector.align_min_tip");
-    let mid_tip = lang.t("inspector.align_mid_tip");
-    let max_tip = lang.t("inspector.align_max_tip");
     let align_prefix = lang.t("inspector.align_axis_prefix");
     let align_reason = lang.t("inspector.align_needs_two");
     ui.add_enabled_ui(editable_count >= 2, |ui| {
@@ -381,6 +378,19 @@ fn draw_multi_align_rows(
             ("Y", AXIS_Y, Axis::Y),
             ("Z", AXIS_Z, Axis::Z),
         ] {
+            let (min_tip, mid_tip, max_tip) = if axis == Axis::Y {
+                (
+                    lang.t("inspector.align_y_min_tip").to_owned(),
+                    lang.t("inspector.align_y_mid_tip").to_owned(),
+                    lang.t("inspector.align_y_max_tip").to_owned(),
+                )
+            } else {
+                (
+                    lang.tf("inspector.align_min_tip", &[("axis", axis_char)]),
+                    lang.tf("inspector.align_mid_tip", &[("axis", axis_char)]),
+                    lang.tf("inspector.align_max_tip", &[("axis", axis_char)]),
+                )
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = sp::S;
                 draw_axis_prefixed_label(
@@ -458,17 +468,17 @@ fn draw_multi_align_distribute_mirror_card(
                         lang.t("inspector.distribute_label"),
                         GLASS_MUTED,
                     );
-                    let dist_tip = if editable_count >= 3 {
-                        lang.t("inspector.distribute_tip")
-                    } else {
-                        lang.t("inspector.distribute_needs_three")
-                    };
                     for (lbl, color, axis) in [
                         ("X", AXIS_X, Axis::X),
                         ("Y", AXIS_Y, Axis::Y),
                         ("Z", AXIS_Z, Axis::Z),
                     ] {
-                        if draw_axis_toned_button(ui, lbl, color, dist_tip).clicked() {
+                        let dist_tip = if editable_count >= 3 {
+                            lang.tf("inspector.distribute_tip", &[("axis", lbl)])
+                        } else {
+                            lang.t("inspector.distribute_needs_three").to_owned()
+                        };
+                        if draw_axis_toned_button(ui, lbl, color, &dist_tip).clicked() {
                             commands.push(TransformCmd::DistributeSelected { axis }.into());
                         }
                     }
@@ -518,7 +528,8 @@ fn draw_multi_align_distribute_mirror_card(
             ui.checkbox(
                 &mut state.inspector.batch_mirror_rotation,
                 lang.t("inspector.mirror_rotation"),
-            );
+            )
+            .on_hover_text(lang.t("inspector.mirror_rotation_tip"));
         });
     });
 }

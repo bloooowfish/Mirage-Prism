@@ -304,6 +304,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
         });
     }) {
         state.dock.bottom_dock_open = false;
+        state.dock.restore_bottom_dock_after_ghost = false;
         state.modals.catalog_fav_menu = None;
     }
     if let Some(tab) = next_tab {

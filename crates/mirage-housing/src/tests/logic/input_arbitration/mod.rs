@@ -50,7 +50,8 @@ pub(super) fn assert_effects_valid(effects: &[ArbitrationEffect]) {
             | ArbitrationEffect::CancelGizmoTx(_)
             | ArbitrationEffect::CancelGhost
             | ArbitrationEffect::ClearSelection
-            | ArbitrationEffect::RestoreHud => {}
+            | ArbitrationEffect::RestoreHud
+            | ArbitrationEffect::PromptExit => {}
             ArbitrationEffect::BeginGizmoTx {
                 handle,
                 start_px: [x, y],

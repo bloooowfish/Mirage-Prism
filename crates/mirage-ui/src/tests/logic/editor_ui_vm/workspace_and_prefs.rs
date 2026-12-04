@@ -1131,3 +1131,38 @@ fn quit_confirm_modal_stays_compact_on_wide_viewport() {
         "quit modal stretched too wide on 1600px viewport: {span:.1}px"
     );
 }
+
+#[test]
+fn ghost_placement_temporarily_hides_and_restores_bottom_dock() {
+    let mut state = EditorUiState::new();
+    state.select_bottom_tab(BottomDockTab::Catalog);
+    assert!(state.dock.bottom_dock_open);
+
+    // Arming a ghost from an open bottom dock hides it and remembers to reopen it.
+    state.hide_bottom_dock_for_ghost();
+    assert!(!state.dock.bottom_dock_open);
+    assert!(state.dock.restore_bottom_dock_after_ghost);
+
+    // Completing or cancelling placement reopens it once.
+    state.restore_bottom_dock_after_ghost();
+    assert!(state.dock.bottom_dock_open);
+    assert!(!state.dock.restore_bottom_dock_after_ghost);
+    state.dock.bottom_dock_open = false;
+    state.restore_bottom_dock_after_ghost();
+    assert!(!state.dock.bottom_dock_open);
+
+    // If the dock was closed before placement, restore leaves it closed.
+    state.hide_bottom_dock_for_ghost();
+    assert!(!state.dock.bottom_dock_open);
+    state.restore_bottom_dock_after_ghost();
+    assert!(!state.dock.bottom_dock_open);
+
+    // Manually opening another bottom tab or clearing scene targets cancels pending restore.
+    state.select_bottom_tab(BottomDockTab::Designs);
+    state.hide_bottom_dock_for_ghost();
+    assert!(state.dock.restore_bottom_dock_after_ghost);
+    state.clear_scene_targets();
+    assert!(!state.dock.restore_bottom_dock_after_ghost);
+    state.restore_bottom_dock_after_ghost();
+    assert!(!state.dock.bottom_dock_open);
+}

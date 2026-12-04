@@ -108,8 +108,7 @@ pub(crate) fn draw_catalog_grid_entries(
     });
     state.catalog.cached_fav_set = fav_set;
     if armed_click {
-        state.dock.bottom_dock_open = false;
-        state.modals.catalog_fav_menu = None;
+        state.hide_bottom_dock_for_ghost();
     }
     right_clicked
 }

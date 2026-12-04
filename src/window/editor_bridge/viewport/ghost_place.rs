@@ -127,6 +127,7 @@ impl EditorRuntime {
                     self.show_warning_toast(commands::design_zone_mismatch_toast(
                         self.ui_state.prefs.ui_lang,
                     ));
+                    self.ui_state.restore_bottom_dock_after_ghost();
                     return;
                 }
                 let Some(transforms) = self.resolve_design_spawn_transforms(
@@ -187,6 +188,7 @@ impl EditorRuntime {
                 self.show_warning_toast(commands::furniture_zone_changed_toast(
                     self.ui_state.prefs.ui_lang,
                 ));
+                self.ui_state.restore_bottom_dock_after_ghost();
                 return;
             }
         };
@@ -202,6 +204,7 @@ impl EditorRuntime {
             if !keep_placing {
                 self.viewport.ghost_hover = None;
                 self.viewport.placement_target = None;
+                self.ui_state.restore_bottom_dock_after_ghost();
             }
         } else {
             self.viewport

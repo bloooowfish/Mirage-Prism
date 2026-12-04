@@ -189,6 +189,7 @@ pub enum ArbitrationEffect {
     AdjustFlySpeed(f32),
     AdjustGhostElevation(f32),
     RestoreHud,
+    PromptExit,
 }
 
 impl ArbitrationEffect {
@@ -860,11 +861,11 @@ impl InputArbitrator {
                 out.push(ArbitrationEffect::SetCapture(CaptureMode::None));
             }
             InteractionState::Idle => {
-                // Esc never quits the app: repeated Esc presses to back out of a
-                // tool must not land on an exit prompt once nothing is selected.
                 if has_selection {
                     self.reset_click_cycle();
                     out.push(ArbitrationEffect::ClearSelection);
+                } else {
+                    out.push(ArbitrationEffect::PromptExit);
                 }
             }
             InteractionState::UiPointerActive => {}
