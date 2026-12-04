@@ -93,6 +93,10 @@ pub(crate) fn stain_trigger_tooltip(
             let hint = lang.t("dye.trigger_hint_pick");
             format!("{name} (#{id}) — {hint}")
         }
+        None if clear_on_secondary_click => {
+            let hint = lang.t("dye.trigger_hint_clear");
+            format!("{name} — {hint}")
+        }
         _ => {
             let hint = lang.t("dye.trigger_hint_pick");
             format!("{name} — {hint}")
@@ -155,9 +159,9 @@ pub fn shared_stain(stains: impl IntoIterator<Item = u8>) -> Option<Option<u8>> 
 }
 
 /// Batch variant of [`draw_stain_swatch_popover`] for multi-selection: the
-/// trigger shows `shared_stain` (the dye every selected item already has, or
-/// "Mixed" when they differ) and right-click does not clear the whole
-/// selection; clearing stays an explicit pick inside the palette.
+/// trigger shows `shared_stain` (the dye every eligible item already has, or
+/// "Mixed" when they differ) and supports right-click to clear all eligible
+/// selected items to "No Dye".
 pub fn draw_batch_stain_swatch_popover(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -167,14 +171,14 @@ pub fn draw_batch_stain_swatch_popover(
 ) -> Option<u8> {
     let lang = state.prefs.ui_lang;
     let current_stain = shared_stain.unwrap_or(0);
-    let btn_resp = draw_stain_trigger_button(ui, shared_stain, env.catalog, lang, false);
+    let btn_resp = draw_stain_trigger_button(ui, shared_stain, env.catalog, lang, true);
     handle_stain_popover(
         ui,
         StainPopoverSpec {
             id_salt,
             current_stain,
             search_slot: DyeSearchSlot::Inspector,
-            clear_on_secondary_click: false,
+            clear_on_secondary_click: true,
         },
         &btn_resp,
         state,

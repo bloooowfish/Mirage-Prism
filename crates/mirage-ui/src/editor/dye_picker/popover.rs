@@ -20,8 +20,7 @@ pub(super) struct StainPopoverSpec<'a> {
     pub id_salt: &'a str,
     pub current_stain: u8,
     pub search_slot: DyeSearchSlot,
-    /// Right-click on the trigger clears to "No Dye". Off for batch editing,
-    /// where a stray right-click would silently strip every selected item.
+    /// Right-click on the trigger clears to "No Dye".
     pub clear_on_secondary_click: bool,
 }
 

@@ -914,7 +914,8 @@ fn draw_multi_batch_dye_card(
                 shared.flatten(),
                 state,
                 &dye_env,
-            ) {
+            ) && shared != Some(Some(stain))
+            {
                 commands.push(AppearanceCmd::DyeSelected { stain }.into());
             }
         });

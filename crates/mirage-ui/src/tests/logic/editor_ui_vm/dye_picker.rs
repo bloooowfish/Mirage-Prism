@@ -494,7 +494,7 @@ fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
 }
 
 #[test]
-fn batch_dye_trigger_ignores_right_click_and_reports_shared_stain() {
+fn batch_dye_trigger_clears_on_right_click_and_reports_shared_stain() {
     use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, shared_stain};
 
     assert_eq!(shared_stain([]), None);
@@ -526,43 +526,47 @@ fn batch_dye_trigger_ignores_right_click_and_reports_shared_stain() {
         },
     );
 
-    // Right-click on the batch trigger must not emit "No Dye" for the selection.
-    let mut picked = None;
-    let _ = ctx.run(
-        RawInput {
-            screen_rect: Some(screen),
-            events: right_click_events_at(trigger_center),
-            ..Default::default()
-        },
-        |egui_ctx| {
-            egui::CentralPanel::default().show(egui_ctx, |ui| {
-                picked = draw_batch_stain_swatch_popover(
-                    ui,
-                    "test_batch_dye",
-                    Some(17),
-                    &mut ui_state,
-                    &dye_env,
-                );
-            });
-        },
-    );
-    assert_eq!(picked, None);
+    // Right-click on the batch trigger (both shared stain and Mixed) clears to "No Dye" (0).
+    for shared in [Some(17), None] {
+        let mut picked = None;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: right_click_events_at(trigger_center),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    picked = draw_batch_stain_swatch_popover(
+                        ui,
+                        "test_batch_dye",
+                        shared,
+                        &mut ui_state,
+                        &dye_env,
+                    );
+                });
+            },
+        );
+        assert_eq!(
+            picked,
+            Some(0),
+            "right-click with shared={shared:?} must clear to 0"
+        );
+    }
 }
 
 #[test]
-fn batch_dye_trigger_tooltip_omits_right_click_clear_and_renders_mixed_label() {
+fn batch_dye_trigger_tooltip_shows_right_click_clear_and_mixed_label() {
     use crate::ui::editor::dye_picker::{draw_batch_stain_swatch_popover, stain_trigger_tooltip};
 
     let lang = UiLanguage::En;
     let single_tip = stain_trigger_tooltip(lang, Some(17), "Soot Black", true);
-    let batch_tip = stain_trigger_tooltip(lang, Some(17), "Soot Black", false);
+    let clear_zero_tip = stain_trigger_tooltip(lang, Some(0), "No Color", true);
+    let mixed_tip = stain_trigger_tooltip(lang, None, lang.t("inspector.batch_dye_mixed"), true);
     assert!(single_tip.contains(lang.t("dye.trigger_hint_clear")));
-    assert!(!batch_tip.contains(lang.t("dye.trigger_hint_clear")));
-    assert!(batch_tip.contains(lang.t("dye.trigger_hint_pick")));
-
-    let mixed_tip = stain_trigger_tooltip(lang, None, lang.t("inspector.batch_dye_mixed"), false);
+    assert!(clear_zero_tip.contains(lang.t("dye.trigger_hint_pick")));
     assert!(mixed_tip.contains(lang.t("inspector.batch_dye_mixed")));
-    assert!(!mixed_tip.contains(lang.t("dye.trigger_hint_clear")));
+    assert!(mixed_tip.contains(lang.t("dye.trigger_hint_clear")));
 
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
