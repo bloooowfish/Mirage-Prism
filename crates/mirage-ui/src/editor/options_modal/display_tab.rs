@@ -311,6 +311,7 @@ fn draw_gamma_and_accessibility_card(
                         min: 0.0,
                         max: 1.0,
                         step: 0.05,
+                        logarithmic: false,
                         enabled: true,
                         tooltip: "",
                     },

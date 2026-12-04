@@ -5,7 +5,7 @@ use crate::editor::picking::PickRay;
 use crate::editor::transforms::selection_centroid;
 use crate::housing_scene::ids::ZoneScope;
 use crate::renderer::camera::{
-    Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP, effective_camera_move_speed,
+    Camera, FLY_SPEED_STOPS, MOVE_SPEED_MAX, MOVE_SPEED_MIN, effective_camera_move_speed,
 };
 use crate::window::editor_bridge::EditorRuntime;
 
@@ -109,20 +109,30 @@ pub(crate) fn step_fly_speed(current: f32, delta: f32) -> f32 {
         Camera::default().move_speed
     };
     let ticks = if delta > 0.0 {
-        delta.ceil().max(1.0)
+        delta.ceil().max(1.0) as isize
     } else if delta < 0.0 {
-        delta.floor().min(-1.0)
+        delta.floor().min(-1.0) as isize
     } else {
         return base;
     };
-    let scaled = base / MOVE_SPEED_STEP;
-    let nearest = scaled.round();
-    let next_steps = if (scaled - nearest).abs() <= 1e-4 {
-        nearest + ticks
-    } else if ticks > 0.0 {
-        scaled.floor() + ticks
+    let max_idx = FLY_SPEED_STOPS.len() - 1;
+    let next_idx = if let Some(exact) = FLY_SPEED_STOPS
+        .iter()
+        .position(|&s| (s - base).abs() <= 1e-4)
+    {
+        (exact as isize + ticks).clamp(0, max_idx as isize) as usize
+    } else if ticks > 0 {
+        let first_above = FLY_SPEED_STOPS
+            .iter()
+            .position(|&s| s > base + 1e-4)
+            .unwrap_or(max_idx);
+        (first_above as isize + (ticks - 1)).clamp(0, max_idx as isize) as usize
     } else {
-        scaled.ceil() + ticks
+        let last_below = FLY_SPEED_STOPS
+            .iter()
+            .rposition(|&s| s < base - 1e-4)
+            .unwrap_or(0);
+        (last_below as isize + (ticks + 1)).clamp(0, max_idx as isize) as usize
     };
-    (next_steps * MOVE_SPEED_STEP).clamp(MOVE_SPEED_MIN, MOVE_SPEED_MAX)
+    FLY_SPEED_STOPS[next_idx]
 }

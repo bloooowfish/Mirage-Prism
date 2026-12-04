@@ -722,7 +722,7 @@ fn run_options_camera_frame(
 }
 
 #[test]
-fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
+fn quick_no_assets_camera_move_speed_slider_steps_logarithmically() {
     let (_tmp, repo, session) = setup_test_session("options_move_speed_slider");
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
@@ -787,8 +787,7 @@ fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
     );
     assert_eq!(camera.move_speed, 1.0);
 
-    let mut visited = std::collections::BTreeSet::new();
-    visited.insert(camera.move_speed.round() as i32);
+    let mut samples = Vec::new();
     let mut prev = camera.move_speed;
     const SAMPLES: usize = 80;
     for i in 1..=SAMPLES {
@@ -804,15 +803,15 @@ fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
             "move_speed out of 1..=40 at step {i}: {speed}"
         );
         assert!(
-            (speed - speed.round()).abs() < 1e-6,
-            "move_speed must snap to 1.0 integers at step {i}, got {speed}"
+            ((speed * 10.0) - (speed * 10.0).round()).abs() < 1e-4,
+            "move_speed must snap to 0.1 steps at step {i}, got {speed}"
         );
         assert!(
-            speed >= prev,
+            speed >= prev - 1e-5,
             "move_speed must be non-decreasing during rightward drag: {prev} -> {speed}"
         );
         prev = speed;
-        visited.insert(speed.round() as i32);
+        samples.push(speed);
     }
     let _ = step(
         vec![egui::Event::PointerButton {
@@ -824,10 +823,15 @@ fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
         &mut camera,
     );
     assert_eq!(camera.move_speed, 40.0);
-    let expected: std::collections::BTreeSet<i32> = (1..=40).collect();
-    assert_eq!(
-        visited, expected,
-        "dragging move speed slider must visit every 1.0 integer step from 1 to 40"
+    let mid_speed = samples[SAMPLES / 2 - 1];
+    assert!(
+        (4.0..=10.0).contains(&mid_speed),
+        "logarithmic midpoint should sit near sqrt(40)~6.3, got {mid_speed}"
+    );
+    let low_count = samples.iter().filter(|&&s| s <= 3.0).count();
+    assert!(
+        low_count >= 15,
+        "logarithmic scale should devote more precision to slow speeds, got only {low_count} samples <= 3.0"
     );
 }
 
@@ -929,5 +933,127 @@ fn quick_no_assets_options_sidebar_feedback_button_emits_open_feedback_page() {
     assert!(
         cmds.contains(&EditorUiCommand::Settings(SettingsCmd::OpenFeedbackPage)),
         "clicking sidebar feedback button must emit SettingsCmd::OpenFeedbackPage: {cmds:?}"
+    );
+}
+
+#[test]
+fn options_interface_shows_missing_font_guide_and_actions_only_when_missing() {
+    use crate::ui::UiFontStatus;
+    use crate::ui::editor::SettingsCmd;
+    use crate::ui::editor::options_modal::{
+        OptionsDisplayInfo, OptionsModalArgs, draw_options_modal,
+    };
+
+    let (_tmp, repo, session) = setup_test_session("options_missing_font_guide");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    ui_state.modals.options_modal_open = true;
+    ui_state.modals.options_tab = OptionsTab::Interface;
+    ui_state.infra.fonts_dir = Some(std::path::PathBuf::from(r"C:\TestFonts"));
+    ui_state.infra.font_status = UiFontStatus {
+        has_korean_system_font: false,
+        has_japanese_system_font: false,
+        custom_font_count: 0,
+    };
+
+    let mut options = RenderOptions::default();
+    let mut camera = Camera::default();
+    let mut limit_inactive_fps = true;
+    let mut limit_idle_fps = true;
+    let mut wheel_mode = WheelMode::FlySpeed;
+
+    let mut step = |events: Vec<egui::Event>, idx: u64, state: &mut EditorUiState| {
+        let mut actions = crate::ui::UiActions::default();
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: idx,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::apply_editor_visuals(egui_ctx);
+                apply_font_size_to_context(egui_ctx, state.prefs.font_size_px);
+                let mut opt_args = OptionsModalArgs {
+                    display: OptionsDisplayInfo {
+                        width: 1440,
+                        height: 900,
+                        is_borderless: true,
+                        effective_ppp: 1.0,
+                    },
+                    camera: &mut camera,
+                    options: &mut options,
+                    limit_inactive_fps: &mut limit_inactive_fps,
+                    limit_idle_fps: &mut limit_idle_fps,
+                    wheel_mode: &mut wheel_mode,
+                    locks: SyncUiLocks::default(),
+                    actions: &mut actions,
+                };
+                draw_options_modal(egui_ctx, state, &data, &mut opt_args);
+            },
+        );
+        (out.shapes, actions.editor_commands)
+    };
+
+    let _ = step(Vec::new(), 1, &mut ui_state);
+    let (shapes, _) = step(Vec::new(), 2, &mut ui_state);
+    let texts = collect_rendered_texts(&shapes);
+    let open_lbl = UiLanguage::Ko.t("options.language.missing_font_open_folder");
+    let download_lbl = UiLanguage::Ko.t("options.language.missing_font_download");
+    let open_pos = texts
+        .iter()
+        .find(|(t, _, _)| t == open_lbl)
+        .expect("Open Fonts Folder button visible when KO system font missing")
+        .1
+        .center();
+    let download_pos = texts
+        .iter()
+        .find(|(t, _, _)| t == download_lbl)
+        .expect("Download Noto Font button visible when KO system font missing")
+        .1
+        .center();
+
+    let (_, cmds) = step(click_events_at(open_pos), 3, &mut ui_state);
+    assert!(cmds.contains(&EditorUiCommand::Settings(SettingsCmd::OpenFontsFolder)));
+    let (_, cmds) = step(click_events_at(download_pos), 4, &mut ui_state);
+    assert!(cmds.contains(&EditorUiCommand::Settings(
+        SettingsCmd::OpenFontDownloadPage(UiLanguage::Ko)
+    )));
+
+    ui_state.infra.font_status.has_korean_system_font = true;
+    let _ = step(Vec::new(), 5, &mut ui_state);
+    let (shapes, _) = step(Vec::new(), 6, &mut ui_state);
+    let texts_present = collect_rendered_texts(&shapes);
+    assert!(
+        !texts_present.iter().any(|(t, _, _)| t == open_lbl),
+        "font guide must hide once Korean font is available"
     );
 }

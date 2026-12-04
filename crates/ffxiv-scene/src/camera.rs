@@ -9,7 +9,12 @@ pub const HFOV_MIN_DEG: f32 = 50.0;
 pub const HFOV_MAX_DEG: f32 = 120.0;
 pub const MOVE_SPEED_MIN: f32 = 1.0;
 pub const MOVE_SPEED_MAX: f32 = 40.0;
-pub const MOVE_SPEED_STEP: f32 = 1.0;
+pub const MOVE_SPEED_STEP: f32 = 0.1;
+/// Log-spaced camera move speeds (~20% per notch) so low-speed fine positioning and rapid sweeps both feel natural.
+pub const FLY_SPEED_STOPS: [f32; 20] = [
+    1.0, 1.2, 1.5, 1.8, 2.2, 2.6, 3.2, 4.0, 5.0, 6.0, 7.5, 9.0, 11.0, 13.5, 16.0, 20.0, 24.0, 29.0,
+    34.0, 40.0,
+];
 /// Exterior plots and surrounding terrain span roughly 2–3× the interior scale.
 pub const EXTERIOR_CAMERA_SPEED_MULTIPLIER: f32 = 2.25;
 

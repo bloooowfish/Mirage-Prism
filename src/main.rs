@@ -121,6 +121,7 @@ fn run_main(args: CliArgs) -> Result<()> {
     let t_start = Instant::now();
     let app_paths = app_paths::resolve_app_paths(args.scene.presets_dir.as_deref());
     renderer::shaders::set_shader_cache_dir(app_paths.shader_cache_dir.clone());
+    mirage_ui::set_custom_fonts_dir(app_paths.fonts_dir.clone());
 
     if args.window.benchmark.is_some() || args.window.screenshot.is_some() {
         let startup = settings::load_or_migrate_settings(&app_paths.presets_dir);

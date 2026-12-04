@@ -1175,3 +1175,90 @@ fn ghost_placement_temporarily_hides_and_restores_bottom_dock() {
     state.restore_bottom_dock_after_ghost();
     assert!(!state.dock.bottom_dock_open);
 }
+
+#[test]
+fn discover_fonts_reports_missing_cjk_status_and_accepts_custom_folder_fonts() {
+    use crate::ui::discover_fonts_from_dirs;
+
+    let tmp = TempRepoDir::new("font_discovery");
+    let sys_dir = tmp.0.join("sys_fonts");
+    let custom_dir = tmp.0.join("custom_fonts");
+    std::fs::create_dir_all(&sys_dir).unwrap();
+    std::fs::create_dir_all(&custom_dir).unwrap();
+
+    let missing = discover_fonts_from_dirs(
+        std::slice::from_ref(&sys_dir),
+        std::slice::from_ref(&custom_dir),
+    );
+    let status_missing = missing.status();
+    assert!(!status_missing.has_korean_system_font);
+    assert!(!status_missing.has_japanese_system_font);
+    assert_eq!(status_missing.custom_font_count, 0);
+    assert!(status_missing.missing_for_language(UiLanguage::Ko));
+    assert!(status_missing.missing_for_language(UiLanguage::Ja));
+    assert!(!status_missing.missing_for_language(UiLanguage::En));
+
+    // Any valid non-empty .ttf/.otf file in the user fonts/ folder satisfies fallback status.
+    std::fs::write(custom_dir.join("NotoSansCJK.ttf"), b"fake-ttf-bytes").unwrap();
+    let with_custom = discover_fonts_from_dirs(&[sys_dir], &[custom_dir]);
+    let status_custom = with_custom.status();
+    assert_eq!(status_custom.custom_font_count, 1);
+    assert!(!status_custom.missing_for_language(UiLanguage::Ko));
+    assert!(!status_custom.missing_for_language(UiLanguage::Ja));
+}
+
+#[test]
+fn coach_card_allows_choosing_mouse_wheel_mode() {
+    use crate::settings::WheelMode;
+
+    let (_tmp, repo, session) = setup_test_session("coach_card_wheel");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::En;
+    ui_state.prefs.show_controls_hint = true;
+    ui_state.prefs.wheel_mode = WheelMode::FlySpeed;
+
+    let dolly_lbl = UiLanguage::En.t("options.camera.wheel_dolly");
+    let mut frame = |events: Vec<egui::Event>, idx: u64, ui_state: &mut EditorUiState| {
+        run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events,
+                frame_index: idx,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            ui_state,
+        )
+    };
+    let _ = frame(Vec::new(), 1, &mut ui_state);
+    let (shapes, _) = frame(Vec::new(), 2, &mut ui_state);
+    let dolly_pos = collect_rendered_texts(&shapes)
+        .iter()
+        .find(|(t, _, _)| t == dolly_lbl)
+        .expect("coach card wheel dolly choice visible")
+        .1
+        .center();
+
+    use crate::ui::editor::SettingsCmd;
+
+    let (_, cmds) = frame(click_events_at(dolly_pos), 3, &mut ui_state);
+    assert_eq!(ui_state.prefs.wheel_mode, WheelMode::Dolly);
+    assert!(ui_state.prefs.show_controls_hint);
+    assert!(
+        cmds.contains(&EditorUiCommand::Settings(SettingsCmd::SetWheelMode(
+            WheelMode::Dolly,
+        )))
+    );
+}

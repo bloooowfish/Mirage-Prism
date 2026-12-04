@@ -216,6 +216,10 @@ impl EditorRuntime {
             },
         };
         runtime.refresh_detected_ffxiv_cfgs();
+        let initial_lang = runtime.ui_state.prefs.ui_lang;
+        if mirage_ui::ui_font_status().missing_for_language(initial_lang) {
+            runtime.show_warning_toast(initial_lang.t("options.language.missing_font_toast"));
+        }
         runtime
     }
 

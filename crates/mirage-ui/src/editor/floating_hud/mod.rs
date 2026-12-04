@@ -22,7 +22,7 @@ pub(crate) struct UtilityStripButtons {
     pub atmosphere: Rect,
     pub debug: Option<Rect>,
     pub fixtures: Rect,
-    pub presets: Rect,
+    pub controls: Rect,
     pub hud_hide: Rect,
     pub settings: Rect,
 }
@@ -35,7 +35,7 @@ impl Default for UtilityStripButtons {
             atmosphere: Rect::NOTHING,
             debug: None,
             fixtures: Rect::NOTHING,
-            presets: Rect::NOTHING,
+            controls: Rect::NOTHING,
             hud_hide: Rect::NOTHING,
             settings: Rect::NOTHING,
         }
@@ -72,12 +72,16 @@ pub(crate) fn draw_floating_hud_measured(
     let active_right_tab = state.effective_right_tab(has_debug);
     let show_inspector = !data.session.selection.is_empty() || state.dock.inspector_pinned;
 
+    let strip_spec = bars::UtilityStripSpec {
+        active_right_tab,
+        scope: data.session.active_scope(),
+        has_debug,
+    };
     #[cfg(test)]
     let (utility_strip, utility_buttons) =
-        bars::draw_utility_strip(ctx, screen, state, active_right_tab, has_debug, commands);
+        bars::draw_utility_strip(ctx, screen, state, strip_spec, commands);
     #[cfg(not(test))]
-    let utility_strip =
-        bars::draw_utility_strip(ctx, screen, state, active_right_tab, has_debug, commands);
+    let utility_strip = bars::draw_utility_strip(ctx, screen, state, strip_spec, commands);
     let top_left_max_w =
         (utility_strip.left() - screen.left() - HUD_EDGE_MARGIN - OVERLAY_GAP).max(320.0);
 
@@ -131,6 +135,25 @@ pub(crate) fn draw_floating_hud_measured(
                     draw_debug: draw_debug_tab,
                 },
             );
+            if active_right_tab == RightDockTab::Atmosphere && show_inspector {
+                let insp_max = right_slots.inspector_max_rect.map(|fallback| {
+                    if let Some(panel) = rects.right_panel {
+                        let top = panel.bottom() + HUD_CARD_GAP;
+                        let max_h = (screen.bottom() - top - HUD_BOTTOM_MARGIN).max(160.0);
+                        Rect::from_min_size(
+                            egui::Pos2::new(fallback.left(), top),
+                            egui::Vec2::new(fallback.width(), max_h),
+                        )
+                    } else {
+                        fallback
+                    }
+                });
+                if let Some(max_rect) = insp_max {
+                    rects.inspector_card = Some(docks::draw_right_inspector_card(
+                        ctx, max_rect, state, data, commands,
+                    ));
+                }
+            }
         }
     }
 

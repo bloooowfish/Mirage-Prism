@@ -492,6 +492,7 @@ fn draw_simulator_effects_card(
                     min: 0.0,
                     max: 3.0,
                     step: 0.1,
+                    logarithmic: false,
                     enabled: options.scene.enable_sgb_anim,
                     tooltip: anim_speed_tip,
                 },

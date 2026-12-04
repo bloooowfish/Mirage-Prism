@@ -100,6 +100,7 @@ fn draw_preset_menu(
     let dirty = data.session.is_dirty();
     let name = &data.session.document.meta.name;
     let popup_id = ui.make_persistent_id("mp_preset_menu_popup");
+    let shopping_open_id = egui::Id::new("mp_preset_menu_shopping_open");
     let resp = dropdown_title_button(
         ui,
         name,
@@ -108,7 +109,13 @@ fn draw_preset_menu(
         lang.t("topbar.preset_menu_tip"),
     );
     if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        ui.memory_mut(|m| {
+            let was_open = m.is_popup_open(popup_id);
+            m.toggle_popup(popup_id);
+            if !was_open {
+                m.data.insert_temp(shopping_open_id, false);
+            }
+        });
     }
 
     egui::popup_below_widget(
@@ -216,83 +223,80 @@ pub(crate) enum PresetMenuAction {
     Exit,
 }
 
-/// One row of the preset file menu: `(action, label, shortcut)`; `None` is a separator.
-pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, String)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PresetMenuRow {
+    Separator,
+    Action {
+        action: PresetMenuAction,
+        label: &'static str,
+        shortcut: String,
+    },
+    ShoppingSubmenu(&'static str),
+}
 
-/// Menu rows with the shortcut split into its own right-aligned column so labels never wrap.
-pub(crate) fn preset_menu_entries(
-    lang: UiLanguage,
-    keybinds: &KeyBindings,
-) -> [PresetMenuEntry; 16] {
+pub(crate) fn shopping_menu_entries(lang: UiLanguage) -> [(PresetMenuAction, &'static str); 3] {
     use PresetMenuAction as A;
     [
-        Some((
-            A::New,
-            lang.t("topbar.menu.new_preset"),
-            keybinds.label(ShortcutAction::NewPreset),
-        )),
-        Some((
-            A::Open,
-            lang.t("topbar.menu.open_preset"),
-            keybinds.label(ShortcutAction::OpenPresets),
-        )),
-        None,
-        Some((
-            A::Save,
-            lang.t("topbar.save"),
-            keybinds.label(ShortcutAction::SavePreset),
-        )),
-        Some((
-            A::SaveAs,
-            lang.t("topbar.menu.save_as"),
-            keybinds.label(ShortcutAction::SavePresetAs),
-        )),
-        Some((
-            A::Duplicate,
-            lang.t("topbar.menu.duplicate_preset"),
-            String::new(),
-        )),
-        None,
-        Some((
-            A::ImportJson,
-            lang.t("topbar.menu.import_json"),
-            String::new(),
-        )),
-        Some((
-            A::ExportJson,
-            lang.t("topbar.menu.export_json"),
-            String::new(),
-        )),
-        None,
-        Some((
+        (
             A::ShoppingTeamcraft,
             lang.t("topbar.menu.shopping_teamcraft"),
-            String::new(),
-        )),
-        Some((
-            A::ShoppingHtml,
-            lang.t("topbar.menu.shopping_html"),
-            String::new(),
-        )),
-        Some((
-            A::ShoppingText,
-            lang.t("topbar.menu.shopping_text"),
-            String::new(),
-        )),
-        None,
-        Some((
+        ),
+        (A::ShoppingHtml, lang.t("topbar.menu.shopping_html")),
+        (A::ShoppingText, lang.t("topbar.menu.shopping_text")),
+    ]
+}
+
+/// Top-level file menu rows; shopping exports live behind an expandable submenu row.
+pub(crate) fn preset_menu_rows(lang: UiLanguage, keybinds: &KeyBindings) -> [PresetMenuRow; 13] {
+    use PresetMenuAction as A;
+    let act = |action, key, sc: ShortcutAction| PresetMenuRow::Action {
+        action,
+        label: lang.t(key),
+        shortcut: keybinds.label(sc),
+    };
+    let act_plain = |action, key| PresetMenuRow::Action {
+        action,
+        label: lang.t(key),
+        shortcut: String::new(),
+    };
+    [
+        act(A::New, "topbar.menu.new_preset", ShortcutAction::NewPreset),
+        act(
+            A::Open,
+            "topbar.menu.open_preset",
+            ShortcutAction::OpenPresets,
+        ),
+        PresetMenuRow::Separator,
+        act(A::Save, "topbar.save", ShortcutAction::SavePreset),
+        act(
+            A::SaveAs,
+            "topbar.menu.save_as",
+            ShortcutAction::SavePresetAs,
+        ),
+        act_plain(A::Duplicate, "topbar.menu.duplicate_preset"),
+        PresetMenuRow::Separator,
+        act_plain(A::ImportJson, "topbar.menu.import_json"),
+        act_plain(A::ExportJson, "topbar.menu.export_json"),
+        PresetMenuRow::ShoppingSubmenu(lang.t("topbar.menu.shopping_list")),
+        PresetMenuRow::Separator,
+        act(
             A::Settings,
-            lang.t("topbar.menu.settings"),
-            keybinds.label(ShortcutAction::OpenSettings),
-        )),
-        Some((A::Exit, lang.t("topbar.menu.exit"), String::new())),
+            "topbar.menu.settings",
+            ShortcutAction::OpenSettings,
+        ),
+        act_plain(A::Exit, "topbar.menu.exit"),
     ]
 }
 
 const MENU_PAD_X: f32 = 8.0;
 const MENU_SHORTCUT_GAP: f32 = 20.0;
+const SHOPPING_INDENT: f32 = 14.0;
 
-fn preset_menu_width(ui: &egui::Ui, entries: &[PresetMenuEntry]) -> f32 {
+fn preset_menu_width(
+    ui: &egui::Ui,
+    rows: &[PresetMenuRow],
+    shopping: &[(PresetMenuAction, &'static str); 3],
+) -> f32 {
     let font = TextStyle::Body.resolve(ui.style());
     let measure = |s: &str| {
         if s.is_empty() {
@@ -304,29 +308,39 @@ fn preset_menu_width(ui: &egui::Ui, entries: &[PresetMenuEntry]) -> f32 {
                 .x
         }
     };
-    let content = entries
+    let top_max = rows
         .iter()
-        .flatten()
-        .map(|(_, label, shortcut)| {
-            let sc = measure(shortcut);
-            measure(label)
-                + if sc > 0.0 {
-                    MENU_SHORTCUT_GAP + sc
-                } else {
-                    0.0
-                }
+        .map(|row| match row {
+            PresetMenuRow::Separator => 0.0,
+            PresetMenuRow::Action {
+                label, shortcut, ..
+            } => {
+                let sc = measure(shortcut);
+                measure(label)
+                    + if sc > 0.0 {
+                        MENU_SHORTCUT_GAP + sc
+                    } else {
+                        0.0
+                    }
+            }
+            PresetMenuRow::ShoppingSubmenu(label) => measure(label) + MENU_SHORTCUT_GAP + 10.0,
         })
         .fold(0.0f32, f32::max);
-    (content + MENU_PAD_X * 2.0).ceil().max(160.0)
+    let sub_max = shopping
+        .iter()
+        .map(|(_, label)| SHOPPING_INDENT + measure(label))
+        .fold(0.0f32, f32::max);
+    (top_max.max(sub_max) + MENU_PAD_X * 2.0).ceil().max(160.0)
 }
 
-/// Flat menu row: transparent until hovered, label left, muted shortcut right, no wrapping.
+/// Flat menu row: transparent until hovered, label left, trailing muted text right, no wrapping.
 fn menu_item(
     ui: &mut egui::Ui,
     label: &str,
-    shortcut: &str,
+    trailing: &str,
     color: Color32,
     width: f32,
+    indent: f32,
 ) -> egui::Response {
     let font = TextStyle::Body.resolve(ui.style());
     let label_g = ui
@@ -343,9 +357,13 @@ fn menu_item(
         );
     }
     let text_y = rect.center().y - label_g.size().y * 0.5;
-    painter.galley(Pos2::new(rect.left() + MENU_PAD_X, text_y), label_g, color);
-    if !shortcut.is_empty() {
-        let sc_g = painter.layout_no_wrap(shortcut.to_owned(), font, GLASS_MUTED);
+    painter.galley(
+        Pos2::new(rect.left() + MENU_PAD_X + indent, text_y),
+        label_g,
+        color,
+    );
+    if !trailing.is_empty() {
+        let sc_g = painter.layout_no_wrap(trailing.to_owned(), font, GLASS_MUTED);
         let x = rect.right() - MENU_PAD_X - sc_g.size().x;
         painter.galley(Pos2::new(x, text_y), sc_g, GLASS_MUTED);
     }
@@ -368,28 +386,66 @@ fn draw_preset_menu_contents(
     dirty: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let entries = preset_menu_entries(state.prefs.ui_lang, &state.prefs.keybinds);
-    let width = preset_menu_width(ui, &entries);
+    let lang = state.prefs.ui_lang;
+    let rows = preset_menu_rows(lang, &state.prefs.keybinds);
+    let shopping = shopping_menu_entries(lang);
+    let width = preset_menu_width(ui, &rows, &shopping);
+    let shopping_open_id = egui::Id::new("mp_preset_menu_shopping_open");
+    let mut shopping_open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(shopping_open_id))
+        .unwrap_or(false);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(width);
     let mut picked = None;
-    for entry in &entries {
-        match entry {
-            None => menu_separator(ui, width),
-            Some((action, label, shortcut)) => {
+    for row in &rows {
+        match row {
+            PresetMenuRow::Separator => menu_separator(ui, width),
+            PresetMenuRow::Action {
+                action,
+                label,
+                shortcut,
+            } => {
                 let color = if *action == PresetMenuAction::Exit {
                     GLASS_DANGER
                 } else {
                     GLASS_TEXT
                 };
-                if menu_item(ui, label, shortcut, color, width).clicked() {
+                if menu_item(ui, label, shortcut, color, width, 0.0).clicked() {
                     picked = Some(*action);
+                }
+            }
+            PresetMenuRow::ShoppingSubmenu(label) => {
+                let arrow = if shopping_open { "▾" } else { "▸" };
+                if menu_item(ui, label, arrow, GLASS_TEXT, width, 0.0).clicked() {
+                    shopping_open = !shopping_open;
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(shopping_open_id, shopping_open));
+                }
+                if shopping_open {
+                    for (action, sub_label) in &shopping {
+                        if menu_item(
+                            ui,
+                            sub_label,
+                            "",
+                            theme::GLASS_TEXT_DIM,
+                            width,
+                            SHOPPING_INDENT,
+                        )
+                        .clicked()
+                        {
+                            picked = Some(*action);
+                        }
+                    }
                 }
             }
         }
     }
     if let Some(action) = picked {
-        ui.memory_mut(|m| m.close_popup());
+        ui.memory_mut(|m| {
+            m.data.insert_temp(shopping_open_id, false);
+            m.close_popup();
+        });
         run_preset_menu_action(action, state, data, dirty, commands);
     }
 }

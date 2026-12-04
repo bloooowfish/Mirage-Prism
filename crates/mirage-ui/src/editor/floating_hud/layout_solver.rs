@@ -38,10 +38,28 @@ pub(super) fn compute_right_hud_slots(
     }
 
     if active_right_tab != RightDockTab::Scene {
-        let panel_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).max(160.0);
+        let avail_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).max(160.0);
+        if active_right_tab == RightDockTab::Atmosphere && show_inspector {
+            let max_top_h = (avail_h - 160.0 - HUD_CARD_GAP).max(150.0);
+            let top_h = (screen_h * 0.48).clamp(220.0, 364.0).min(max_top_h);
+            let panel_rect =
+                Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, top_h));
+            let insp_top = panel_rect.bottom() + HUD_CARD_GAP;
+            let insp_max_h = (screen.bottom() - insp_top - HUD_BOTTOM_MARGIN).max(160.0);
+            let insp_max_rect = Rect::from_min_size(
+                Pos2::new(right_card_left, insp_top),
+                Vec2::new(right_w, insp_max_h),
+            );
+            return RightHudSlots {
+                right_card_left,
+                outliner_rect: None,
+                inspector_max_rect: Some(insp_max_rect),
+                right_panel_rect: Some(panel_rect),
+            };
+        }
         let panel_rect = Rect::from_min_size(
             Pos2::new(right_card_left, top_y),
-            Vec2::new(right_w, panel_h),
+            Vec2::new(right_w, avail_h),
         );
         return RightHudSlots {
             right_card_left,

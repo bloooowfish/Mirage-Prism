@@ -56,6 +56,8 @@ pub enum SettingsCmd {
     CancelFfxivCfgImport,
     OpenLogsFolder,
     OpenShaderCacheFolder,
+    OpenFontsFolder,
+    OpenFontDownloadPage(UiLanguage),
     OpenFeedbackPage,
     ClearShaderCache,
     SetVerboseLogging(bool),
@@ -287,6 +289,8 @@ impl EditorUiCommand {
                     | SettingsCmd::RestartApp
                     | SettingsCmd::OpenLogsFolder
                     | SettingsCmd::OpenShaderCacheFolder
+                    | SettingsCmd::OpenFontsFolder
+                    | SettingsCmd::OpenFontDownloadPage(_)
                     | SettingsCmd::OpenFeedbackPage
                     | SettingsCmd::ClearShaderCache
                     | SettingsCmd::SetVerboseLogging(_)

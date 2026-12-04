@@ -558,39 +558,137 @@ fn theme_shared_widgets_render_and_interact_cleanly() {
 #[test]
 fn preset_menu_keeps_shortcuts_out_of_labels() {
     use crate::keybinds::{KeyBindings, KeyCombo, ShortcutAction};
-    use crate::ui::editor::top_bar::{PresetMenuAction, preset_menu_entries};
+    use crate::ui::editor::top_bar::{
+        PresetMenuAction, PresetMenuRow, preset_menu_rows, shopping_menu_entries,
+    };
     let defaults = KeyBindings::default();
     for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
-        let entries = preset_menu_entries(lang, &defaults);
-        assert_eq!(entries.len(), 16);
-        assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
-        for (action, label, shortcut) in entries.iter().flatten() {
-            assert!(
-                !label.contains("Ctrl"),
-                "{lang:?}: shortcut leaked into label {label:?}"
-            );
-            assert!(
-                !label.to_ascii_lowercase().contains("world.db"),
-                "{lang:?}: unexpected world.db menu option {label:?}"
-            );
-            assert!(shortcut.is_empty() || shortcut.starts_with("Ctrl+"));
-            if *action == PresetMenuAction::Open {
-                assert_eq!(shortcut, "Ctrl+O");
-            }
-            if *action == PresetMenuAction::Settings {
-                assert_eq!(shortcut, "Ctrl+,");
+        let rows = preset_menu_rows(lang, &defaults);
+        assert_eq!(rows.len(), 13);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, PresetMenuRow::Separator))
+                .count(),
+            3
+        );
+        for row in &rows {
+            if let PresetMenuRow::Action {
+                action,
+                label,
+                shortcut,
+            } = row
+            {
+                assert!(
+                    !label.contains("Ctrl"),
+                    "{lang:?}: shortcut leaked into label {label:?}"
+                );
+                assert!(
+                    !label.to_ascii_lowercase().contains("world.db"),
+                    "{lang:?}: unexpected world.db menu option {label:?}"
+                );
+                assert!(shortcut.is_empty() || shortcut.starts_with("Ctrl+"));
+                if *action == PresetMenuAction::Open {
+                    assert_eq!(shortcut, "Ctrl+O");
+                }
+                if *action == PresetMenuAction::Settings {
+                    assert_eq!(shortcut, "Ctrl+,");
+                }
             }
         }
+        let sub = shopping_menu_entries(lang);
+        assert_eq!(sub.len(), 3);
+        assert_eq!(sub[0].0, PresetMenuAction::ShoppingTeamcraft);
+        assert_eq!(sub[1].0, PresetMenuAction::ShoppingHtml);
+        assert_eq!(sub[2].0, PresetMenuAction::ShoppingText);
     }
     let mut custom = defaults;
     custom.assign(ShortcutAction::OpenSettings, KeyCombo::ctrl(b'P' as u16));
-    let entries = preset_menu_entries(UiLanguage::En, &custom);
-    let settings_shortcut = entries
-        .iter()
-        .flatten()
-        .find(|(action, _, _)| *action == PresetMenuAction::Settings)
-        .map(|(_, _, s)| s.as_str());
+    let rows = preset_menu_rows(UiLanguage::En, &custom);
+    let settings_shortcut = rows.iter().find_map(|row| match row {
+        PresetMenuRow::Action {
+            action: PresetMenuAction::Settings,
+            shortcut,
+            ..
+        } => Some(shortcut.as_str()),
+        _ => None,
+    });
     assert_eq!(settings_shortcut, Some("Ctrl+P"));
+}
+
+#[test]
+fn preset_menu_shopping_submenu_expands_and_emits_export_command() {
+    use crate::ui::editor::{PresetCmd, ShoppingListFormat};
+
+    let (_tmp, repo, session) = setup_test_session("preset_menu_shopping_sub");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::En;
+
+    let mut frame = |events: Vec<egui::Event>, idx: u64| {
+        run_workspace_test_frame(
+            &ctx,
+            WorkspaceTestFrame {
+                screen,
+                events,
+                frame_index: idx,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        )
+    };
+
+    let _ = frame(Vec::new(), 1);
+    let (shapes, _) = frame(Vec::new(), 2);
+    let preset_name = session.document.meta.name.clone();
+    let title_pos = collect_rendered_texts(&shapes)
+        .iter()
+        .find(|(t, _, _)| t == &preset_name)
+        .expect("preset title button visible")
+        .1
+        .center();
+    let _ = frame(click_events_at(title_pos), 3);
+    let (shapes, _) = frame(Vec::new(), 4);
+    let shopping_lbl = UiLanguage::En.t("topbar.menu.shopping_list");
+    let teamcraft_lbl = UiLanguage::En.t("topbar.menu.shopping_teamcraft");
+    let texts = collect_rendered_texts(&shapes);
+    assert!(
+        !texts.iter().any(|(t, _, _)| t == teamcraft_lbl),
+        "shopping submenu should start collapsed"
+    );
+    let submenu_pos = texts
+        .iter()
+        .find(|(t, _, _)| t == shopping_lbl)
+        .expect("Shopping List submenu row visible")
+        .1
+        .center();
+
+    let (_, cmds) = frame(click_events_at(submenu_pos), 5);
+    assert!(cmds.is_empty());
+    let (shapes, _) = frame(Vec::new(), 6);
+    let teamcraft_pos = collect_rendered_texts(&shapes)
+        .iter()
+        .find(|(t, _, _)| t == teamcraft_lbl)
+        .expect("Teamcraft item visible after expanding submenu")
+        .1
+        .center();
+
+    let (_, cmds) = frame(click_events_at(teamcraft_pos), 7);
+    assert!(
+        cmds.contains(&EditorUiCommand::Preset(PresetCmd::ExportShoppingList {
+            format: ShoppingListFormat::Teamcraft,
+        }))
+    );
 }
 
 #[test]

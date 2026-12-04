@@ -261,12 +261,15 @@ fn quick_no_assets_idle_fps_timeout_and_target_caps() {
 
 // Moved from editor_ui_vm.rs when pure UI tests extracted to `crates/mirage-ui`.
 #[test]
-fn fly_speed_wheel_steps_cleanly_by_one() {
+fn fly_speed_wheel_steps_logarithmically() {
+    use crate::renderer::camera::FLY_SPEED_STOPS;
+
     assert_eq!(crate::window::step_fly_speed(5.0, 1.0), 6.0);
-    assert_eq!(crate::window::step_fly_speed(6.0, 1.0), 7.0);
+    assert_eq!(crate::window::step_fly_speed(6.0, 1.0), 7.5);
+    assert_eq!(crate::window::step_fly_speed(7.5, -1.0), 6.0);
     assert_eq!(crate::window::step_fly_speed(6.0, -1.0), 5.0);
-    assert_eq!(crate::window::step_fly_speed(5.0, 2.0), 7.0);
-    assert_eq!(crate::window::step_fly_speed(5.0, -2.0), 3.0);
+    assert_eq!(crate::window::step_fly_speed(5.0, 2.0), 7.5);
+    assert_eq!(crate::window::step_fly_speed(5.0, -2.0), 3.2);
     assert_eq!(crate::window::step_fly_speed(5.5, 1.0), 6.0);
     assert_eq!(crate::window::step_fly_speed(5.5, -1.0), 5.0);
     assert_eq!(crate::window::step_fly_speed(5.3, 1.0), 6.0);
@@ -276,13 +279,19 @@ fn fly_speed_wheel_steps_cleanly_by_one() {
     assert_eq!(crate::window::step_fly_speed(5.0, 0.0), 5.0);
     assert_eq!(crate::window::step_fly_speed(5.5, 0.0), 5.5);
     assert_eq!(crate::window::step_fly_speed(1.0, -1.0), 1.0);
-    assert_eq!(crate::window::step_fly_speed(1.0, 1.0), 2.0);
+    assert_eq!(crate::window::step_fly_speed(1.0, 1.0), 1.2);
     assert_eq!(crate::window::step_fly_speed(0.5, -1.0), 1.0);
-    assert_eq!(crate::window::step_fly_speed(0.5, 1.0), 2.0);
+    assert_eq!(crate::window::step_fly_speed(0.5, 1.0), 1.2);
     assert_eq!(crate::window::step_fly_speed(40.0, 1.0), 40.0);
-    assert_eq!(crate::window::step_fly_speed(39.0, 3.0), 40.0);
+    assert_eq!(crate::window::step_fly_speed(29.0, 3.0), 40.0);
     assert_eq!(crate::window::step_fly_speed(39.5, 1.0), 40.0);
-    assert_eq!(crate::window::step_fly_speed(39.5, -1.0), 39.0);
+    assert_eq!(crate::window::step_fly_speed(39.5, -1.0), 34.0);
+
+    // Every consecutive pair in FLY_SPEED_STOPS round-trips cleanly.
+    for pair in FLY_SPEED_STOPS.windows(2) {
+        assert_eq!(crate::window::step_fly_speed(pair[0], 1.0), pair[1]);
+        assert_eq!(crate::window::step_fly_speed(pair[1], -1.0), pair[0]);
+    }
 }
 
 #[test]

@@ -18,6 +18,7 @@ use mirage_housing::housing_assets;
 #[cfg(test)]
 mod tests;
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use egui::{
@@ -108,41 +109,184 @@ impl Default for UiActions {
 // Use Windows UI-metric faces (`Yu Gothic UI Regular` at TTC index 1, `Meiryo UI` at TTC
 // index 2) so Japanese glyphs share Malgun Gothic's ~1.08em ascender and don't float upward.
 const WINDOWS_JP_FALLBACK_FONTS: [(&str, u32); 4] = [
-    (r"C:\Windows\Fonts\YuGothM.ttc", 1),
-    (r"C:\Windows\Fonts\meiryo.ttc", 2),
-    (r"C:\Windows\Fonts\YuGothR.ttc", 1),
-    (r"C:\Windows\Fonts\msgothic.ttc", 0),
+    ("YuGothM.ttc", 1),
+    ("meiryo.ttc", 2),
+    ("YuGothR.ttc", 1),
+    ("msgothic.ttc", 0),
 ];
+const MAX_CUSTOM_FONTS: usize = 4;
+const MAX_CUSTOM_FONT_BYTES: u64 = 40 * 1024 * 1024;
 
-struct CachedSystemFonts {
-    malgun: Option<Arc<FontData>>,
-    jp_ui: Option<Arc<FontData>>,
-    seguisym: Option<Arc<FontData>>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiFontStatus {
+    pub has_korean_system_font: bool,
+    pub has_japanese_system_font: bool,
+    pub custom_font_count: usize,
 }
 
+impl UiFontStatus {
+    pub fn missing_for_language(self, lang: UiLanguage) -> bool {
+        if self.custom_font_count > 0 {
+            return false;
+        }
+        match lang {
+            UiLanguage::Ko => !self.has_korean_system_font,
+            UiLanguage::Ja => !self.has_japanese_system_font,
+            UiLanguage::En | UiLanguage::External(_) => false,
+        }
+    }
+}
+
+pub(crate) struct CachedSystemFonts {
+    pub malgun: Option<Arc<FontData>>,
+    pub jp_ui: Option<Arc<FontData>>,
+    pub seguisym: Option<Arc<FontData>>,
+    pub custom: Vec<(String, Arc<FontData>)>,
+}
+
+impl CachedSystemFonts {
+    pub(crate) fn status(&self) -> UiFontStatus {
+        UiFontStatus {
+            has_korean_system_font: self.malgun.is_some(),
+            has_japanese_system_font: self.jp_ui.is_some(),
+            custom_font_count: self.custom.len(),
+        }
+    }
+}
+
+static CUSTOM_FONTS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static SYSTEM_FONTS_CACHE: OnceLock<CachedSystemFonts> = OnceLock::new();
+
+pub fn set_custom_fonts_dir(dir: PathBuf) {
+    let _ = CUSTOM_FONTS_DIR.set(dir);
+}
+
+pub fn custom_fonts_dir() -> PathBuf {
+    if let Some(dir) = CUSTOM_FONTS_DIR.get() {
+        return dir.clone();
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        return dir.join("data").join("fonts");
+    }
+    PathBuf::from("data").join("fonts")
+}
+
+fn push_unique_dir(out: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dir.as_os_str().is_empty() && !out.iter().any(|p| p == &dir) {
+        out.push(dir);
+    }
+}
+
+fn default_system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(win_dir) = std::env::var_os("WINDIR").filter(|v| !v.is_empty()) {
+        push_unique_dir(&mut dirs, PathBuf::from(win_dir).join("Fonts"));
+    }
+    push_unique_dir(&mut dirs, PathBuf::from(r"C:\Windows\Fonts"));
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        push_unique_dir(
+            &mut dirs,
+            PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    dirs
+}
+
+fn default_custom_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    push_unique_dir(&mut dirs, custom_fonts_dir());
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        push_unique_dir(&mut dirs, dir.join("fonts"));
+    }
+    dirs
+}
+
+fn read_system_font_face(
+    system_dirs: &[PathBuf],
+    file_name: &str,
+    index: u32,
+) -> Option<Arc<FontData>> {
+    for dir in system_dirs {
+        let path = dir.join(file_name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let mut data = FontData::from_owned(bytes);
+            data.index = index;
+            return Some(Arc::new(data));
+        }
+    }
+    None
+}
+
+fn is_supported_font_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("ttf")
+                || ext.eq_ignore_ascii_case("otf")
+                || ext.eq_ignore_ascii_case("ttc")
+        })
+}
+
+pub(crate) fn discover_fonts_from_dirs(
+    system_dirs: &[PathBuf],
+    custom_dirs: &[PathBuf],
+) -> CachedSystemFonts {
+    let malgun = read_system_font_face(system_dirs, "malgun.ttf", 0);
+    let jp_ui = WINDOWS_JP_FALLBACK_FONTS
+        .iter()
+        .find_map(|&(file, index)| read_system_font_face(system_dirs, file, index));
+    let seguisym = read_system_font_face(system_dirs, "seguisym.ttf", 0);
+
+    let mut custom = Vec::new();
+    for dir in custom_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|item| item.path()))
+            .filter(|p| p.is_file() && is_supported_font_file(p))
+            .collect();
+        paths.sort();
+        for path in paths {
+            if custom.len() >= MAX_CUSTOM_FONTS {
+                break;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > MAX_CUSTOM_FONT_BYTES {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path) {
+                let id = format!("custom_{}", custom.len());
+                custom.push((id, Arc::new(FontData::from_owned(bytes))));
+            }
+        }
+    }
+
+    CachedSystemFonts {
+        malgun,
+        jp_ui,
+        seguisym,
+        custom,
+    }
+}
 
 fn cached_system_fonts() -> &'static CachedSystemFonts {
     SYSTEM_FONTS_CACHE.get_or_init(|| {
-        let malgun = std::fs::read(r"C:\Windows\Fonts\malgun.ttf")
-            .ok()
-            .map(|bytes| Arc::new(FontData::from_owned(bytes)));
-        let jp_ui = WINDOWS_JP_FALLBACK_FONTS.iter().find_map(|&(path, index)| {
-            std::fs::read(path).ok().map(|bytes| {
-                let mut data = FontData::from_owned(bytes);
-                data.index = index;
-                Arc::new(data)
-            })
-        });
-        let seguisym = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf")
-            .ok()
-            .map(|bytes| Arc::new(FontData::from_owned(bytes)));
-        CachedSystemFonts {
-            malgun,
-            jp_ui,
-            seguisym,
-        }
+        discover_fonts_from_dirs(&default_system_font_dirs(), &default_custom_font_dirs())
     })
+}
+
+pub fn ui_font_status() -> UiFontStatus {
+    cached_system_fonts().status()
 }
 
 fn insert_priority_font(
@@ -165,7 +309,8 @@ fn insert_priority_font(
 
 pub fn build_ui_font_definitions_for_lang(ui_lang: UiLanguage) -> FontDefinitions {
     // Prioritize `jp_ui` when Japanese UI is active so JP kanji/kana/Latin stay on one face;
-    // otherwise load `malgun` first for crisp Korean/Latin, followed by `jp_ui` and `seguisym`.
+    // otherwise load `malgun` first for crisp Korean/Latin, followed by `jp_ui`, `seguisym`,
+    // and any user-provided fallback fonts from `fonts/`.
     let cached = cached_system_fonts();
     let mut fonts = FontDefinitions::default();
     let mut next_idx = 0usize;
@@ -188,6 +333,9 @@ pub fn build_ui_font_definitions_for_lang(ui_lang: UiLanguage) -> FontDefinition
     }
     if let Some(data) = &cached.seguisym {
         insert_priority_font(&mut fonts, &mut next_idx, "seguisym", Arc::clone(data));
+    }
+    for (name, data) in &cached.custom {
+        insert_priority_font(&mut fonts, &mut next_idx, name, Arc::clone(data));
     }
     fonts
 }

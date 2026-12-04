@@ -447,6 +447,82 @@ fn draw_language_card(
                 .on_hover_text(loading_msg);
             }
         });
+
+        draw_missing_font_guidance(ui, state, actions, lang);
+    });
+}
+
+fn draw_missing_font_guidance(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    let target_lang = state.prefs.ui_lang;
+    if !state.infra.font_status.missing_for_language(target_lang) {
+        return;
+    }
+    let guide_key = match target_lang {
+        UiLanguage::Ko => "options.language.missing_font_ko",
+        UiLanguage::Ja => "options.language.missing_font_ja",
+        UiLanguage::En | UiLanguage::External(_) => return,
+    };
+    let fonts_dir = state
+        .infra
+        .fonts_dir
+        .clone()
+        .unwrap_or_else(crate::ui::custom_fonts_dir);
+
+    ui.add_space(sp::M);
+    theme::hairline(ui);
+    ui.add_space(sp::S);
+    ui.add(
+        egui::Label::new(
+            RichText::new(lang.t(guide_key))
+                .small()
+                .color(GLASS_WARN_TEXT),
+        )
+        .wrap(),
+    );
+    ui.add_space(sp::XS);
+    ui.add(
+        egui::Label::new(
+            RichText::new(fonts_dir.display().to_string())
+                .monospace()
+                .small()
+                .color(GLASS_TEXT),
+        )
+        .truncate(),
+    );
+    ui.add_space(sp::XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(sp::S);
+        if theme::toned_button(
+            ui,
+            lang.t("options.language.missing_font_open_folder"),
+            ButtonTone::Secondary,
+            false,
+            true,
+        )
+        .clicked()
+        {
+            actions
+                .editor_commands
+                .push(SettingsCmd::OpenFontsFolder.into());
+        }
+        if theme::toned_button(
+            ui,
+            lang.t("options.language.missing_font_download"),
+            ButtonTone::Secondary,
+            false,
+            true,
+        )
+        .clicked()
+        {
+            actions
+                .editor_commands
+                .push(SettingsCmd::OpenFontDownloadPage(target_lang).into());
+        }
     });
 }
 
@@ -477,6 +553,7 @@ fn draw_scale_and_font_card(
                 min: MIN_FONT_SIZE_PX,
                 max: MAX_FONT_SIZE_PX,
                 step: 1.0,
+                logarithmic: false,
                 enabled: true,
                 tooltip: &font_tip,
             },
@@ -590,6 +667,7 @@ fn draw_panel_opacity_control(ui: &mut egui::Ui, state: &mut EditorUiState, lang
             min: (crate::settings::MIN_PANEL_OPACITY * 100.0).round(),
             max: (crate::settings::MAX_PANEL_OPACITY * 100.0).round(),
             step: 1.0,
+            logarithmic: false,
             enabled: true,
             tooltip: lang.t("options.scale.panel_opacity_tip"),
         },

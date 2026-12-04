@@ -419,6 +419,8 @@ pub struct AppInfraState {
     pub verbose_logging: bool,
     pub log_dir: Option<&'static std::path::Path>,
     pub shader_cache_dir: Option<std::path::PathBuf>,
+    pub fonts_dir: Option<std::path::PathBuf>,
+    pub font_status: crate::ui::UiFontStatus,
     pub env_filter_active: bool,
     pub active_game_dir: std::path::PathBuf,
     pub configured_game_dir: Option<std::path::PathBuf>,
@@ -573,7 +575,10 @@ impl EditorUiState {
     pub fn new() -> Self {
         let ui_lang = detect_system_ui_language();
         Self {
-            infra: AppInfraState::default(),
+            infra: AppInfraState {
+                font_status: crate::ui::ui_font_status(),
+                ..AppInfraState::default()
+            },
             prefs: UiPrefsState::for_lang(ui_lang),
             dock: DockLayoutState::default(),
             modals: ModalDialogStates::for_lang(ui_lang),

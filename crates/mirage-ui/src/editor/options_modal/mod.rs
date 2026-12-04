@@ -53,6 +53,7 @@ pub(super) struct SliderSpec<'a> {
     pub min: f32,
     pub max: f32,
     pub step: f64,
+    pub logarithmic: bool,
     pub enabled: bool,
     pub tooltip: &'a str,
 }
@@ -698,6 +699,7 @@ pub(super) fn draw_stacked_slider(
             ui.spacing_mut().slider_width = track_w;
             let mut resp = ui.add(
                 egui::Slider::new(value, spec.min..=spec.max)
+                    .logarithmic(spec.logarithmic)
                     .step_by(spec.step)
                     .show_value(false),
             );

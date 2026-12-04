@@ -336,6 +336,23 @@ impl UiOverlay {
         Ok(())
     }
 
+    fn sync_editor_runtime_state(&mut self, editor_state: &mut EditorUiState, ppp: f32) {
+        editor_state.prefs.effective_ui_scale = ppp;
+        editor_state.infra.log_dir = crate::logging::log_dir();
+        if editor_state.infra.shader_cache_dir.is_none() {
+            editor_state.infra.shader_cache_dir = Some(ffxiv_renderer::shaders::shader_cache_dir());
+        }
+        if editor_state.infra.fonts_dir.is_none() {
+            editor_state.infra.fonts_dir = Some(mirage_ui::custom_fonts_dir());
+        }
+        editor_state.infra.font_status = mirage_ui::ui_font_status();
+        editor_state.infra.env_filter_active = crate::logging::env_filter_active();
+        if self.applied_font_lang != Some(editor_state.prefs.ui_lang) {
+            configure_fonts_for_lang(&self.ctx, editor_state.prefs.ui_lang);
+            self.applied_font_lang = Some(editor_state.prefs.ui_lang);
+        }
+    }
+
     pub fn render(&mut self, inputs: UiRenderInputs<'_, '_>) -> Result<ShellUiActions> {
         let UiRenderInputs {
             frame,
@@ -351,16 +368,7 @@ impl UiOverlay {
 
         let ppp = self.effective_pixels_per_point(frame.width, frame.height, frame.dpi_scale);
         self.pixels_per_point = ppp;
-        editor_state.prefs.effective_ui_scale = ppp;
-        editor_state.infra.log_dir = crate::logging::log_dir();
-        if editor_state.infra.shader_cache_dir.is_none() {
-            editor_state.infra.shader_cache_dir = Some(ffxiv_renderer::shaders::shader_cache_dir());
-        }
-        editor_state.infra.env_filter_active = crate::logging::env_filter_active();
-        if self.applied_font_lang != Some(editor_state.prefs.ui_lang) {
-            configure_fonts_for_lang(&self.ctx, editor_state.prefs.ui_lang);
-            self.applied_font_lang = Some(editor_state.prefs.ui_lang);
-        }
+        self.sync_editor_runtime_state(editor_state, ppp);
         let logical_w = frame.width.max(1) as f32 / ppp;
         let logical_h = frame.height.max(1) as f32 / ppp;
         let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));

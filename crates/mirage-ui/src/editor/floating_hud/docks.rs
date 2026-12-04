@@ -43,20 +43,33 @@ pub(super) fn draw_right_scene_cards(
     }
 
     if let Some(insp_max) = slots.inspector_max_rect {
-        let rendered = draw_auto_height_glass_card(
-            ctx,
-            "mp_hud_inspector_card",
-            insp_max.min,
-            insp_max.width(),
-            insp_max.height(),
-            panel_frame_with_opacity(panel_opacity),
-            |ui, _max_inner_h| {
-                apply_panel_compact_style(ui.style_mut(), font_size_px);
-                inspector_panel::draw_inspector_panel(ui, state, data, commands);
-            },
-        );
-        rects.inspector_card = Some(rendered);
+        rects.inspector_card = Some(draw_right_inspector_card(
+            ctx, insp_max, state, data, commands,
+        ));
     }
+}
+
+pub(super) fn draw_right_inspector_card(
+    ctx: &egui::Context,
+    insp_max: Rect,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> Rect {
+    let font_size_px = state.prefs.font_size_px;
+    let panel_opacity = state.prefs.panel_opacity;
+    draw_auto_height_glass_card(
+        ctx,
+        "mp_hud_inspector_card",
+        insp_max.min,
+        insp_max.width(),
+        insp_max.height(),
+        panel_frame_with_opacity(panel_opacity),
+        |ui, _max_inner_h| {
+            apply_panel_compact_style(ui.style_mut(), font_size_px);
+            inspector_panel::draw_inspector_panel(ui, state, data, commands);
+        },
+    )
 }
 
 pub(super) fn draw_right_auxiliary_panel(

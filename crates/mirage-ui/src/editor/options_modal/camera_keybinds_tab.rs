@@ -48,6 +48,7 @@ fn draw_camera_settings_card(
                 min: MOVE_SPEED_MIN,
                 max: MOVE_SPEED_MAX,
                 step: f64::from(MOVE_SPEED_STEP),
+                logarithmic: true,
                 enabled: true,
                 tooltip: lang.t("options.camera.move_speed_tip"),
             },
@@ -65,9 +66,13 @@ fn draw_camera_settings_card(
             (
                 WheelMode::FlySpeed,
                 lang.t("options.camera.wheel_fly_speed"),
-                "",
+                lang.t("options.camera.wheel_fly_speed_tip"),
             ),
-            (WheelMode::Dolly, lang.t("options.camera.wheel_dolly"), ""),
+            (
+                WheelMode::Dolly,
+                lang.t("options.camera.wheel_dolly"),
+                lang.t("options.camera.wheel_dolly_tip"),
+            ),
         ];
         if theme::segmented(ui, &mut next_wheel, &wheel_choices) && next_wheel != *args.wheel_mode {
             *args.wheel_mode = next_wheel;
@@ -108,6 +113,7 @@ fn draw_look_feel_controls(ui: &mut egui::Ui, state: &mut EditorUiState, lang: U
             min: MIN_LOOK_SENSITIVITY,
             max: MAX_LOOK_SENSITIVITY,
             step: 0.05,
+            logarithmic: false,
             enabled: true,
             tooltip: lang.t("options.camera.look_sensitivity_tip"),
         },
@@ -141,6 +147,7 @@ fn draw_camera_fov_controls(
             min: HFOV_MIN_DEG,
             max: HFOV_MAX_DEG,
             step: 0.5,
+            logarithmic: false,
             enabled: fov_enabled,
             tooltip: &fov_tip,
         },

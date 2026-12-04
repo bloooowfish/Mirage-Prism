@@ -74,6 +74,9 @@ impl EditorRuntime {
                 self.ui_state.prefs.ui_lang = lang;
                 env.settings.interface.ui_language = Some(lang);
                 *env.settings_save_now = true;
+                if mirage_ui::ui_font_status().missing_for_language(lang) {
+                    self.show_warning_toast(lang.t("options.language.missing_font_toast"));
+                }
             }
             SettingsCmd::SetWheelMode(mode) => {
                 self.viewport.arbitrator.set_wheel_mode(mode);
@@ -123,6 +126,10 @@ impl EditorRuntime {
             SettingsCmd::CancelFfxivCfgImport => self.ui_state.modals.ffxiv_cfg_import = None,
             SettingsCmd::OpenLogsFolder => self.open_logs_folder(env.hwnd),
             SettingsCmd::OpenShaderCacheFolder => self.open_shader_cache_folder(env.hwnd),
+            SettingsCmd::OpenFontsFolder => self.open_fonts_folder(env.hwnd),
+            SettingsCmd::OpenFontDownloadPage(target_lang) => {
+                self.open_font_download_page(env.hwnd, target_lang);
+            }
             SettingsCmd::OpenFeedbackPage => self.open_feedback_page(env.hwnd),
             SettingsCmd::ClearShaderCache => self.clear_shader_cache(),
             SettingsCmd::SetVerboseLogging(verbose) => {
@@ -497,6 +504,37 @@ impl EditorRuntime {
                     .ui_lang
                     .t("cmd.open_shader_cache_failed"),
             );
+        }
+    }
+
+    fn open_fonts_folder(&mut self, hwnd: HWND) {
+        let directory = mirage_ui::custom_fonts_dir();
+        if let Err(err) = std::fs::create_dir_all(&directory) {
+            tracing::warn!(
+                target: "mirage_prism::editor::commands",
+                operation = "open_fonts_folder",
+                os_error = err.raw_os_error(),
+                io_kind = ?err.kind(),
+                "Could not prepare fonts folder"
+            );
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_fonts_failed"));
+            return;
+        }
+        if !self.open_folder_in_shell(hwnd, &directory, "open_fonts_folder") {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_fonts_failed"));
+        }
+    }
+
+    fn open_font_download_page(&mut self, hwnd: HWND, target_lang: crate::i18n::UiLanguage) {
+        let url = match target_lang {
+            crate::i18n::UiLanguage::Ko => "https://fonts.google.com/noto/specimen/Noto+Sans+KR",
+            crate::i18n::UiLanguage::Ja => "https://fonts.google.com/noto/specimen/Noto+Sans+JP",
+            crate::i18n::UiLanguage::En | crate::i18n::UiLanguage::External(_) => {
+                "https://fonts.google.com/noto"
+            }
+        };
+        if !self.open_shell_target(hwnd, std::ffi::OsStr::new(url), "open_font_download_page") {
+            self.show_warning_toast(self.ui_state.prefs.ui_lang.t("cmd.open_font_page_failed"));
         }
     }
 

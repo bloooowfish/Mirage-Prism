@@ -6,12 +6,13 @@ use egui::{Pos2, RichText, Vec2};
 
 use crate::i18n::UiLanguage;
 use crate::keybinds::{KeyBindings, ShortcutAction};
+use crate::settings::WheelMode;
 
 use super::command::{EditorUiCommand, SettingsCmd};
 use super::floating_hud;
 use super::state::EditorUiState;
 use super::style::{pill_frame, top_bar_height};
-use super::theme::{self, ButtonTone, GLASS_ACCENT, GLASS_TEXT, GLASS_TEXT_DIM, sp};
+use super::theme::{self, ButtonTone, GLASS_ACCENT, GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM, sp};
 
 /// Camera movement keys as the user bound them, e.g. `W A S D`.
 pub fn move_keys_label(keybinds: &KeyBindings) -> String {
@@ -82,6 +83,32 @@ pub(crate) fn draw_coach_card(
                 ui.add_space(sp::S);
                 for line in &lines {
                     ui.add(egui::Label::new(RichText::new(line).color(GLASS_TEXT_DIM)).wrap());
+                }
+                ui.add_space(sp::M);
+                ui.label(
+                    RichText::new(lang.t("options.camera.wheel_action"))
+                        .small()
+                        .color(GLASS_MUTED),
+                );
+                ui.add_space(sp::XS);
+                let mut next_wheel = state.prefs.wheel_mode;
+                let wheel_choices = [
+                    (
+                        WheelMode::FlySpeed,
+                        lang.t("options.camera.wheel_fly_speed"),
+                        lang.t("options.camera.wheel_fly_speed_tip"),
+                    ),
+                    (
+                        WheelMode::Dolly,
+                        lang.t("options.camera.wheel_dolly"),
+                        lang.t("options.camera.wheel_dolly_tip"),
+                    ),
+                ];
+                if theme::segmented(ui, &mut next_wheel, &wheel_choices)
+                    && next_wheel != state.prefs.wheel_mode
+                {
+                    state.prefs.wheel_mode = next_wheel;
+                    commands.push(SettingsCmd::SetWheelMode(next_wheel).into());
                 }
                 ui.add_space(sp::M);
                 ui.horizontal(|ui| {
