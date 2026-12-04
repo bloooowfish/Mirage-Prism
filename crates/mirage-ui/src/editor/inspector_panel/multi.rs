@@ -878,18 +878,32 @@ fn draw_multi_batch_dye_card(
 ) {
     let lang = state.prefs.ui_lang;
     let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
-    let shared = shared_stain(
-        data.session
-            .document
-            .scope_objects(scope)
-            .iter()
-            .filter(|obj| editable_set.contains(&obj.id))
-            .map(|obj| obj.stain),
-    );
+    let mut eligible_stains = Vec::new();
+    let mut undyeable_count = 0usize;
+    for obj in data
+        .session
+        .document
+        .scope_objects(scope)
+        .iter()
+        .filter(|obj| editable_set.contains(&obj.id))
+    {
+        let dyeable =
+            mirage_housing::editor::is_furniture_dyeable(data.catalog, scope, obj.catalog_id);
+        if dyeable || obj.stain != 0 {
+            eligible_stains.push(obj.stain);
+        } else {
+            undyeable_count += 1;
+        }
+    }
+    let shared = shared_stain(eligible_stains.iter().copied());
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         theme::section_header(ui, None, lang.t("inspector.batch_dye"), |_| {});
         ui.add_space(sp::XS + 1.0);
+        if !editable_ids.is_empty() && eligible_stains.is_empty() {
+            ui.colored_label(GLASS_MUTED, lang.t("inspector.batch_dye_none_supported"));
+            return;
+        }
         ui.add_enabled_ui(shared.is_some(), |ui| {
             let dye_env = DyePickerEnv {
                 catalog: data.catalog,
@@ -904,5 +918,21 @@ fn draw_multi_batch_dye_card(
                 commands.push(AppearanceCmd::DyeSelected { stain }.into());
             }
         });
+        if undyeable_count > 0 {
+            ui.add_space(sp::XS);
+            let dyeable = eligible_stains.len().to_string();
+            let skipped = undyeable_count.to_string();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(lang.tf(
+                        "inspector.batch_dye_partial_note",
+                        &[("dyeable", &dyeable), ("skipped", &skipped)],
+                    ))
+                    .small()
+                    .color(GLASS_MUTED),
+                )
+                .wrap(),
+            );
+        }
     });
 }

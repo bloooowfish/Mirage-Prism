@@ -216,9 +216,27 @@ impl EditorRuntime {
         let now_ms = self.now_ms();
         match cmd {
             AppearanceCmd::DyeSelected { stain } => {
-                self.edit_scene(env.renderer, env.assets, env.options, |session| {
-                    session.dye_selected(stain, now_ms)
+                let catalog = self.assets.catalog.clone();
+                let mut outcome = crate::editor::DyeSelectionOutcome::default();
+                let ok = self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    let (out, deltas) =
+                        session.dye_selected_with_catalog(stain, catalog.as_deref(), now_ms)?;
+                    outcome = out;
+                    Ok(deltas)
                 });
+                if ok && outcome.skipped_undyeable > 0 {
+                    let lang = self.ui_state.prefs.ui_lang;
+                    if outcome.applied == 0 {
+                        self.show_warning_toast(lang.t("cmd.dye_none_supported"));
+                    } else {
+                        let applied = outcome.applied.to_string();
+                        let skipped = outcome.skipped_undyeable.to_string();
+                        self.show_toast(lang.tf(
+                            "cmd.dye_applied_skipped",
+                            &[("applied", &applied), ("skipped", &skipped)],
+                        ));
+                    }
+                }
             }
             AppearanceCmd::SetObjectCustomData {
                 id,

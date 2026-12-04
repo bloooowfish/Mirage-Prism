@@ -93,14 +93,19 @@ impl<'a> ShoppingCollector<'a> {
             } else {
                 catalog_entry.map_or(0, |e| e.item_id)
             };
+            let effective_stain = if catalog_entry.is_some_and(|e| e.dye_count == 0) {
+                0
+            } else {
+                obj.stain
+            };
             self.add_item(
                 ShoppingItemKind::Furniture,
                 catalog_entry.map(|e| e.category),
                 obj.catalog_id,
                 item_id,
-                obj.stain,
+                effective_stain,
             );
-            self.add_stain(obj.stain);
+            self.add_stain(effective_stain);
 
             if obj.material_item_key != 0
                 && let Some(mat) = self
