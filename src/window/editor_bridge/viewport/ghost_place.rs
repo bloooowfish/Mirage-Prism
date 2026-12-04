@@ -5,7 +5,7 @@ use crate::assets::GameAssets;
 use crate::editor::designs::PlacementTarget;
 use crate::editor::document::Transform3D;
 use crate::editor::gizmo::solve_plane_drag;
-use crate::editor::transforms::snap_position;
+use crate::editor::transforms::snap_ghost_position;
 use crate::renderer::Renderer;
 use crate::renderer::camera::Camera;
 use crate::ui::UiOverlay;
@@ -79,17 +79,21 @@ impl EditorRuntime {
             self.viewport.ghost_hover = None;
             return;
         };
-        let elev_y = ghost.elev_y + self.viewport.ghost_elev_y;
+        let user_offset_y = self.viewport.ghost_elev_y;
+        let elev_y = ghost.elev_y + user_offset_y;
+        let plane_hit = |ray| solve_plane_drag(ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y);
         let hit_pos = if ghost.surface_snap {
+            // Alt+wheel height offset applies on top of the hit surface too,
+            // so the hint shown in the placement pill always has an effect.
             self.live
                 .surface_raycast(renderer, assets, &ray, &[], show_furniture)
-                .map(|h| h.world_pos)
-                .or_else(|| solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y))
+                .map(|h| h.world_pos + Vec3::Y * user_offset_y)
+                .or_else(|| plane_hit(&ray))
         } else {
-            solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y)
+            plane_hit(&ray)
         };
         if let Some(pos) = hit_pos {
-            let snapped = snap_position(pos.to_array(), self.session.snap.grid_step);
+            let snapped = snap_ghost_position(pos.to_array(), self.session.snap.grid_step);
             self.viewport.ghost_hover = Some(GhostHoverState {
                 world_pos: Vec3::from_array(snapped),
                 valid: snapped.iter().all(|v| v.is_finite()),
@@ -151,7 +155,7 @@ impl EditorRuntime {
                     pos: hover.world_pos.to_array(),
                     rotation_rad: ghost.yaw_rad,
                 };
-                let Some((transform, _)) = self.snap_transform_if_colliding(
+                let Some((transform, corrected)) = self.snap_transform_if_colliding(
                     ctx.renderer,
                     ctx.assets,
                     scope,
@@ -162,11 +166,22 @@ impl EditorRuntime {
                     self.retry_placement(ghost);
                     return;
                 };
-                self.edit_scene(ctx.renderer, ctx.assets, ctx.options, |session| {
+                let placed = self.edit_scene(ctx.renderer, ctx.assets, ctx.options, |session| {
                     session
                         .spawn_object(*catalog_id, *item_id, transform, now)
                         .map(|(_, deltas)| deltas)
-                })
+                });
+                if placed && corrected {
+                    // The preview showed the colliding spot; say why the
+                    // item landed somewhere else instead of moving silently.
+                    self.show_toast(
+                        self.ui_state
+                            .prefs
+                            .ui_lang
+                            .t("viewport.placement_collision_adjusted"),
+                    );
+                }
+                placed
             }
             PlacementTarget::Furniture { .. } => {
                 self.show_warning_toast(commands::furniture_zone_changed_toast(

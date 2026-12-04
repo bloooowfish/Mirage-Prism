@@ -1050,5 +1050,6 @@
   "validation.summary.show_highlights_hint": "クリック: 配置違反の強調表示をオン",
   "validation.summary.violations": "リテール配置ルール違反: {count}件",
   "viewport.design_placed": "デザイン「{name}」を配置 ({count}個・グループ)",
+  "viewport.placement_collision_adjusted": "壁や備品と重ならないよう、最も近い空き位置に配置しました。",
   "window.settings_save_failed": "設定を保存できませんでした。"
 }

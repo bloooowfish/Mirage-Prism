@@ -357,7 +357,6 @@ impl EditorSession {
             delta_world,
             space,
             self.selection.primary(),
-            self.snap,
         );
         if entries.is_empty() {
             return Ok(Vec::new());

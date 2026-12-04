@@ -1050,5 +1050,6 @@
   "validation.summary.show_highlights_hint": "클릭: 화면 배치 위반 강조 켜기",
   "validation.summary.violations": "리테일 배치 규칙 위반: {count}개 가구",
   "viewport.design_placed": "디자인 '{name}' 배치됨 ({count}개 · 그룹)",
+  "viewport.placement_collision_adjusted": "벽이나 고정물과 겹치지 않도록 가장 가까운 빈 위치로 옮겨 배치했습니다.",
   "window.settings_save_failed": "설정을 저장하지 못했습니다."
 }

@@ -1050,5 +1050,6 @@
   "validation.summary.show_highlights_hint": "Click: show placement violation highlights",
   "validation.summary.violations": "Retail placement rules: {count} violating item(s)",
   "viewport.design_placed": "Placed design '{name}' ({count} items · Group)",
+  "viewport.placement_collision_adjusted": "Moved to the nearest free spot to avoid the wall or fixture.",
   "window.settings_save_failed": "Failed to save settings."
 }

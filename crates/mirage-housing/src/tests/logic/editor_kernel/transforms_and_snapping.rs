@@ -493,3 +493,70 @@ fn finish_placement_gesture_queues_wall_attach_only_for_single_ungrouped_move() 
     );
     assert_eq!(pending, HashSet::from([free]));
 }
+
+#[test]
+fn grid_snap_leaves_typed_moves_and_pivot_rotation_positions_exact() {
+    let mut session = blank_session(HouseSize::Large);
+    let spawn = |session: &mut EditorSession, pos: [f32; 3], t: u64| {
+        session
+            .spawn_object(
+                1,
+                10,
+                Transform3D {
+                    pos,
+                    rotation_rad: 0.0,
+                },
+                t,
+            )
+            .unwrap()
+            .0
+    };
+    let a = spawn(&mut session, [0.13, 0.27, 0.0], 1);
+    let b = spawn(&mut session, [1.13, 0.27, 0.0], 2);
+    session.snap = SnapSettings {
+        grid_step: Some(0.5),
+        angle_step_deg: Some(90.0),
+        free_float: false,
+    };
+    let pos_of = |session: &EditorSession, idx: usize| {
+        session.document.interior.furniture[idx].transform.pos
+    };
+
+    // A typed inspector delta is applied exactly, not re-snapped per object.
+    session.select(&[a, b], SelectionMode::Replace, true);
+    session
+        .translate_selected([0.03, 0.0, 0.0], CoordSpace::World, false, 10)
+        .unwrap();
+    assert!((pos_of(&session, 0)[0] - 0.16).abs() < 1e-5);
+    assert!((pos_of(&session, 1)[0] - 1.16).abs() < 1e-5);
+    assert!((pos_of(&session, 0)[1] - 0.27).abs() < 1e-5);
+
+    // Rotating a group about its centre keeps the exact rotated positions.
+    session
+        .rotate_selected(FRAC_PI_2, RotationPivot::SelectionCenter, 20)
+        .unwrap();
+    let (pa, pb) = (pos_of(&session, 0), pos_of(&session, 1));
+    assert!(
+        (pa[0] - 0.66).abs() < 1e-4 && (pa[2] - 0.5).abs() < 1e-4,
+        "{pa:?}"
+    );
+    assert!(
+        (pb[0] - 0.66).abs() < 1e-4 && (pb[2] + 0.5).abs() < 1e-4,
+        "{pb:?}"
+    );
+    assert!((pa[1] - 0.27).abs() < 1e-5 && (pb[1] - 0.27).abs() < 1e-5);
+}
+
+#[test]
+fn ghost_grid_snap_keeps_surface_height() {
+    use crate::editor::transforms::snap_ghost_position;
+    // A table top at y=0.83 must not be rounded to 1.0 (floating) or 0.5 (sunk).
+    assert_eq!(
+        snap_ghost_position([0.26, 0.83, 1.12], Some(0.5)),
+        [0.5, 0.83, 1.0]
+    );
+    assert_eq!(
+        snap_ghost_position([0.26, 0.83, 1.12], None),
+        [0.26, 0.83, 1.12]
+    );
+}

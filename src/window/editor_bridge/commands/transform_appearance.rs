@@ -65,7 +65,6 @@ impl EditorRuntime {
                     delta,
                     space,
                     self.session.selection.primary(),
-                    self.session.snap,
                 );
                 let merge_key = merge.then_some(MergeKey::Nudge(editable));
                 self.execute_snapped_transforms(env, "Move furniture", merge_key, false, entries);

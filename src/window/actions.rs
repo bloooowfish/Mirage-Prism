@@ -974,6 +974,7 @@ fn apply_edit_tool_action(
             state
                 .editor
                 .frame_objects(&ids, renderer, &mut state.camera);
+            state.editor.viewport.arbitrator.note_camera_moved();
         }
         _ => {}
     }

@@ -72,6 +72,7 @@ pub(super) fn update_input(
         );
         if moved {
             cam_moved = true;
+            state.editor.viewport.arbitrator.note_camera_moved();
             if state.editor.active_ghost().is_some() {
                 state.editor.mark_ghost_hover_dirty();
             }

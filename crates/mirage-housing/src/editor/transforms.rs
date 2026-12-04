@@ -106,6 +106,27 @@ pub fn snap_position(pos: [f32; 3], step: Option<f32>) -> [f32; 3] {
     ]
 }
 
+/// Grid snap for the placement preview: X/Z land on the grid, Y keeps the
+/// hit surface (table top, shelf) or the chosen placement height, which a
+/// full XYZ snap would round into or above the surface.
+pub fn snap_ghost_position(pos: [f32; 3], step: Option<f32>) -> [f32; 3] {
+    let snapped = snap_position(pos, step);
+    [snapped[0], pos[1], snapped[2]]
+}
+
+/// Grid-snaps a drag of `raw` metres along the unit `axis`. The step is
+/// measured so the reference point `origin` (the gizmo pivot) lands on the
+/// grid along that axis; the result is the snapped offset, which callers
+/// apply identically to every dragged object. Coordinates on the other axes
+/// and the spacing between objects are left untouched.
+pub fn snap_axis_offset(origin: Vec3, axis: Vec3, raw: f32, step: Option<f32>) -> f32 {
+    let Some(s) = step.filter(|s| s.is_finite() && *s > 1e-6) else {
+        return raw;
+    };
+    let base = origin.dot(axis);
+    snap_scalar(base + raw, s) - base
+}
+
 pub fn snap_yaw(rad: f32, angle_step_deg: Option<f32>) -> f32 {
     let Some(deg) = angle_step_deg.filter(|d| d.is_finite() && *d > 1e-4) else {
         return normalize_yaw(rad);
@@ -165,7 +186,6 @@ pub fn translate_objects(
     delta_world: [f32; 3],
     space: CoordSpace,
     primary_id: Option<ObjectId>,
-    snap: SnapSettings,
 ) -> Vec<(ObjectId, Transform3D)> {
     let targets = collect_targets(doc, scope, ids);
     if targets.is_empty() {
@@ -191,9 +211,11 @@ pub fn translate_objects(
                 }
             };
             let rot = glam::Quat::from_rotation_y(yaw);
+            // Explicit deltas (typed in the inspector) are applied exactly;
+            // grid snapping belongs to interactive drags only.
             let moved = Vec3::from_array(o.transform.pos) + rot * d;
             let mut next = o.transform;
-            next.pos = snap_position(moved.to_array(), snap.grid_step);
+            next.pos = moved.to_array();
             (o.id, next)
         })
         .collect()
@@ -238,7 +260,6 @@ pub fn rotate_objects(
                 // Right-handed +Y rotation: x' = x*cos + z*sin, z' = -x*sin + z*cos
                 next.pos[0] = piv.x + dx * cos_d + dz * sin_d;
                 next.pos[2] = piv.y - dx * sin_d + dz * cos_d;
-                next.pos = snap_position(next.pos, snap.grid_step);
             }
             (o.id, next)
         })

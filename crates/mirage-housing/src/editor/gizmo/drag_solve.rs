@@ -3,7 +3,7 @@ use glam::Vec3;
 use crate::editor::document::{Transform3D, normalize_yaw};
 use crate::editor::modes::GizmoHandle;
 use crate::editor::picking::PickRay;
-use crate::editor::transforms::{SnapSettings, snap_position, snap_yaw};
+use crate::editor::transforms::{SnapSettings, snap_axis_offset, snap_yaw};
 use crate::housing_scene::ids::ObjectId;
 
 use super::{GizmoBasis, solve_axis_drag, solve_plane_drag, solve_yaw_drag};
@@ -29,6 +29,33 @@ pub fn axis_dir_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Ve
         GizmoHandle::AxisZ => Some(basis.axes[2]),
         _ => None,
     }
+}
+
+/// The two basis axes spanning a plane handle (the axes other than its normal).
+fn plane_axes_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<[Vec3; 2]> {
+    match handle {
+        GizmoHandle::PlaneXY => Some([basis.axes[0], basis.axes[1]]),
+        GizmoHandle::PlaneXZ => Some([basis.axes[0], basis.axes[2]]),
+        GizmoHandle::PlaneYZ => Some([basis.axes[1], basis.axes[2]]),
+        _ => None,
+    }
+}
+
+fn translate_all(
+    input: &GizmoDragInput<'_>,
+    delta: Vec3,
+) -> (Vec<(ObjectId, Transform3D)>, Option<[f32; 3]>) {
+    let entries: Vec<(ObjectId, Transform3D)> = input
+        .initial_transforms
+        .iter()
+        .map(|&(id, tf)| {
+            let mut next = tf;
+            next.pos = (Vec3::from_array(tf.pos) + delta).to_array();
+            (id, next)
+        })
+        .collect();
+    let pos_delta = basis_pos_delta(input, &entries);
+    (entries, pos_delta)
 }
 
 pub fn plane_normal_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Vec3> {
@@ -61,20 +88,13 @@ pub fn solve_gizmo_drag_entries(
 ) -> Option<GizmoDragSolution> {
     if let Some(axis_dir) = axis_dir_for_handle(input.basis, handle) {
         let cur_s = solve_axis_drag(ray, input.basis.origin, axis_dir)?;
-        let delta = axis_dir * (cur_s - input.anchor_scalar);
-        let entries: Vec<(ObjectId, Transform3D)> = input
-            .initial_transforms
-            .iter()
-            .map(|&(id, tf)| {
-                let mut next = tf;
-                next.pos = snap_position(
-                    (Vec3::from_array(tf.pos) + delta).to_array(),
-                    snap.grid_step,
-                );
-                (id, next)
-            })
-            .collect();
-        let pos_delta = basis_pos_delta(input, &entries);
+        let offset = snap_axis_offset(
+            input.basis.origin,
+            axis_dir,
+            cur_s - input.anchor_scalar,
+            snap.grid_step,
+        );
+        let (entries, pos_delta) = translate_all(input, axis_dir * offset);
         return Some(GizmoDragSolution {
             entries,
             yaw_delta: None,
@@ -83,20 +103,14 @@ pub fn solve_gizmo_drag_entries(
     }
     if let Some(normal) = plane_normal_for_handle(input.basis, handle) {
         let cur_pt = solve_plane_drag(ray, input.basis.origin, normal)?;
-        let delta = cur_pt - input.anchor_plane_pt;
-        let entries: Vec<(ObjectId, Transform3D)> = input
-            .initial_transforms
+        let raw = cur_pt - input.anchor_plane_pt;
+        let delta = plane_axes_for_handle(input.basis, handle)?
             .iter()
-            .map(|&(id, tf)| {
-                let mut next = tf;
-                next.pos = snap_position(
-                    (Vec3::from_array(tf.pos) + delta).to_array(),
-                    snap.grid_step,
-                );
-                (id, next)
+            .map(|&axis| {
+                axis * snap_axis_offset(input.basis.origin, axis, raw.dot(axis), snap.grid_step)
             })
-            .collect();
-        let pos_delta = basis_pos_delta(input, &entries);
+            .sum::<Vec3>();
+        let (entries, pos_delta) = translate_all(input, delta);
         return Some(GizmoDragSolution {
             entries,
             yaw_delta: None,
@@ -120,7 +134,6 @@ pub fn solve_gizmo_drag_entries(
                 let dz = tf.pos[2] - piv_z;
                 next.pos[0] = piv_x + dx * cos_d + dz * sin_d;
                 next.pos[2] = piv_z - dx * sin_d + dz * cos_d;
-                next.pos = snap_position(next.pos, snap.grid_step);
             }
             (id, next)
         })

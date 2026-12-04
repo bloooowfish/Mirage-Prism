@@ -413,3 +413,60 @@ fn marquee_select_promotes_above_4px_and_commits_on_release() {
     ));
     assert_eq!(arb.state(), InteractionState::Idle);
 }
+
+#[test]
+fn click_cycle_restarts_after_the_camera_moves() {
+    let click = |arb: &mut InputArbitrator| {
+        arb.handle(mouse_down(
+            MouseBtn::Left,
+            [200.0, 150.0],
+            KeyMods::default(),
+            false,
+            None,
+            Some(obj(10)),
+        ));
+        arb.handle(ArbitrationEvent::MouseUp {
+            btn: MouseBtn::Left,
+            px: [200.0, 150.0],
+            mods: KeyMods::default(),
+        })
+        .into_iter()
+        .find_map(|fx| match fx {
+            ArbitrationEffect::PickClick {
+                op, cycle_index, ..
+            } => Some((op, cycle_index)),
+            _ => None,
+        })
+        .expect("pick click")
+    };
+    let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
+    assert_eq!(click(&mut arb), (PickSelectOp::Replace, 0));
+    assert_eq!(click(&mut arb), (PickSelectOp::CycleNext, 1));
+
+    // Middle-drag pan moves the camera: the same pixel is a fresh pick.
+    arb.handle(mouse_down(
+        MouseBtn::Middle,
+        [200.0, 150.0],
+        KeyMods::default(),
+        false,
+        None,
+        None,
+    ));
+    let pan = arb.handle(ArbitrationEvent::MouseMove { px: [260.0, 150.0] });
+    assert!(
+        pan.iter()
+            .any(|fx| matches!(fx, ArbitrationEffect::CameraPan { .. })),
+        "{pan:?}"
+    );
+    arb.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Middle,
+        px: [260.0, 150.0],
+        mods: KeyMods::default(),
+    });
+    assert_eq!(click(&mut arb), (PickSelectOp::Replace, 0));
+
+    // Camera moves outside the arbitrator (WASD fly, focus) also restart it.
+    assert_eq!(click(&mut arb), (PickSelectOp::CycleNext, 1));
+    arb.note_camera_moved();
+    assert_eq!(click(&mut arb), (PickSelectOp::Replace, 0));
+}
