@@ -653,3 +653,21 @@ fn makeplace_import_index_write_failure_rolls_back_new_file_and_in_memory_entry(
     assert!(!repo.preset_path_for(&doc.meta.id, doc.shell.size).exists());
     assert_eq!(fs::read_to_string(&source).unwrap(), raw);
 }
+
+#[test]
+fn apartment_filter_includes_legacy_fc_room_presets() {
+    let temp = TempDir::new("apt-fc-filter");
+    let mut repo = PresetRepository::open(temp.path().join("presets")).unwrap();
+    repo.create_blank("Apt".into(), HouseSize::Apartment, HousingDistrict::Mist, 1)
+        .unwrap();
+    repo.create_blank("FC".into(), HouseSize::FcRoom, HousingDistrict::Goblet, 2)
+        .unwrap();
+    repo.create_blank("Small".into(), HouseSize::Small, HousingDistrict::Mist, 3)
+        .unwrap();
+
+    let apt_entries = repo.list(&PresetQuery {
+        size: Some(HouseSize::Apartment),
+        ..Default::default()
+    });
+    assert_eq!(apt_entries.len(), 2);
+}

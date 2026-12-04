@@ -318,6 +318,10 @@ fn i18n_shared_lookup_labels_cover_all_languages_and_variants() {
         for size in HouseSize::ALL {
             assert!(!house_size_label(lang, size).is_empty());
         }
+        assert_eq!(
+            house_size_label(lang, HouseSize::FcRoom),
+            house_size_label(lang, HouseSize::Apartment)
+        );
         for shade in [2u8, 4, 5, 6, 7, 8, 9, 10, 99] {
             assert!(!shade_group_label(lang, shade).is_empty());
         }

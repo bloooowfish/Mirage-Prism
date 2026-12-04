@@ -118,8 +118,7 @@ pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
         HouseSize::Small => "S",
         HouseSize::Medium => "M",
         HouseSize::Large => "L",
-        HouseSize::Apartment => "Apt",
-        HouseSize::FcRoom => "FC",
+        HouseSize::Apartment | HouseSize::FcRoom => "Apt",
     }
 }
 

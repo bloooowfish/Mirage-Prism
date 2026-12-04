@@ -6,7 +6,8 @@ use std::sync::Arc;
 use crate::assets::exd_fast::{ExhLang, detect_available_languages};
 use crate::assets::{FastSqPack, SqPackReaderPool};
 
-pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
+pub const DEFAULT_GAME_DIR: &str =
+    r"C:\Program Files (x86)\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameDirInfo {

@@ -21,8 +21,8 @@ pub(super) use self::commands::CommandDispatchEnv;
 #[cfg(test)]
 pub(crate) use self::commands::{
     design_zone_mismatch_toast, format_delete_toast, furniture_zone_changed_toast,
-    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_stain_name,
-    trash_emptied_toast,
+    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_raw_item_name,
+    shopping_fallback_stain_name, trash_emptied_toast,
 };
 pub(crate) use self::lifecycle::format_save_toast;
 pub(super) use self::overlay::format_missing_items_note;

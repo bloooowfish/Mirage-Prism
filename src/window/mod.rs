@@ -45,7 +45,8 @@ pub(crate) use self::editor_bridge::{
     apply_shell_click_to_ui_state, classify_shell_click_hit, design_zone_mismatch_toast,
     format_delete_toast, format_save_toast, furniture_zone_changed_toast,
     has_viewport_highlight_error, shopping_dialog_meta, shopping_fallback_item_name,
-    shopping_fallback_stain_name, step_fly_speed, trash_emptied_toast,
+    shopping_fallback_raw_item_name, shopping_fallback_stain_name, step_fly_speed,
+    trash_emptied_toast,
 };
 #[cfg(test)]
 pub(crate) use self::frame::{effective_target_fps, is_idle_fps_active};

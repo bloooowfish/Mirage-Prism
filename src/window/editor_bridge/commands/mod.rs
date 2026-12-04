@@ -27,8 +27,8 @@ pub(in crate::window) use self::transform_appearance::reposition_camera_for_scop
 pub(crate) use self::designs::{design_zone_mismatch_toast, furniture_zone_changed_toast};
 #[cfg(test)]
 pub(crate) use self::preset_io::{
-    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_stain_name,
-    trash_emptied_toast,
+    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_raw_item_name,
+    shopping_fallback_stain_name, trash_emptied_toast,
 };
 #[cfg(test)]
 pub(crate) use self::selection_outliner::format_delete_toast;

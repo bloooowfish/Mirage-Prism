@@ -12,8 +12,8 @@ use crate::i18n::UiLanguage;
 use crate::ui::editor::{EditorUiCommand, SettingsCmd, ShoppingListFormat};
 use crate::window::{
     design_zone_mismatch_toast, format_delete_toast, furniture_zone_changed_toast,
-    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_stain_name,
-    trash_emptied_toast,
+    shopping_dialog_meta, shopping_fallback_item_name, shopping_fallback_raw_item_name,
+    shopping_fallback_stain_name, trash_emptied_toast,
 };
 
 #[test]
@@ -133,16 +133,18 @@ fn localized_command_toasts_and_shopping_helpers_cover_all_languages() {
         assert!(emptied.contains('3'));
         let item = shopping_fallback_item_name(lang, 12, 345);
         assert!(item.contains("12") && item.contains("345"));
+        let raw_item = shopping_fallback_raw_item_name(lang, 999);
+        assert!(raw_item.contains("999"));
         let stain = shopping_fallback_stain_name(lang, 7);
         assert!(stain.contains('7'));
-        let (csv_ext, csv_filter, csv_pat, csv_title) =
-            shopping_dialog_meta(lang, ShoppingListFormat::Csv);
-        assert_eq!((csv_ext, csv_pat), ("csv", "*.csv"));
-        assert!(!csv_filter.is_empty() && !csv_title.is_empty());
-        let (md_ext, md_filter, md_pat, md_title) =
-            shopping_dialog_meta(lang, ShoppingListFormat::Markdown);
-        assert_eq!((md_ext, md_pat), ("md", "*.md"));
-        assert!(!md_filter.is_empty() && !md_title.is_empty());
+        let (tc_ext, tc_filter, tc_pat, tc_title) =
+            shopping_dialog_meta(lang, ShoppingListFormat::Teamcraft);
+        assert_eq!((tc_ext, tc_pat), ("txt", "*.txt"));
+        assert!(!tc_filter.is_empty() && !tc_title.is_empty());
+        let (txt_ext, txt_filter, txt_pat, txt_title) =
+            shopping_dialog_meta(lang, ShoppingListFormat::TextTable);
+        assert_eq!((txt_ext, txt_pat), ("txt", "*.txt"));
+        assert!(!txt_filter.is_empty() && !txt_title.is_empty());
     }
     assert_eq!(
         trash_emptied_toast(UiLanguage::Ko, 2),

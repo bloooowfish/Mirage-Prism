@@ -17,8 +17,8 @@ use crate::editor::document::{
 };
 use crate::editor::history::MAX_UNDO_DEPTH;
 use crate::editor::interchange::{
-    NativeMprismCodec, PresetCodec, build_shopping_list, export_shopping_csv,
-    export_shopping_markdown,
+    NativeMprismCodec, PresetCodec, build_shopping_list, export_shopping_text_table,
+    teamcraft_import_url,
 };
 use crate::editor::picking::{
     BVH_TRIANGLE_THRESHOLD, PickInstance, PickMesh, PickRay, marquee_select, pick_sorted,
@@ -268,7 +268,7 @@ fn build_rich_dual_scope_document(id: PresetId, now_unix: u64) -> PresetDocument
 }
 
 fn verify_shopping_exports(doc: &PresetDocument) {
-    let int_list = build_shopping_list(doc, ZoneScope::Interior);
+    let int_list = build_shopping_list(doc, ZoneScope::Interior, None);
     assert_eq!(int_list.scope, ZoneScope::Interior);
     assert!(
         int_list
@@ -277,24 +277,16 @@ fn verify_shopping_exports(doc: &PresetDocument) {
             .any(|r| r.catalog_id == 140 && r.count == 2)
     );
     assert!(int_list.stains.get(&31).copied().unwrap_or(0) >= 2);
-    let int_csv = export_shopping_csv(
+    let int_txt = export_shopping_text_table(
         &int_list,
-        |cat, _| format!("Indoor, Item #{cat}"),
-        |s| format!("Stain \"{s}\""),
-    );
-    assert!(int_csv.starts_with("kind,id,item_id,stain_id,name,stain_name,count\n"));
-    assert!(int_csv.contains("\"Indoor, Item #140\""));
-    assert!(int_csv.contains("\"Stain \"\"31\"\"\""));
-    assert!(int_csv.contains("dye,31,0,31,"));
-    let int_md = export_shopping_markdown(
-        &int_list,
-        |cat, _| format!("Indoor #{cat}"),
+        |_, cat, _| format!("Indoor #{cat}"),
         |s| format!("Dye {s}"),
     );
-    assert!(int_md.contains("Shopping List (Interior)"));
-    assert!(int_md.contains("| Indoor #140 | Dye 31 | 2 |"));
+    assert!(int_txt.contains("Shopping List (Interior)"));
+    assert!(int_txt.contains("Indoor #140"));
+    assert!(int_txt.contains("Dye 31"));
 
-    let ext_list = build_shopping_list(doc, ZoneScope::Exterior);
+    let ext_list = build_shopping_list(doc, ZoneScope::Exterior, None);
     assert_eq!(ext_list.scope, ZoneScope::Exterior);
     assert_eq!(ext_list.items.len(), 2);
     assert!(
@@ -310,22 +302,17 @@ fn verify_shopping_exports(doc: &PresetDocument) {
             .any(|r| r.catalog_id == 98 && r.stain == 0 && r.count == 1)
     );
     assert_eq!(ext_list.stains.get(&73), Some(&2));
-    let ext_csv = export_shopping_csv(
+    let ext_tc = teamcraft_import_url(&ext_list, None).unwrap();
+    assert!(ext_tc.starts_with("https://ffxivteamcraft.com/import/"));
+    let ext_txt = export_shopping_text_table(
         &ext_list,
-        |cat, _| format!("Yard #{cat}"),
+        |_, cat, _| format!("Yard #{cat}"),
         |s| format!("YardDye {s}"),
     );
-    assert!(ext_csv.contains("furniture,51,30051,73,Yard #51,YardDye 73,2"));
-    assert!(ext_csv.contains("furniture,98,30098,0,Yard #98,YardDye 0,1"));
-    assert!(ext_csv.contains("dye,73,0,73,YardDye 73,YardDye 73,2"));
-    let ext_md = export_shopping_markdown(
-        &ext_list,
-        |cat, _| format!("Yard #{cat}"),
-        |s| format!("YardDye {s}"),
-    );
-    assert!(ext_md.contains("Shopping List (Exterior)"));
-    assert!(ext_md.contains("| Yard #51 | YardDye 73 | 2 |"));
-    assert!(ext_md.contains("| Yard #98 | - | 1 |"));
+    assert!(ext_txt.contains("Shopping List (Exterior)"));
+    assert!(ext_txt.contains("Yard #51"));
+    assert!(ext_txt.contains("YardDye 73"));
+    assert!(ext_txt.contains("Yard #98"));
 
     let encoded = NativeMprismCodec.encode(doc).unwrap();
     let decoded = NativeMprismCodec.decode(&encoded).unwrap();
