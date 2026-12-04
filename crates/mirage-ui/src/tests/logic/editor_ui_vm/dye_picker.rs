@@ -117,7 +117,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
         assert!(
             !texts
                 .iter()
-                .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+                .any(|(t, _, _)| t == "염색 안 함" || t == "No Color")
         );
     }
 
@@ -153,10 +153,10 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     let (popup_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
     let popup_texts = collect_rendered_texts(&popup_shapes);
     assert!(
-        popup_texts.iter().any(|(t, _, _)| t == "염색 없음")
+        popup_texts.iter().any(|(t, _, _)| t == "염색 안 함")
             && !popup_texts
                 .iter()
-                .any(|(t, _, _)| t.contains("염색 없음 (0)")),
+                .any(|(t, _, _)| t.contains("염색 안 함 (0)")),
         "left-clicking inline dye square must open dye palette popover"
     );
 
@@ -176,7 +176,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
         )]
     );
 
-    // Interior Window/Door rows also use inline square dye swatches (single row, no "염색 없음" row).
+    // Interior Window/Door rows also use inline square dye swatches (single row, no "염색 안 함" row).
     session.document.shell.active_scope = ZoneScope::Interior;
     session.document.interior.fixtures.window_style = 301;
     session.document.interior.fixtures.window_stain = 1;
@@ -190,7 +190,7 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     assert!(
         !int_texts
             .iter()
-            .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+            .any(|(t, _, _)| t == "염색 안 함" || t == "No Color")
     );
     let win_label_rect = int_texts
         .iter()
@@ -253,11 +253,11 @@ fn stain_zero_uses_ui_language_label_even_when_catalog_has_english_no_color() {
     });
     assert_eq!(
         stain_display_name_for(UiLanguage::Ko, 0, Some(&catalog)),
-        "염색 없음"
+        "염색 안 함"
     );
     assert_eq!(
         stain_display_name_for(UiLanguage::En, 0, Some(&catalog)),
-        "No Dye"
+        "No Color"
     );
     assert_eq!(
         stain_display_name_for(UiLanguage::Ja, 0, Some(&catalog)),
@@ -302,7 +302,7 @@ fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
     let trigger_pos = f0
         .texts
         .iter()
-        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .find(|(t, r, _)| t == "염색 안 함" && insp_rect.contains(r.center()))
         .map(|(_, r, _)| r.center())
         .expect("inspector dye trigger");
 
@@ -319,7 +319,9 @@ fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
         "flyout should appear to the left of inspector: search={search_rect:?}, insp={insp_rect:?}"
     );
     assert!(
-        !f2.texts.iter().any(|(t, _, _)| t.contains("염색 없음 (0)")),
+        !f2.texts
+            .iter()
+            .any(|(t, _, _)| t.contains("염색 안 함 (0)")),
         "reset button should not show (0)"
     );
 
@@ -450,7 +452,7 @@ fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
     let trigger_pos = f0
         .texts
         .iter()
-        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .find(|(t, r, _)| t == "염색 안 함" && insp_rect.contains(r.center()))
         .map(|(_, r, _)| r.center())
         .expect("inspector dye trigger");
 

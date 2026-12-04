@@ -826,7 +826,7 @@ fn quick_no_assets_left_rail_presets_button_and_card_double_click_open() {
             let s = text.galley.text();
             if s.contains("Second Preset") {
                 card_top_y = Some(text.visual_bounding_rect().bottom());
-            } else if s.contains("안개빛 마을")
+            } else if s.contains("안갯빛 마을")
                 && let Some(top_y) = card_top_y
                 && text.visual_bounding_rect().top() >= top_y
             {

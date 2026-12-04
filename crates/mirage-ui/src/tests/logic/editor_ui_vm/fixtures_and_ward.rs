@@ -128,7 +128,7 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     let texts = collect_rendered_texts(&shapes);
     let active_united_heading = texts
         .iter()
-        .find(|(t, _, _)| t.contains("적용 중인 일체형 외벽"))
+        .find(|(t, _, _)| t.contains("적용 중인 일체형 외장재"))
         .map(|(_, r, _)| *r)
         .expect("right card heading rendered");
     let left_col_plot = texts
@@ -143,11 +143,15 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(
         !texts
             .iter()
-            .any(|(t, _, _)| t.contains("일체형 외벽 프리셋")),
+            .any(|(t, _, _)| t.contains("일체형 외장재 프리셋")),
         "duplicate left-column united preset picker must be omitted while united exterior is active"
     );
     assert!(texts.iter().any(|(t, _, _)| t.contains("카페 외벽 (대형)")));
-    assert!(texts.iter().any(|(t, _, _)| t.contains("일체형 외벽 잠금")));
+    assert!(
+        texts
+            .iter()
+            .any(|(t, _, _)| t.contains("일체형 외장재 잠금"))
+    );
     assert!(
         !texts.iter().any(|(t, _, _)| t.contains("기본 요소")
             || t.contains("추가 요소")
@@ -180,7 +184,7 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     let restored_texts = collect_rendered_texts(&restored_shapes);
     let picker_lbl_rect_restored = restored_texts
         .iter()
-        .find(|(t, _, _)| t.contains("일체형 외벽 프리셋"))
+        .find(|(t, _, _)| t.contains("일체형 외장재 프리셋"))
         .map(|(_, r, _)| *r)
         .expect("restored left column united preset label rendered");
     assert!(
@@ -207,7 +211,7 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(
         !restored_texts
             .iter()
-            .any(|(t, _, _)| t == "No Color" || t == "염색 없음"),
+            .any(|(t, _, _)| t == "No Color" || t == "염색 안 함"),
         "inline square dye swatch replaces full-width second-line dye trigger rows"
     );
 }

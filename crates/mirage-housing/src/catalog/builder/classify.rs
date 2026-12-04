@@ -116,7 +116,7 @@ pub(super) fn exterior_kind_from_category(category: u8) -> Option<FixtureSlotKin
 
 pub(super) fn no_color_label(lang: ExhLang) -> &'static str {
     match lang {
-        ExhLang::Ko => "염색 없음",
+        ExhLang::Ko => "염색 안 함",
         ExhLang::Ja => "染色なし",
         ExhLang::De => "Ungefärbt",
         ExhLang::Fr => "Sans teinture",

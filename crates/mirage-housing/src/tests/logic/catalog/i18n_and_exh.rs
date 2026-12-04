@@ -202,7 +202,7 @@ fn ui_and_game_language_win32_lang_id_mapping() {
         [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja]
     );
     let meta = [
-        (UiLanguage::Ko, "ko", "한국어", "안개빛 마을"),
+        (UiLanguage::Ko, "ko", "한국어", "안갯빛 마을"),
         (UiLanguage::En, "en", "English", "Mist"),
         (UiLanguage::Ja, "ja", "日本語", "ミスト・ヴィレッジ"),
     ];
@@ -329,7 +329,7 @@ fn i18n_shared_lookup_labels_cover_all_languages_and_variants() {
 
     assert_eq!(
         district_label(UiLanguage::Ko, HousingDistrict::Mist),
-        "안개빛 마을"
+        "안갯빛 마을"
     );
     assert_eq!(
         district_label(UiLanguage::En, HousingDistrict::Mist),

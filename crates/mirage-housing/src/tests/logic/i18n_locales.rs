@@ -354,7 +354,7 @@ fn quick_no_assets_i18n_external_override_and_community_language() {
         UiLanguage::En.tf("district.mist", &[("unused", "1")]),
         "Mist"
     );
-    assert_eq!(UiLanguage::Ko.tf("district.mist", &[]), "안개빛 마을");
+    assert_eq!(UiLanguage::Ko.tf("district.mist", &[]), "안갯빛 마을");
 
     // Serde roundtrip for built-in, external (case-insensitive), unknown fallback, and AppSettings.
     with_test_store(store, |_| {

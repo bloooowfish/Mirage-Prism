@@ -640,10 +640,10 @@ fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
 
     let _ = session.switch_active_scope(ZoneScope::Interior);
     for (id, expected) in [
-        (id_wall, "#38123 · 벽걸이"),
-        (id_floor, "#10011 · 일반 가구"),
-        (id_tabletop, "#28456 · 탁상 소품"),
-        (id_rug, "#28789 · 깔개"),
+        (id_wall, "#38123 · 가구(벽걸이)"),
+        (id_floor, "#10011 · 가구"),
+        (id_tabletop, "#28456 · 가구(탁상)"),
+        (id_rug, "#28789 · 가구(깔개)"),
     ] {
         session.select(&[id], SelectionMode::Replace, true);
         let (_, texts) = run_single_inspector_pass(
@@ -674,8 +674,8 @@ fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
         Vec::new(),
     );
     assert!(
-        texts.iter().any(|(t, _, _)| t == "#29001 · 정원용품"),
-        "expected outdoor caption `#29001 · 정원용품`, got {:?}",
+        texts.iter().any(|(t, _, _)| t == "#29001 · 조경물"),
+        "expected outdoor caption `#29001 · 조경물`, got {:?}",
         texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
     );
 }

@@ -423,8 +423,8 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                     UiLanguage::Ja => "初期設定",
                 };
                 let no_dye_label = match lang {
-                    UiLanguage::Ko => "염색 없음",
-                    UiLanguage::En | UiLanguage::External(_) => "No Dye",
+                    UiLanguage::Ko => "염색 안 함",
+                    UiLanguage::En | UiLanguage::External(_) => "No Color",
                     UiLanguage::Ja => "染色なし",
                 };
                 let texts = collect_rendered_texts(&last_shapes);
