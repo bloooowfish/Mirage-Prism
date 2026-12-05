@@ -1,20 +1,21 @@
 mod bind_cache;
 mod cb_slots;
 pub(crate) mod compile;
+mod group;
 mod instance_pack;
 mod opaque_forward;
 mod prepass;
 mod transparent_sort;
 mod water_lightshaft;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use anyhow::Result;
 use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use self::compile::{PreparedBatchCompileSpec, compile_prepared_batch};
-use super::culling::transform_aabb;
+use self::group::{GroupedSceneItems, RawBatchKey, group_scene_draw_items};
 use super::types::{BatchInstance, PreparedBatch};
 use crate::assets::GameAssets;
 use crate::renderer::gpu_cache::{GpuCache, SceneAssetPrefetch};
@@ -26,6 +27,8 @@ pub(crate) use bind_cache::{apply_cb_stage_bindings, bind_vertex_buffers_raw, wi
 #[cfg(test)]
 pub(crate) use cb_slots::{CbBindOp, next_cb_bind_op};
 pub(crate) use cb_slots::{CbSlotState, CbStageBindings};
+#[cfg(test)]
+pub(crate) use group::KeyGrouper;
 pub(super) use transparent_sort::TransparentScratch;
 pub(crate) use water_lightshaft::{
     WaterCausticsDrawArgs, WaterSsrDrawArgs, WaterVisibleSet, draw_water_caustics_geometry,
@@ -78,13 +81,6 @@ fn instance_needs_dither(inst: &BatchInstance, scene_diag: f32) -> bool {
     inst.clip_distance - fade_band <= scene_diag + 4.0
 }
 
-type RawBatchKey = (String, String, usize);
-
-struct GroupedSceneItems {
-    grouped: BTreeMap<RawBatchKey, Vec<BatchInstance>>,
-    default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>>,
-}
-
 /// Per-scene inputs of [`build_prepared_batches`] besides the device and caches.
 pub(crate) struct BatchBuildInputs<'a> {
     /// Water reflection and caustics VS bytecode, for input layouts.
@@ -100,102 +96,6 @@ pub(crate) struct PreparedBatchBuild {
     pub batches: Vec<PreparedBatch>,
     pub total_triangles: usize,
     pub timings: BatchLoadBreakdown,
-}
-
-fn group_scene_draw_items(
-    device: &ID3D11Device,
-    assets: &mut GameAssets,
-    gpu: &mut GpuCache,
-    scene: &Scene,
-    collect_meta: bool,
-    timings: &mut BatchLoadBreakdown,
-) -> Result<GroupedSceneItems> {
-    let mut clock = StageClock::start();
-    gpu.prefetch_scene_models(device, assets, &scene.prefetch_manifest.mdls)?;
-    timings.models_ms += clock.lap();
-    assets.clear_mdl_staging();
-    let mut grouped: BTreeMap<RawBatchKey, Vec<BatchInstance>> = BTreeMap::new();
-    let mut default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>> = HashMap::new();
-    for (path, raw) in &scene.procedural_models {
-        gpu.insert_procedural_model(device, path, raw)?;
-    }
-    for item in &scene.draw_items {
-        let model = gpu.get_or_load_model(device, assets, &item.mdl_path)?;
-        let mesh_metas: Vec<(usize, u16)> = model
-            .meshes
-            .iter()
-            .enumerate()
-            .map(|(mi, m)| (mi, m.material_index))
-            .collect();
-        let meta = scene.mdl_meta(&item.mdl_path);
-        let local_bounds = if let Some(m) = meta
-            && m.bounds_min.is_finite()
-            && m.bounds_max.is_finite()
-            && (m.bounds_max - m.bounds_min).length_squared() >= 1e-4
-        {
-            Some((m.bounds_min, m.bounds_max))
-        } else {
-            None
-        };
-        let (aabb_min, aabb_max, always_visible) = if let Some((lmin, lmax)) = local_bounds {
-            let (bmin, bmax) = transform_aabb(lmin, lmax, item.world, 0.15);
-            (bmin, bmax, !bmin.is_finite() || !bmax.is_finite())
-        } else {
-            (Vec3::splat(-10000.0), Vec3::splat(10000.0), true)
-        };
-        for (mi, mat_idx) in mesh_metas {
-            let Some(mtrl_path) = scene.resolved_material_path(item, usize::from(mat_idx)) else {
-                continue;
-            };
-            if mtrl_path.is_empty() {
-                continue;
-            }
-            let key = (mtrl_path, item.mdl_path.clone(), mi);
-            if collect_meta {
-                default_stains
-                    .entry(key.clone())
-                    .or_default()
-                    .push(item.default_stain_linear);
-            }
-            grouped.entry(key).or_default().push(BatchInstance {
-                world: item.world,
-                prev_world: item.world,
-                root_world: item.root_world,
-                stain_linear: item.stain_linear,
-                is_furniture: item.is_furniture,
-                receives_room_brightness: item.receives_room_brightness,
-                owner_furniture_id: item.owner_furniture_id,
-                owner: item.owner,
-                is_chandelier: item.is_chandelier,
-                cast_dir_shadow: item.cast_dir_shadow,
-                cast_omni_shadow: item.cast_omni_shadow,
-                clip_distance: item.clip_distance,
-                emissive_enabled: item.emissive_enabled,
-                base_emissive_enabled: item.emissive_enabled,
-                object_behavior: item.object_behavior.clone(),
-                shaft_light: item.shaft_light,
-                obset_emissive_weight: 1.0,
-                emissive_override: item.emissive_override,
-                base_visible: item.base_visible,
-                editor_hidden: item.editor_hidden,
-                shadow_dynamic: false,
-                visible: item.visible && !item.editor_hidden,
-                local_bounds,
-                aabb_min,
-                aabb_max,
-                always_visible,
-                is_animated: !item.anim_chain.is_empty(),
-                anim_list_slot: None,
-                anim_seed: item.anim_seed,
-                anim_chain: item.anim_chain.clone(),
-            });
-        }
-    }
-    timings.group_ms += clock.lap();
-    Ok(GroupedSceneItems {
-        grouped,
-        default_stains,
-    })
 }
 
 fn push_initial_batch_meta(

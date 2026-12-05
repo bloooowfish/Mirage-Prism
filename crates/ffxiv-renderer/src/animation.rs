@@ -1,4 +1,5 @@
 use super::*;
+use crate::renderer::types::BatchInstance;
 
 pub(crate) fn collect_animated_indices_and_tag(
     batches: &mut [PreparedBatch],
@@ -28,6 +29,45 @@ pub(crate) fn collect_animated_indices_and_tag(
         .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
         .collect();
     (animated_batch_instances, animated_batches, animated_lights)
+}
+
+/// Fields of [`eval_anim_chain`]'s result that instance animation reads.
+struct InstanceChainEval {
+    world: Mat4,
+    emissive: bool,
+    color_override: Option<[f32; 4]>,
+    visible: bool,
+}
+
+/// Evaluates `inst`'s animation chain. An empty chain (object-behavior-only instances) yields
+/// exactly what [`eval_anim_chain`] returns for it, without the call.
+fn eval_instance_chain(inst: &BatchInstance, time_sec: f32, eorzea_hour: f32) -> InstanceChainEval {
+    if inst.anim_chain.is_empty() {
+        return InstanceChainEval {
+            world: inst.root_world,
+            emissive: inst.base_emissive_enabled,
+            color_override: None,
+            visible: true,
+        };
+    }
+    let ev = eval_anim_chain(
+        inst.root_world,
+        &inst.anim_chain,
+        AnimEvalContext {
+            time_sec,
+            eorzea_hour,
+            seed: inst.anim_seed,
+        },
+        inst.base_emissive_enabled,
+        true,
+        true,
+    );
+    InstanceChainEval {
+        world: ev.world,
+        emissive: ev.emissive,
+        color_override: ev.color_override,
+        visible: ev.visible,
+    }
 }
 
 impl SceneGpuData {
@@ -75,18 +115,7 @@ impl SceneGpuData {
             let old_world = inst.world;
             let old_vis = inst.visible;
             let old_bounds = (inst.aabb_min, inst.aabb_max);
-            let ev = eval_anim_chain(
-                inst.root_world,
-                &inst.anim_chain,
-                AnimEvalContext {
-                    time_sec: t,
-                    eorzea_hour,
-                    seed: inst.anim_seed,
-                },
-                inst.base_emissive_enabled,
-                true,
-                true,
-            );
+            let ev = eval_instance_chain(inst, t, eorzea_hour);
             inst.prev_world = if reset_vel || first_eval {
                 ev.world
             } else {
@@ -108,7 +137,11 @@ impl SceneGpuData {
                     any_dir_shadow_motion = true;
                 }
             }
-            if let Some((lmin, lmax)) = inst.local_bounds {
+            // Bounds are a function of `world` alone and every writer keeps them in sync, so an
+            // unchanged matrix (behavior-only and paused parts: ~45% outdoors) keeps its bounds.
+            if let Some((lmin, lmax)) = inst.local_bounds
+                && old_world != ev.world
+            {
                 let (mut bmin, mut bmax) = transform_aabb(lmin, lmax, ev.world, 0.15);
                 if is_lightshaft {
                     bmin -= Vec3::splat(4.5);

@@ -5,6 +5,7 @@ pub(crate) mod core_regressions;
 mod decal_budget_policy;
 mod dxbc;
 mod environment;
+mod key_grouper;
 mod lighting;
 mod row_min;
 mod vfx;
