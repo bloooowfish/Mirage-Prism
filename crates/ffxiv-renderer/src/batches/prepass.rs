@@ -277,6 +277,7 @@ impl Renderer {
         if can_use_ring {
             let ring_buf = self.scratch.cb_instancing_ring.as_ref().unwrap();
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            crate::renderer::profiler::note_dynamic_upload();
             // SAFETY: `ring_buf` is a dynamic CB of `INSTANCE_RING_MAX_CONSTANTS * 16` bytes;
             // write-discard mapping stays valid until `Unmap` below and `needed_consts` fits inside.
             unsafe {
@@ -479,6 +480,7 @@ impl Renderer {
 
         let ring_buf = self.scratch.cb_prev_instancing_ring.as_ref().unwrap();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        crate::renderer::profiler::note_dynamic_upload();
         // SAFETY: `ring_buf` is a dynamic CB of `PREV_INSTANCE_RING_MAX_CONSTANTS * 16` bytes;
         // `needed_consts` fits inside and mapping stays valid until `Unmap` below.
         unsafe {

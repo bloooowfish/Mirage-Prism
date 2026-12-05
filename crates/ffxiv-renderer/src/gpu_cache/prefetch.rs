@@ -10,6 +10,7 @@ use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{NodePass, ShpkPackage};
 use crate::assets::{GameAssets, SqPackLocation, global_worker_pool, normalize_path};
 use crate::renderer::d3d_helpers::{create_ps_from_bc, create_vs_from_bc};
+use crate::renderer::profiler::{BatchLoadBreakdown, ShpkLoadStats, StageClock};
 use crate::renderer::shaders::ShaderCache;
 
 use super::material_select::{select_material_passes, shpk_full_path};
@@ -129,9 +130,13 @@ fn prefetch_mtrl_files(
     Ok(out)
 }
 
+/// One worker's `.shpk` result: original index, path, parsed package, and (bytes, read ms, parse ms).
+type LoadedShpk = (usize, String, Result<ShpkPackage>, (u64, f64, f64));
+
 fn prefetch_shpk_files(
     fast: &Arc<crate::assets::FastSqPack>,
     unique_shpks: Vec<String>,
+    stats: &mut ShpkLoadStats,
 ) -> Result<Vec<(String, ShpkPackage)>> {
     if unique_shpks.is_empty() {
         return Ok(Vec::new());
@@ -146,27 +151,31 @@ fn prefetch_shpk_files(
         .collect();
     sort_jobs_by_sqpack_loc(&mut jobs);
     let fast_ref = Arc::clone(fast);
-    let mut loaded: Vec<(usize, String, Result<ShpkPackage>)> =
-        global_worker_pool().map_chunks(jobs, move |chunk, pool| {
-            chunk
-                .into_iter()
-                .map(|(orig_idx, path, loc)| {
-                    let res = match loc {
-                        Some(loc) => fast_ref
-                            .read_location(&loc, pool)
-                            .with_context(|| format!("Reading ShPk {path}")),
-                        None => fast_ref
-                            .read_with_pool(&normalize_path(&path), pool)
-                            .with_context(|| format!("Reading ShPk {path}")),
-                    }
-                    .and_then(|bytes| ShpkPackage::parse_shared(&path, Arc::from(bytes)));
-                    (orig_idx, path, res)
-                })
-                .collect()
-        });
-    loaded.sort_by_key(|(idx, _, _)| *idx);
+    let mut loaded: Vec<LoadedShpk> = global_worker_pool().map_chunks(jobs, move |chunk, pool| {
+        chunk
+            .into_iter()
+            .map(|(orig_idx, path, loc)| {
+                let mut clock = StageClock::start();
+                let read = match loc {
+                    Some(loc) => fast_ref
+                        .read_location(&loc, pool)
+                        .with_context(|| format!("Reading ShPk {path}")),
+                    None => fast_ref
+                        .read_with_pool(&normalize_path(&path), pool)
+                        .with_context(|| format!("Reading ShPk {path}")),
+                };
+                let read_ms = clock.lap();
+                let bytes = read.as_ref().map_or(0, |b| b.len() as u64);
+                let res = read.and_then(|b| ShpkPackage::parse_shared(&path, Arc::from(b)));
+                let parse_ms = clock.lap();
+                (orig_idx, path, res, (bytes, read_ms, parse_ms))
+            })
+            .collect()
+    });
+    loaded.sort_by_key(|(idx, ..)| *idx);
     let mut out = Vec::with_capacity(loaded.len());
-    for (_, path, res) in loaded {
+    for (_, path, res, (bytes, read_ms, parse_ms)) in loaded {
+        stats.record(&path, bytes, read_ms, parse_ms);
         out.push((path, res?));
     }
     Ok(out)
@@ -370,10 +379,12 @@ impl GpuCache {
         assets: &GameAssets,
         shaders: &mut ShaderCache,
         manifest: &[crate::scene::SceneMtrlManifestEntry],
+        timings: &mut BatchLoadBreakdown,
     ) -> Result<()> {
         if manifest.is_empty() {
             return Ok(());
         }
+        let mut clock = StageClock::start();
         let fast = assets.fast_sqpack();
 
         let unique_mtrls: Vec<String> = manifest
@@ -386,6 +397,7 @@ impl GpuCache {
         for (path, mtrl) in prefetch_mtrl_files(&fast, unique_mtrls)? {
             self.prefetched_mtrls.insert(path, mtrl);
         }
+        timings.mtrl_ms += clock.lap();
 
         let unique_shpks: Vec<String> = self
             .prefetched_mtrls
@@ -395,9 +407,10 @@ impl GpuCache {
             .into_iter()
             .filter(|p| !shaders.has_shpk(p))
             .collect();
-        for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks)? {
+        for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks, &mut timings.shpk)? {
             shaders.insert_shpk(path, pkg);
         }
+        timings.shpk_ms += clock.lap();
 
         let mut targets = MaterialPrefetchTargets::default();
         for entry in manifest {
@@ -450,6 +463,7 @@ impl GpuCache {
         let tex_paths: Vec<String> = targets.texs.into_iter().collect();
 
         let created_shaders = create_stage_shaders_batch(device, shaders, vs_jobs, ps_jobs)?;
+        timings.shaders_ms += clock.lap();
         self.prefetch_textures(device, assets, &tex_paths)?;
 
         for stage in created_shaders {
@@ -462,6 +476,7 @@ impl GpuCache {
                 }
             }
         }
+        timings.textures_ms += clock.lap();
         Ok(())
     }
 
@@ -471,7 +486,8 @@ impl GpuCache {
         assets: &GameAssets,
         shaders: &mut ShaderCache,
         manifest: &[crate::scene::SceneMtrlManifestEntry],
+        timings: &mut BatchLoadBreakdown,
     ) -> Result<()> {
-        self.prefetch_scene_materials(device, assets, shaders, manifest)
+        self.prefetch_scene_materials(device, assets, shaders, manifest, timings)
     }
 }

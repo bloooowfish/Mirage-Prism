@@ -110,6 +110,9 @@ pub(crate) fn run_headless(
     let camera = default_camera(args);
     let (assets_ms, scene_ms) =
         print_scene_summary(&scene, options.atmosphere.weather_id, t_assets, t_scene);
+    if args.window.profile_passes {
+        scene.build_profile.print_report(scene_ms);
+    }
 
     if let Some(bench_frames) = args.window.benchmark {
         let frames = bench_frames.max(1);

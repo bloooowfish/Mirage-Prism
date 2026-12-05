@@ -116,6 +116,7 @@ impl PostEffectPipeline {
                 half::f16::from_f32(adapted).to_bits(),
                 half::f16::from_f32(1.0).to_bits(),
             ];
+            crate::renderer::profiler::note_dynamic_upload();
             // SAFETY: The four half-float channels supply eight readable bytes for the single RGBA16F texel.
             unsafe {
                 ctx.UpdateSubresource(

@@ -80,7 +80,7 @@ pub(in crate::dynamic_scene) fn replace_scene(
             .as_mut()
             .expect("dynamic_scene active");
         let mut meta = Vec::new();
-        let (batches, _total_tris) = build_prepared_batches(
+        let build = build_prepared_batches(
             &device,
             assets,
             &mut renderer.shaders,
@@ -90,7 +90,7 @@ pub(in crate::dynamic_scene) fn replace_scene(
             Some(&mut meta),
         )?;
         let gobos = load_light_gobos(&device, assets, &mut rt.gpu, &scene);
-        (batches, meta, gobos)
+        (build.batches, meta, gobos)
     };
 
     let (animated_batch_instances, animated_batches, animated_lights) =

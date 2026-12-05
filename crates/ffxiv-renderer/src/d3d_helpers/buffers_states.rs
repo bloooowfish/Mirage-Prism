@@ -63,6 +63,7 @@ pub fn update_dynamic_buffer(
     data: &[u8],
 ) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    crate::renderer::profiler::note_dynamic_upload();
     // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;

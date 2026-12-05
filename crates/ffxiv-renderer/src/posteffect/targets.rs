@@ -88,6 +88,7 @@ pub(super) fn update_a8_lut(
     lut: &[u8; 256],
 ) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    crate::renderer::profiler::note_dynamic_upload();
     // SAFETY: The mapped 256x1 A8 destination fits the entire 256-byte LUT and is distinct from its source.
     unsafe {
         ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
@@ -248,6 +249,7 @@ pub(super) fn update_fog_lut(
         ];
     }
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    crate::renderer::profiler::note_dynamic_upload();
     // SAFETY: The mapped 256x1 RGBA16F texture holds 256 eight-byte texels, the size copied from rows.
     unsafe {
         ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;

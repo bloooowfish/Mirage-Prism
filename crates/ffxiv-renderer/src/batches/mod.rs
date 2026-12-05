@@ -17,6 +17,7 @@ use super::culling::transform_aabb;
 use super::types::{BatchInstance, PreparedBatch};
 use crate::assets::GameAssets;
 use crate::renderer::gpu_cache::GpuCache;
+use crate::renderer::profiler::{BatchLoadBreakdown, StageClock};
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::Scene;
 
@@ -78,14 +79,24 @@ struct GroupedSceneItems {
     default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>>,
 }
 
+/// Output of [`build_prepared_batches`].
+pub(crate) struct PreparedBatchBuild {
+    pub batches: Vec<PreparedBatch>,
+    pub total_triangles: usize,
+    pub timings: BatchLoadBreakdown,
+}
+
 fn group_scene_draw_items(
     device: &ID3D11Device,
     assets: &mut GameAssets,
     gpu: &mut GpuCache,
     scene: &Scene,
     collect_meta: bool,
+    timings: &mut BatchLoadBreakdown,
 ) -> Result<GroupedSceneItems> {
+    let mut clock = StageClock::start();
     gpu.prefetch_scene_models(device, assets, &scene.prefetch_manifest.mdls)?;
+    timings.models_ms += clock.lap();
     assets.clear_mdl_staging();
     let mut grouped: BTreeMap<RawBatchKey, Vec<BatchInstance>> = BTreeMap::new();
     let mut default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>> = HashMap::new();
@@ -164,6 +175,7 @@ fn group_scene_draw_items(
             });
         }
     }
+    timings.group_ms += clock.lap();
     Ok(GroupedSceneItems {
         grouped,
         default_stains,
@@ -206,20 +218,28 @@ pub(super) fn build_prepared_batches(
     scene: &Scene,
     water_vs: (&[u8], &[u8]),
     mut meta_out: Option<&mut Vec<InitialBatchMeta>>,
-) -> Result<(Vec<PreparedBatch>, usize)> {
+) -> Result<PreparedBatchBuild> {
     let (water_refl_vs_bc, water_caustics_vs_bc) = water_vs;
     let collect_meta = meta_out.is_some();
+    let mut timings = BatchLoadBreakdown::default();
     let GroupedSceneItems {
         grouped,
         mut default_stains,
-    } = group_scene_draw_items(device, assets, gpu, scene, collect_meta)?;
+    } = group_scene_draw_items(device, assets, gpu, scene, collect_meta, &mut timings)?;
 
     let scene_diag = if scene.bounds_min.is_finite() && scene.bounds_max.is_finite() {
         (scene.bounds_max - scene.bounds_min).length()
     } else {
         f32::INFINITY
     };
-    gpu.ensure_scene_materials_prefetched(device, assets, shaders, &scene.prefetch_manifest.mtrls)?;
+    gpu.ensure_scene_materials_prefetched(
+        device,
+        assets,
+        shaders,
+        &scene.prefetch_manifest.mtrls,
+        &mut timings,
+    )?;
+    let mut compile_clock = StageClock::start();
     let mut ps_discard_cache: HashMap<(String, u32), bool> = HashMap::new();
     let mut mtrl_has_add_cache: HashMap<String, bool> = HashMap::new();
     let mut batches = Vec::with_capacity(grouped.len());
@@ -298,5 +318,10 @@ pub(super) fn build_prepared_batches(
         total_triangles += (index_count as usize / 3) * batch.instances.len();
         batches.push(batch);
     }
-    Ok((batches, total_triangles))
+    timings.compile_ms += compile_clock.lap();
+    Ok(PreparedBatchBuild {
+        batches,
+        total_triangles,
+        timings,
+    })
 }

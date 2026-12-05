@@ -11,6 +11,7 @@ use ffxiv_assets::diag;
 #[cfg(test)]
 mod tests;
 
+pub mod build_profile;
 pub mod builder;
 pub mod camera;
 pub mod capture_room;
@@ -403,6 +404,8 @@ pub struct Scene {
     pub mdl_meta_cache: HashMap<String, MdlQuickMeta>,
     pub procedural_models: HashMap<String, RawMdl>,
     pub prefetch_manifest: ScenePrefetchManifest,
+    /// Construction sub-stage timings (`--profile-passes`).
+    pub build_profile: build_profile::SceneBuildProfile,
 }
 
 #[derive(Clone, Debug)]

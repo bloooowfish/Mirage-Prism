@@ -33,6 +33,7 @@ use crate::housing_assets::npc::{
 };
 use crate::housing_assets::{HousingAssetTables, yard_sgb_path};
 use crate::model::{EstateData, FurnitureRow};
+use crate::scene::build_profile::{LapClock, SceneBuildProfile};
 use crate::scene::builder::{ChildControllerMask, InheritanceContext, NoopBuildHook, SceneBuilder};
 use crate::scene::character::assemble::resolve_enpc_appearance_and_timeline;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
@@ -185,16 +186,21 @@ pub fn build_estate(
     interior_overrides: &InteriorOverrides,
     sgb_state: u8,
 ) -> Result<Scene> {
+    let mut clock = LapClock::start();
+    let mut profile = SceneBuildProfile::default();
     let housing = HousingAssetTables::load(assets)?;
+    profile.push("housing tables (excel)", clock.lap());
     let estate_data: Option<EstateData> = if let Some(p) = db_path {
         Some(load_estate(p, land_ident)?)
     } else {
         None
     };
+    profile.push("estate db (sqlite)", clock.lap());
 
     let territory_id =
         resolve_estate_territory(territory_override, estate_data.as_ref().map(|e| &e.estate));
     let (bg_name, lgb_path, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, territory_id)?;
+    profile.push("territory lgb read+parse", clock.lap());
 
     let mut interior = estate_data
         .as_ref()
@@ -213,20 +219,29 @@ pub fn build_estate(
         .unwrap_or(true);
 
     let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
+    profile.push("zone environment (env/amb/weather)", clock.lap());
     let mut builder = SceneBuilder::new(assets);
     builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
+    profile.push("light clips", clock.lap());
     let mut territory_hook = InteriorTerritoryHook {
         housing: &housing,
         interior: &interior,
         sgb_state,
     };
+    let leaves_before = builder.leaf_timings();
     builder.load_territory_lgb(
         &lgb,
         &lgb_bytes,
         crate::scene::capture_room::EffectLayout::territory(env.is_indoor_housing),
         &mut territory_hook,
     )?;
+    profile.push_with_leaves(
+        "territory layers",
+        clock.lap(),
+        builder.leaf_timings().delta(leaves_before),
+    );
 
+    let leaves_before = builder.leaf_timings();
     let furn_count = if !empty_room {
         if let Some(ed) = &estate_data {
             load_furniture(&mut builder, &housing, &ed.furniture, sgb_state)?;
@@ -237,6 +252,12 @@ pub fn build_estate(
     } else {
         0
     };
+    profile.push_with_leaves(
+        "furniture",
+        clock.lap(),
+        builder.leaf_timings().delta(leaves_before),
+    );
+    builder.build_profile = profile;
 
     let summary = format!(
         "territory={} ({}) | shell+fixtures={} draws, furn={} items, lights={}",

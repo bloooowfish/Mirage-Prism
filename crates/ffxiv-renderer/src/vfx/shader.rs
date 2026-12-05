@@ -49,6 +49,7 @@ pub(super) fn upload_frame_cb(
     cb: &VfxFrameCb,
 ) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    crate::renderer::profiler::note_dynamic_upload();
     // SAFETY: WRITE_DISCARD maps the dynamic frame buffer sized for VfxFrameCb; the Pod source is disjoint and copied before Unmap.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
@@ -73,6 +74,7 @@ pub(super) fn upload_slice<T: Pod>(
         return Ok(());
     }
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    crate::renderer::profiler::note_dynamic_upload();
     // SAFETY: Callers pass the buffer capacity in elements of T; the capped Pod slice is disjoint from the writable mapping until Unmap.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;

@@ -200,7 +200,7 @@ impl SceneBuilder<'_> {
         match bg.collision_type {
             ModelCollisionType::Replace => {
                 if !bg.collision_asset_path.value.is_empty()
-                    && let Some(pcb) = self.assets.load_pcb(&bg.collision_asset_path.value)
+                    && let Some(pcb) = self.load_pcb_timed(&bg.collision_asset_path.value)
                 {
                     self.shell_collision.append_pcb_owned(
                         owner,
@@ -312,7 +312,7 @@ impl SceneBuilder<'_> {
             }
             TriggerBoxShape::Mesh => {
                 if !cb.collision_asset_path.value.is_empty()
-                    && let Some(pcb) = self.assets.load_pcb(&cb.collision_asset_path.value)
+                    && let Some(pcb) = self.load_pcb_timed(&cb.collision_asset_path.value)
                 {
                     self.shell_collision
                         .append_pcb_owned(owner, &pcb, world, mat_id, mat_mask);

@@ -498,6 +498,13 @@ impl Renderer {
             return Ok(());
         }
         self.collect_visible_local_lights(frame, use_bank1_filter);
+        if !use_bank1_filter
+            && let Some(profiler) = self.profiler.as_mut().filter(|p| p.is_recording())
+        {
+            profiler.note_local_lights(super::local_cull::local_light_path_stats(
+                &self.scratch.local_lights_scratch,
+            ));
+        }
         if self.scratch.local_lights_scratch.is_empty() {
             return Ok(());
         }

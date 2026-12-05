@@ -25,6 +25,7 @@ use crate::assets::env::{WeatherCatalog, ZoneEnvironment};
 use crate::assets::light_clip::LightClipTable;
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path};
+use crate::scene::build_profile::{SceneBuildProfile, SceneLeafTimings};
 use crate::scene::character::spec::CharacterSpawnSpec;
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::lighting::extract_light_post_color_flags;
@@ -124,12 +125,17 @@ pub struct SceneBuilder<'a> {
     pub shell_collision: ShellCollisionData,
     invisible_bg_parts: usize,
     pub light_clips: LightClipsRef<'a>,
+    /// Stages recorded by the caller (estate/input builders); `finish` appends its own stage.
+    pub build_profile: SceneBuildProfile,
+    leaf_timings: SceneLeafTimings,
 }
 
 impl<'a> SceneBuilder<'a> {
     pub fn new(assets: &'a mut GameAssets) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -164,6 +170,8 @@ impl<'a> SceneBuilder<'a> {
     ) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -199,6 +207,8 @@ impl<'a> SceneBuilder<'a> {
     ) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -295,6 +305,7 @@ impl<'a> SceneBuilder<'a> {
         env: ZoneEnvironment,
         summary: String,
     ) -> Scene {
+        let finish_started = Instant::now();
         let (bounds_min, bounds_max) = if self.bounds_min.x.is_finite() {
             (self.bounds_min, self.bounds_max)
         } else {
@@ -359,6 +370,11 @@ impl<'a> SceneBuilder<'a> {
             "Scene build completed");
         let mut shell_collision = self.shell_collision;
         shell_collision.refresh_bounds();
+        let mut build_profile = self.build_profile;
+        build_profile.push(
+            "finish (manifest+collision)",
+            finish_started.elapsed().as_secs_f64() * 1000.0,
+        );
         Scene {
             draw_items: self.draw_items,
             characters: self.characters,
@@ -384,6 +400,7 @@ impl<'a> SceneBuilder<'a> {
             mdl_meta_cache: self.mdl_meta_cache.into_owned(),
             procedural_models: self.procedural_models,
             prefetch_manifest,
+            build_profile,
         }
     }
 
@@ -637,6 +654,7 @@ impl<'a> SceneBuilder<'a> {
             placed_root,
         );
         if !self.sgb_cache.contains_key(&cache_key) {
+            let sgb_started = Instant::now();
             let bytes = self
                 .assets
                 .read_bytes(&sgb_path)
@@ -666,6 +684,7 @@ impl<'a> SceneBuilder<'a> {
                     member_overrides,
                 },
             );
+            self.leaf_timings.sgb.add_since(sgb_started);
         }
 
         // Remove briefly to satisfy borrow checker while recursing
@@ -742,10 +761,33 @@ impl<'a> SceneBuilder<'a> {
         res
     }
 
+    /// Cumulative leaf asset-load timings (snapshot before/after a stage and `delta` them).
+    #[must_use]
+    pub fn leaf_timings(&self) -> SceneLeafTimings {
+        self.leaf_timings
+    }
+
+    fn load_pcb_timed(
+        &mut self,
+        path: &str,
+    ) -> Option<std::sync::Arc<crate::assets::pcb::PcbMesh>> {
+        let started = Instant::now();
+        let pcb = self.assets.load_pcb(path);
+        self.leaf_timings.pcb.add_since(started);
+        pcb
+    }
+
     fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
         if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
             return Ok(Some(m.clone()));
         }
+        let started = Instant::now();
+        let meta = self.load_mdl_meta_uncached(mdl_path);
+        self.leaf_timings.mdl_meta.add_since(started);
+        meta
+    }
+
+    fn load_mdl_meta_uncached(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
         let Some(bytes) = self.assets.read_and_stage_mdl(mdl_path) else {
             return Ok(None);
         };

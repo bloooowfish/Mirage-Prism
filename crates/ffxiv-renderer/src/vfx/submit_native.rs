@@ -1,5 +1,6 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
+use crate::renderer::profiler::{VfxCpuStage, note_vfx_cpu_stage};
 use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
 use crate::renderer::vfx::submit_native::bindings::{
@@ -9,6 +10,7 @@ use crate::renderer::vfx::{VfxCullCtx, VfxCullItem, VfxRenderer, is_vfx_visible}
 use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
@@ -91,6 +93,7 @@ impl VfxRenderer {
         self.scratch.shape_verts_scratch.clear();
         self.scratch.powder_ranges_scratch.clear();
         self.scratch.shape_ranges_scratch.clear();
+        let plan_started = Instant::now();
         self.plan_models(pass);
         self.plan_quads(pass);
         self.decal_cmd_scratch.clear();
@@ -99,6 +102,7 @@ impl VfxRenderer {
                 pass.bucket_filter
                     .is_none_or(|bucket| self.decal_draws[cmd.dd_idx].render_bucket == bucket)
             }));
+        note_vfx_cpu_stage(VfxCpuStage::Plan, plan_started);
         if self.scratch.model_evals_scratch.is_empty()
             && self.scratch.powder_ranges_scratch.is_empty()
             && self.scratch.shape_ranges_scratch.is_empty()
@@ -107,7 +111,10 @@ impl VfxRenderer {
             return Ok(0);
         }
 
+        let upload_started = Instant::now();
         self.upload_native_frame(pass)?;
+        note_vfx_cpu_stage(VfxCpuStage::Upload, upload_started);
+        let submit_started = Instant::now();
         // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
         unsafe {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -123,6 +130,7 @@ impl VfxRenderer {
             ctx.PSSetShaderResources(0, Some(&empty_ps));
             ctx.OMSetDepthStencilState(ds_read_only, 0);
         }
+        note_vfx_cpu_stage(VfxCpuStage::Submit, submit_started);
         Ok(draws)
     }
     pub(super) fn plan_models(&mut self, pass: &VfxFrame) {

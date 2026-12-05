@@ -151,7 +151,7 @@ use self::d3d_helpers::{
     create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
-pub use self::profiler::LoadProfile;
+pub use self::profiler::{BatchLoadBreakdown, LoadProfile, LoadReportRow};
 use self::profiler::{LoadTimer, PassProfiler, ProfilePass};
 use self::types::SHADOW_MAP_SIZE;
 use crate::assets::GameAssets;
@@ -332,7 +332,11 @@ impl Renderer {
 
         let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let mut initial_meta = Vec::new();
-        let (mut batches, total_triangles) = self::batches::build_prepared_batches(
+        let self::batches::PreparedBatchBuild {
+            mut batches,
+            total_triangles,
+            timings: batch_timings,
+        } = self::batches::build_prepared_batches(
             &device,
             assets,
             &mut shaders,
@@ -347,6 +351,7 @@ impl Renderer {
         let (animated_batch_instances, animated_batches, animated_lights) =
             collect_animated_indices_and_tag(&mut batches, &scene.point_lights);
         load_timer.profile_mut().batches_ms = load_timer.lap();
+        load_timer.profile_mut().batches = batch_timings;
 
         let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
         let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
@@ -446,8 +451,10 @@ impl Renderer {
         assets: &mut GameAssets,
         specs: &[crate::scene::character::CharacterSpawnSpec],
     ) -> Result<Self> {
+        let started = std::time::Instant::now();
         let mut renderer = self.spawn_initial_characters(assets, specs)?;
         renderer.sync_dynamic_scene_initial_characters();
+        renderer.load_profile.characters_init_ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(renderer)
     }
 
