@@ -8,33 +8,10 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 use windows::core::Interface;
 
+use super::cb_slots::{CbBindOp, CbSlotState, CbStageBindings, UNKNOWN_PTR, next_cb_bind_op};
 use crate::renderer::Renderer;
 use crate::renderer::gpu_cache::{CbRole, SysTexRole, VsSrvRole};
 use crate::renderer::types::{PreparedBatch, RenderOptions};
-
-const UNKNOWN_PTR: usize = usize::MAX;
-
-/// Last binding of one constant-buffer slot: `num == 0` means a whole-buffer legacy binding.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CbSlotState {
-    ptr: usize,
-    first: u32,
-    num: u32,
-}
-
-impl CbSlotState {
-    pub(crate) const UNKNOWN: Self = Self {
-        ptr: UNKNOWN_PTR,
-        first: 0,
-        num: 0,
-    };
-}
-
-impl Default for CbSlotState {
-    fn default() -> Self {
-        Self::UNKNOWN
-    }
-}
 
 pub(super) struct PipelineBindCache {
     pub(super) rs_ptr: usize,
@@ -124,24 +101,6 @@ pub(crate) fn bind_vertex_buffers_raw(
     }
 }
 
-/// Desired constant buffers of one shader stage: `nums[slot] > 0` binds a D3D11.1 range,
-/// `0` the whole buffer (or nothing for a null pointer).
-pub(crate) struct CbStageBindings<const N: usize> {
-    pub(crate) raws: [*mut c_void; N],
-    pub(crate) firsts: [u32; N],
-    pub(crate) nums: [u32; N],
-    pub(crate) max_slot: usize,
-}
-
-impl<const N: usize> CbStageBindings<N> {
-    pub(crate) const EMPTY: Self = Self {
-        raws: [null_mut::<c_void>(); N],
-        firsts: [0u32; N],
-        nums: [0u32; N],
-        max_slot: 0,
-    };
-}
-
 pub(super) struct PsResourceBindings<'a> {
     pub(super) base_srvs: &'a [Option<ID3D11ShaderResourceView>; 16],
     pub(super) base_samps: &'a [Option<ID3D11SamplerState>; 16],
@@ -153,6 +112,10 @@ pub(super) struct PsResourceBindings<'a> {
 
 /// Applies `bindings`, skipping slots whose cached state already matches: ranges go one slot at
 /// a time through `*SetConstantBuffers1`, whole buffers in batched legacy calls.
+///
+/// Range slots need `ctx1`. Callers only build ranges when the D3D11.1 context exists; if it is
+/// missing anyway, those slots bind their whole buffer (see [`next_cb_bind_op`]) so the loop
+/// cannot stall on them.
 pub(crate) fn apply_cb_stage_bindings<const N: usize>(
     ctx: &ID3D11DeviceContext,
     ctx1: Option<&ID3D11DeviceContext1>,
@@ -160,72 +123,55 @@ pub(crate) fn apply_cb_stage_bindings<const N: usize>(
     bindings: &CbStageBindings<N>,
     cache_slots: &mut [CbSlotState; N],
 ) {
+    debug_assert!(
+        ctx1.is_some() || !bindings.has_ranges(),
+        "constant-buffer ranges requested without a D3D11.1 context"
+    );
     let mut slot = 0usize;
-    while slot < bindings.max_slot {
-        let desired = CbSlotState {
-            ptr: bindings.raws[slot] as usize,
-            first: bindings.firsts[slot],
-            num: bindings.nums[slot],
-        };
-        if cache_slots[slot] == desired {
-            slot += 1;
-            continue;
-        }
-        if desired.num > 0
-            && let Some(c1) = ctx1
-        {
-            cache_slots[slot] = desired;
-            let first = desired.first;
-            let num = desired.num;
-            // SAFETY: `bindings.raws[slot]` points to a live constant buffer retained by the
-            // caller, and `first`/`num` are 16-constant aligned D3D11.1 sub-ranges within bounds.
-            unsafe {
-                with_raw_com_slice::<ID3D11Buffer>(&bindings.raws[slot..=slot], |bufs| {
-                    if is_vs {
-                        c1.VSSetConstantBuffers1(
-                            slot as u32,
-                            1,
-                            Some(bufs.as_ptr()),
-                            Some(&first),
-                            Some(&num),
-                        );
-                    } else {
-                        c1.PSSetConstantBuffers1(
-                            slot as u32,
-                            1,
-                            Some(bufs.as_ptr()),
-                            Some(&first),
-                            Some(&num),
-                        );
-                    }
-                });
-            }
-            slot += 1;
-            continue;
-        }
-        let start = slot;
-        while slot < bindings.max_slot && bindings.nums[slot] == 0 {
-            let d = CbSlotState {
-                ptr: bindings.raws[slot] as usize,
-                first: 0,
-                num: 0,
-            };
-            if cache_slots[slot] == d {
-                break;
-            }
-            cache_slots[slot] = d;
-            slot += 1;
-        }
-        // SAFETY: Every non-null entry in `bindings.raws[start..slot]` is a live constant buffer
-        // borrowed from `self` or `batch` for the duration of this call.
-        unsafe {
-            with_raw_com_slice::<ID3D11Buffer>(&bindings.raws[start..slot], |bufs| {
-                if is_vs {
-                    ctx.VSSetConstantBuffers(start as u32, Some(bufs));
-                } else {
-                    ctx.PSSetConstantBuffers(start as u32, Some(bufs));
+    while let Some(op) = next_cb_bind_op(bindings, ctx1.is_some(), cache_slots, &mut slot) {
+        match (op, ctx1) {
+            (CbBindOp::Range(s), Some(c1)) => {
+                let first = bindings.firsts[s];
+                let num = bindings.nums[s];
+                // SAFETY: `bindings.raws[s]` points to a live constant buffer retained by the
+                // caller, and `first`/`num` are 16-constant aligned D3D11.1 sub-ranges within bounds.
+                unsafe {
+                    with_raw_com_slice::<ID3D11Buffer>(&bindings.raws[s..=s], |bufs| {
+                        if is_vs {
+                            c1.VSSetConstantBuffers1(
+                                s as u32,
+                                1,
+                                Some(bufs.as_ptr()),
+                                Some(&first),
+                                Some(&num),
+                            );
+                        } else {
+                            c1.PSSetConstantBuffers1(
+                                s as u32,
+                                1,
+                                Some(bufs.as_ptr()),
+                                Some(&first),
+                                Some(&num),
+                            );
+                        }
+                    });
                 }
-            });
+            }
+            // `next_cb_bind_op` only plans ranges when `ctx1` exists.
+            (CbBindOp::Range(_), None) => {}
+            (CbBindOp::Whole { start, end }, _) => {
+                // SAFETY: Every non-null entry in `bindings.raws[start..end]` is a live constant
+                // buffer borrowed from `self` or `batch` for the duration of this call.
+                unsafe {
+                    with_raw_com_slice::<ID3D11Buffer>(&bindings.raws[start..end], |bufs| {
+                        if is_vs {
+                            ctx.VSSetConstantBuffers(start as u32, Some(bufs));
+                        } else {
+                            ctx.PSSetConstantBuffers(start as u32, Some(bufs));
+                        }
+                    });
+                }
+            }
         }
     }
 }

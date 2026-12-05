@@ -680,4 +680,31 @@ mod tests {
                 .any(|r| r.label.starts_with("characters_init") && !r.nested)
         );
     }
+
+    #[test]
+    fn load_report_accounts_device_join_and_prefetch_wait() {
+        let profile = LoadProfile {
+            device_join_ms: 50.0,
+            device_create_ms: Some(140.0),
+            batches_ms: 30.0,
+            batches: BatchLoadBreakdown {
+                group_ms: 10.0,
+                prefetch_wait_ms: 20.0,
+                ..BatchLoadBreakdown::default()
+            },
+            gpu_init_total_ms: 100.0,
+            ..LoadProfile::default()
+        };
+        let rows = profile.report_rows(2.0, 20.0, 180.0);
+        // The join wait is a top-level stage; the off-thread creation time is not added.
+        let last = rows.last().copied().expect("rows");
+        assert_eq!(last.label, "unaccounted");
+        assert!((last.ms - 8.0).abs() < 1e-9);
+        assert!(rows.iter().any(|r| r.label.starts_with("device_join")
+            && !r.nested
+            && (r.ms - 50.0).abs() < 1e-9));
+        // The prefetch wait closes the gap between the batch total and its sub-stages.
+        let nested: f64 = rows.iter().filter(|r| r.nested).map(|r| r.ms).sum();
+        assert!((nested - profile.batches_ms).abs() < 1e-9);
+    }
 }

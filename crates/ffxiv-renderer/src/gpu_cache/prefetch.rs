@@ -274,7 +274,17 @@ impl GpuCache {
             }
         }
         self.staged_texture_bytes = prefetched.textures;
-        self.prefetched_apricot = prefetched.apricot;
+    }
+
+    /// Waits for the Apricot ShPks a scene prefetch parsed and keeps them for `VfxRenderer::new`
+    /// to take. Without a prefetch (or if it failed) VFX shaders load inline.
+    pub(crate) fn adopt_prefetched_apricot(
+        &mut self,
+        prefetch: Option<&super::SceneAssetPrefetch>,
+    ) {
+        if let Some(apricot) = prefetch.and_then(super::SceneAssetPrefetch::take_apricot) {
+            self.prefetched_apricot = apricot;
+        }
     }
 
     /// Hands over Apricot ShPks parsed by a scene prefetch (empty when there was none).

@@ -7,10 +7,15 @@
 //! joined and the renderer initializes, and the batch build adopts the results.
 //!
 //! Textures are read speculatively for every texture a material samples. Pass selection later
-//! picks the ones that are uploaded; unused bytes are dropped once the batches are built. The
-//! VFX Apricot packages are parsed the same way for scenes with VFX instances.
+//! picks the ones that are uploaded; unused bytes are dropped once the batches are built.
+//!
+//! The batch build only needs the decode after it has loaded models and grouped draw items, so it
+//! waits for it there ([`SceneAssetPrefetch::take`]) rather than before it starts. The VFX Apricot
+//! packages, needed later still by `VfxRenderer::new`, are parsed after the scene decode is handed
+//! over and collected separately ([`SceneAssetPrefetch::take_apricot`]).
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -32,13 +37,17 @@ pub(crate) struct PrefetchedSceneAssets {
     pub(crate) mtrls: Vec<(String, MtrlFile)>,
     pub(crate) shpks: Vec<PrefetchedShpk>,
     pub(crate) textures: HashMap<String, Vec<u8>>,
-    /// All Apricot (VFX) packages, parsed when the scene has VFX instances.
-    pub(crate) apricot: HashMap<String, ShpkPackage>,
 }
+
+/// Parsed Apricot (VFX) packages by path.
+pub(crate) type PrefetchedApricot = HashMap<String, ShpkPackage>;
 
 /// Background decode started right after `Scene::build` (see module docs).
 pub struct SceneAssetPrefetch {
-    handle: Mutex<Option<JoinHandle<PrefetchedSceneAssets>>>,
+    /// Scene decode, sent by the decode thread before it parses the Apricot packages.
+    scene: Mutex<Option<Receiver<PrefetchedSceneAssets>>>,
+    /// The decode thread; its result is the Apricot packages (empty for scenes without VFX).
+    apricot: Mutex<Option<JoinHandle<PrefetchedApricot>>>,
 }
 
 enum DecodeJob {
@@ -128,11 +137,7 @@ fn run_decode_job(
     }
 }
 
-fn decode_scene(
-    fast: &Arc<FastSqPack>,
-    mtrl_paths: Vec<String>,
-    with_apricot: bool,
-) -> PrefetchedSceneAssets {
+fn decode_scene(fast: &Arc<FastSqPack>, mtrl_paths: Vec<String>) -> PrefetchedSceneAssets {
     let mtrls = decode_mtrls(fast, mtrl_paths);
     let shpks: BTreeSet<String> = mtrls
         .iter()
@@ -149,12 +154,6 @@ fn decode_scene(
             textures
                 .into_iter()
                 .map(|p| (p.clone(), DecodeJob::Texture(p))),
-        )
-        .chain(
-            ALL_APRICOT_PATHS
-                .iter()
-                .filter(|_| with_apricot)
-                .map(|&p| (p.to_owned(), DecodeJob::Apricot(p.to_owned()))),
         )
         .collect();
     let jobs = located(fast, jobs);
@@ -175,12 +174,33 @@ fn decode_scene(
             Decoded::Texture(path, bytes) => {
                 out.textures.insert(path, bytes);
             }
-            Decoded::Apricot(path, pkg) => {
-                out.apricot.insert(path, *pkg);
-            }
+            // Apricot jobs are only queued by `decode_apricot`.
+            Decoded::Apricot(..) => {}
         }
     }
     out
+}
+
+fn decode_apricot(fast: &Arc<FastSqPack>) -> PrefetchedApricot {
+    let jobs: Vec<(String, DecodeJob)> = ALL_APRICOT_PATHS
+        .iter()
+        .map(|&p| (p.to_owned(), DecodeJob::Apricot(p.to_owned())))
+        .collect();
+    let jobs = located(fast, jobs);
+    let fast = Arc::clone(fast);
+    let decoded = global_worker_pool().map_chunks_background(jobs, move |chunk, pool| {
+        chunk
+            .into_iter()
+            .filter_map(|(job, _, loc)| run_decode_job(&fast, job, loc?, pool))
+            .collect()
+    });
+    decoded
+        .into_iter()
+        .filter_map(|item| match item {
+            Decoded::Apricot(path, pkg) => Some((path, *pkg)),
+            Decoded::Shpk(_) | Decoded::Texture(..) => None,
+        })
+        .collect()
 }
 
 impl SceneAssetPrefetch {
@@ -198,24 +218,49 @@ impl SceneAssetPrefetch {
         // Which Apricot kinds are needed is only known after the emitters are built, so every
         // package is parsed speculatively when the scene has any VFX.
         let with_apricot = !scene.vfx_instances.is_empty();
+        let (tx, rx) = mpsc::channel();
         let handle = thread::Builder::new()
             .name("mirage-scene-prefetch".to_owned())
-            .spawn(move || decode_scene(&fast, mtrl_paths, with_apricot));
-        if let Err(error) = &handle {
-            tracing::debug!(target: "mirage_prism::renderer::load", operation = "scene_prefetch", %error, "Scene prefetch thread unavailable; batches read inline");
-        }
+            .spawn(move || {
+                // A dropped receiver only means the batch build no longer wants the decode.
+                let _ = tx.send(decode_scene(&fast, mtrl_paths));
+                if with_apricot {
+                    decode_apricot(&fast)
+                } else {
+                    PrefetchedApricot::new()
+                }
+            });
+        let (scene, apricot) = match handle {
+            Ok(handle) => (Some(rx), Some(handle)),
+            Err(error) => {
+                tracing::debug!(target: "mirage_prism::renderer::load", operation = "scene_prefetch", %error, "Scene prefetch thread unavailable; batches read inline");
+                (None, None)
+            }
+        };
         Self {
-            handle: Mutex::new(handle.ok()),
+            scene: Mutex::new(scene),
+            apricot: Mutex::new(apricot),
         }
     }
 
-    /// Waits for the decode once; later calls (or a failed decode thread) return `None`.
+    /// Waits for the scene decode once; later calls (or a failed decode thread) return `None`.
     pub(crate) fn take(&self) -> Option<PrefetchedSceneAssets> {
-        let handle = self.handle.lock().ok()?.take()?;
+        let rx = self.scene.lock().ok()?.take()?;
+        // The sender is dropped without sending only when the decode thread panicked.
+        let assets = rx.recv().ok();
+        if assets.is_none() {
+            tracing::warn!(target: "mirage_prism::renderer::load", operation = "scene_prefetch", "Scene prefetch thread panicked; batches read inline");
+        }
+        assets
+    }
+
+    /// Waits for the Apricot packages once; later calls (or a failed decode thread) return `None`.
+    pub(crate) fn take_apricot(&self) -> Option<PrefetchedApricot> {
+        let handle = self.apricot.lock().ok()?.take()?;
         match handle.join() {
-            Ok(assets) => Some(assets),
+            Ok(apricot) => Some(apricot),
             Err(_) => {
-                tracing::warn!(target: "mirage_prism::renderer::load", operation = "scene_prefetch", "Scene prefetch thread panicked; batches read inline");
+                tracing::warn!(target: "mirage_prism::renderer::load", operation = "scene_prefetch", "Apricot prefetch panicked; VFX shaders load inline");
                 None
             }
         }

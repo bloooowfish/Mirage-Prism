@@ -1,4 +1,5 @@
 mod bind_cache;
+mod cb_slots;
 pub(crate) mod compile;
 mod instance_pack;
 mod opaque_forward;
@@ -16,15 +17,15 @@ use self::compile::{PreparedBatchCompileSpec, compile_prepared_batch};
 use super::culling::transform_aabb;
 use super::types::{BatchInstance, PreparedBatch};
 use crate::assets::GameAssets;
-use crate::renderer::gpu_cache::GpuCache;
+use crate::renderer::gpu_cache::{GpuCache, SceneAssetPrefetch};
 use crate::renderer::profiler::{BatchLoadBreakdown, StageClock};
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::Scene;
 
-pub(crate) use bind_cache::{
-    CbSlotState, CbStageBindings, apply_cb_stage_bindings, bind_vertex_buffers_raw,
-    with_raw_com_slice,
-};
+pub(crate) use bind_cache::{apply_cb_stage_bindings, bind_vertex_buffers_raw, with_raw_com_slice};
+#[cfg(test)]
+pub(crate) use cb_slots::{CbBindOp, next_cb_bind_op};
+pub(crate) use cb_slots::{CbSlotState, CbStageBindings};
 pub(super) use transparent_sort::TransparentScratch;
 pub(crate) use water_lightshaft::{
     WaterCausticsDrawArgs, WaterSsrDrawArgs, WaterVisibleSet, draw_water_caustics_geometry,
@@ -82,6 +83,16 @@ type RawBatchKey = (String, String, usize);
 struct GroupedSceneItems {
     grouped: BTreeMap<RawBatchKey, Vec<BatchInstance>>,
     default_stains: HashMap<RawBatchKey, Vec<[f32; 3]>>,
+}
+
+/// Per-scene inputs of [`build_prepared_batches`] besides the device and caches.
+pub(crate) struct BatchBuildInputs<'a> {
+    /// Water reflection and caustics VS bytecode, for input layouts.
+    pub water_vs: (&'a [u8], &'a [u8]),
+    /// Background decode adopted after models are loaded and draw items grouped.
+    pub scene_prefetch: Option<&'a SceneAssetPrefetch>,
+    /// Receives the dynamic scene's initial batch metadata when set.
+    pub meta_out: Option<&'a mut Vec<InitialBatchMeta>>,
 }
 
 /// Output of [`build_prepared_batches`].
@@ -221,16 +232,24 @@ pub(super) fn build_prepared_batches(
     shaders: &mut ShaderCache,
     gpu: &mut GpuCache,
     scene: &Scene,
-    water_vs: (&[u8], &[u8]),
-    mut meta_out: Option<&mut Vec<InitialBatchMeta>>,
+    inputs: BatchBuildInputs<'_>,
 ) -> Result<PreparedBatchBuild> {
-    let (water_refl_vs_bc, water_caustics_vs_bc) = water_vs;
+    let BatchBuildInputs {
+        water_vs: (water_refl_vs_bc, water_caustics_vs_bc),
+        scene_prefetch,
+        mut meta_out,
+    } = inputs;
     let collect_meta = meta_out.is_some();
     let mut timings = BatchLoadBreakdown::default();
     let GroupedSceneItems {
         grouped,
         mut default_stains,
     } = group_scene_draw_items(device, assets, gpu, scene, collect_meta, &mut timings)?;
+    // Model loading and grouping never read the decode, so it keeps running in the background
+    // until materials are needed.
+    let mut wait_clock = StageClock::start();
+    gpu.adopt_scene_prefetch(shaders, scene_prefetch.and_then(SceneAssetPrefetch::take));
+    timings.prefetch_wait_ms = wait_clock.lap();
 
     let scene_diag = if scene.bounds_min.is_finite() && scene.bounds_max.is_finite() {
         (scene.bounds_max - scene.bounds_min).length()

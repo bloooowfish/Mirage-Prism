@@ -55,6 +55,8 @@ pub struct BatchLoadBreakdown {
     pub models_ms: f64,
     /// Draw-item grouping into `(mtrl, mdl, mesh)` batch keys.
     pub group_ms: f64,
+    /// Wait for (and adoption of) the background scene decode (`SceneAssetPrefetch::take`).
+    pub prefetch_wait_ms: f64,
     /// Material (`.mtrl`) read + parse.
     pub mtrl_ms: f64,
     /// Shader package (`.shpk`) read + parse.
@@ -71,10 +73,11 @@ pub struct BatchLoadBreakdown {
 
 impl BatchLoadBreakdown {
     #[must_use]
-    pub fn rows(&self) -> [(&'static str, f64); 7] {
+    pub fn rows(&self) -> [(&'static str, f64); 8] {
         [
             ("models (mdl read+VB/IB)", self.models_ms),
             ("group draw items", self.group_ms),
+            ("scene prefetch wait", self.prefetch_wait_ms),
             ("mtrl read+parse", self.mtrl_ms),
             ("shpk read+parse", self.shpk_ms),
             ("stage shaders (collect)", self.shaders_ms),
@@ -111,6 +114,11 @@ impl StageClock {
 
 #[derive(Clone, Debug, Default)]
 pub struct LoadProfile {
+    /// Wait for the device-prefetch thread before renderer creation (0 when created inline).
+    pub device_join_ms: f64,
+    /// `D3D11CreateDevice` time on the device-prefetch thread. It overlaps asset and scene
+    /// loading, so it is reported beside the stages rather than added to them.
+    pub device_create_ms: Option<f64>,
     pub gpu_device_ms: f64,
     pub shaders_hlsl_ms: f64,
     pub gpu_cache_ms: f64,
@@ -149,7 +157,8 @@ impl LoadProfile {
             draw_calls = stats.draw_calls, "Renderer initialization timings");
     }
 
-    /// Ordered report rows; the final `unaccounted` row is `total - (assets + scene + gpu_init + characters)`.
+    /// Ordered report rows; the final `unaccounted` row is
+    /// `total - (assets + scene + device_join + gpu_init + characters)`.
     #[must_use]
     pub fn report_rows(&self, assets_ms: f64, scene_ms: f64, total_ms: f64) -> Vec<LoadReportRow> {
         let top = |label, ms| LoadReportRow {
@@ -160,6 +169,7 @@ impl LoadProfile {
         let mut rows = vec![
             top("assets (GameAssets::open)", assets_ms),
             top("scene (Scene::build)", scene_ms),
+            top("device_join (prefetch wait)", self.device_join_ms),
             top("gpu.device_targets", self.gpu_device_ms),
             top("gpu.shaders_hlsl (D3DCompile)", self.shaders_hlsl_ms),
             top("gpu.cache_init", self.gpu_cache_ms),
@@ -183,7 +193,11 @@ impl LoadProfile {
             top("gpu.hiz_scratch", self.hiz_scratch_ms),
             top("characters_init (post gpu_init)", self.characters_init_ms),
         ]);
-        let accounted = assets_ms + scene_ms + self.gpu_init_total_ms + self.characters_init_ms;
+        let accounted = assets_ms
+            + scene_ms
+            + self.device_join_ms
+            + self.gpu_init_total_ms
+            + self.characters_init_ms;
         rows.push(top("unaccounted", (total_ms - accounted).max(0.0)));
         rows
     }
@@ -217,6 +231,12 @@ impl LoadProfile {
                     row.ms * 100.0 / denom
                 );
             }
+        }
+        if let Some(create_ms) = self.device_create_ms {
+            println!(
+                "      device: D3D11CreateDevice={create_ms:.1} ms on the prefetch thread, join wait={:.1} ms",
+                self.device_join_ms
+            );
         }
         if self.batches.shpk.files > 0 {
             println!("      {}", self.batches.shpk.report_line());

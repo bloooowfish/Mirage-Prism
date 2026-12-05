@@ -341,32 +341,31 @@ impl Renderer {
 
         let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let mut initial_meta = Vec::new();
-        let prefetched = config.scene_prefetch.and_then(SceneAssetPrefetch::take);
-        gpu.adopt_scene_prefetch(&mut shaders, prefetched);
-        let self::batches::PreparedBatchBuild {
-            mut batches,
-            total_triangles,
-            timings: batch_timings,
-        } = self::batches::build_prepared_batches(
+        let mut build = self::batches::build_prepared_batches(
             &device,
             assets,
             &mut shaders,
             &mut gpu,
             scene,
-            (
-                &ssr.water_refl_vs_bytecode,
-                water_caustics.prism_vs_bytecode(),
-            ),
-            enable_dynamic_scene.then_some(&mut initial_meta),
+            self::batches::BatchBuildInputs {
+                water_vs: (
+                    &ssr.water_refl_vs_bytecode,
+                    water_caustics.prism_vs_bytecode(),
+                ),
+                scene_prefetch: config.scene_prefetch,
+                meta_out: enable_dynamic_scene.then_some(&mut initial_meta),
+            },
         )?;
         let (animated_batch_instances, animated_batches, animated_lights) =
-            collect_animated_indices_and_tag(&mut batches, &scene.point_lights);
+            collect_animated_indices_and_tag(&mut build.batches, &scene.point_lights);
         load_timer.profile_mut().batches_ms = load_timer.lap();
-        load_timer.profile_mut().batches = batch_timings;
+        load_timer.profile_mut().batches = build.timings;
+        let (batches, total_triangles) = (build.batches, build.total_triangles);
 
         let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
         let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
         load_timer.profile_mut().light_gobos_ms = load_timer.lap();
+        gpu.adopt_prefetched_apricot(config.scene_prefetch);
         let mut vfx = VfxRenderer::new(
             &device,
             assets,

@@ -1,4 +1,5 @@
 mod cb_ring_staging;
+mod cb_slots;
 mod character_prefetch;
 pub(crate) mod core_regressions;
 mod decal_budget_policy;

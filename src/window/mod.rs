@@ -282,18 +282,20 @@ fn create_interactive_renderer(
     (prepared_device, scene_prefetch): (DevicePrefetch, &crate::renderer::SceneAssetPrefetch),
 ) -> Result<Renderer> {
     let (init_w, init_h) = window.client_size();
-    let prepared_device = prepared_device.join();
+    let joined = prepared_device.join();
     let config = crate::renderer::RendererConfig {
         enable_dynamic_scene: true,
         window_dpi: Some(window.dpi()),
         diag: Some(&crate::logging::AppDiagSink),
-        prepared_device: prepared_device.as_ref(),
+        prepared_device: joined.device.as_ref(),
         scene_prefetch: Some(scene_prefetch),
     };
-    crate::logging::operation("renderer_create", || {
+    let mut renderer = crate::logging::operation("renderer_create", || {
         Renderer::new_with_config(Some(window.hwnd), init_w, init_h, assets, scene, config)
             .context("Failed creating windowed D3D11 Renderer")
-    })
+    })?;
+    joined.record(&mut renderer.load_profile);
+    Ok(renderer)
 }
 
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {

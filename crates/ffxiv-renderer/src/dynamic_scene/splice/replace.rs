@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 use super::{GPU_CACHE_SOFT_CAP_TEX_BYTES, gc_gpu_cache_if_needed, refresh_stats};
 use crate::assets::GameAssets;
 use crate::renderer::Renderer;
-use crate::renderer::batches::build_prepared_batches;
+use crate::renderer::batches::{BatchBuildInputs, build_prepared_batches};
 use crate::renderer::character::{PreparedLiveCharacterActor, PublishedCharacterMeta};
 use crate::renderer::dynamic_scene::handles::{BatchMeta, OwnerGpuHandle, recompute_handle_aabb};
 use crate::renderer::gpu_cache::EnvSlicePlan;
@@ -86,8 +86,11 @@ pub(in crate::dynamic_scene) fn replace_scene(
             &mut renderer.shaders,
             &mut rt.gpu,
             &scene,
-            (&water_refl_bc, &water_caustics_bc),
-            Some(&mut meta),
+            BatchBuildInputs {
+                water_vs: (&water_refl_bc, &water_caustics_bc),
+                scene_prefetch: None,
+                meta_out: Some(&mut meta),
+            },
         )?;
         let gobos = load_light_gobos(&device, assets, &mut rt.gpu, &scene);
         (build.batches, meta, gobos)
