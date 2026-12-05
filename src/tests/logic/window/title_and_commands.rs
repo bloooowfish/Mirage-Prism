@@ -238,23 +238,64 @@ fn quick_no_assets_idle_fps_timeout_and_target_caps() {
     ));
 
     assert_eq!(
-        crate::window::effective_target_fps(0, true, true, true),
+        crate::window::effective_target_fps(0, true, true, (true, false)),
         (Some(15), true)
     );
     assert_eq!(
-        crate::window::effective_target_fps(10, true, true, true),
+        crate::window::effective_target_fps(10, true, true, (true, false)),
         (Some(10), true)
     );
     assert_eq!(
-        crate::window::effective_target_fps(144, true, true, false),
+        crate::window::effective_target_fps(144, true, true, (false, false)),
         (Some(144), false)
     );
     assert_eq!(
-        crate::window::effective_target_fps(0, true, true, false),
+        crate::window::effective_target_fps(0, true, true, (false, false)),
         (None, false)
     );
     assert_eq!(
-        crate::window::effective_target_fps(0, false, true, false),
+        crate::window::effective_target_fps(0, false, true, (false, false)),
+        (Some(15), true)
+    );
+}
+
+#[test]
+fn quick_no_assets_ambient_fps_cap_needs_quiet_ambient_only_frames() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let quiet = base + Duration::from_secs(2);
+    assert!(crate::window::is_ambient_fps_active(
+        true, base, quiet, true
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        true,
+        base,
+        base + Duration::from_millis(1999),
+        true
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        true, base, quiet, false
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        false, base, quiet, true
+    ));
+
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, (false, true)),
+        (Some(30), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(144, true, true, (false, true)),
+        (Some(30), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(24, true, true, (false, true)),
+        (Some(24), true)
+    );
+    // The long idle cap still wins.
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, (true, true)),
         (Some(15), true)
     );
 }

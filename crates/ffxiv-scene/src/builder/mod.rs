@@ -2,6 +2,7 @@ mod animation;
 mod context;
 pub mod hook;
 mod objects;
+pub mod prefetch;
 mod shared_group;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -117,6 +118,8 @@ pub struct SceneBuilder<'a> {
     missing_placeholder_bounds: HashMap<OwnerTag, (Vec3, Vec3)>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: MetaCacheRef<'a>,
+    /// Model paths whose read failed in this build (`ensure_mdl_meta` negative cache).
+    missing_mdl_paths: HashSet<String>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
     procedural_models: HashMap<String, RawMdl>,
     sgb_cache: HashMap<(String, u8, Option<u32>, bool), CachedSgb>,
@@ -153,6 +156,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -189,6 +193,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -226,6 +231,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -508,6 +514,8 @@ impl<'a> SceneBuilder<'a> {
         effect_layout: crate::scene::capture_room::EffectLayout,
         hook: &mut dyn SgbBuildHook,
     ) -> Result<()> {
+        let chunk_layers: Vec<&[Layer]> = lgb.chunks.iter().map(|c| c.layers.as_slice()).collect();
+        self.prefetch_layer_trees(&chunk_layers);
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
         let sg_overrides = extract_shared_group_overrides(lgb_bytes);
         let mut client_paths = ClientPathCollection::default();
@@ -781,9 +789,16 @@ impl<'a> SceneBuilder<'a> {
         if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
             return Ok(Some(m.clone()));
         }
+        // Outdoor layers reference a few absent models thousands of times; remember the misses.
+        if self.missing_mdl_paths.contains(mdl_path) {
+            return Ok(None);
+        }
         let started = Instant::now();
         let meta = self.load_mdl_meta_uncached(mdl_path);
         self.leaf_timings.mdl_meta.add_since(started);
+        if matches!(meta, Ok(None)) {
+            self.missing_mdl_paths.insert(mdl_path.to_string());
+        }
         meta
     }
 

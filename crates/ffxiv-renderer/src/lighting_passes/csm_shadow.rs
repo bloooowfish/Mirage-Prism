@@ -4,12 +4,12 @@ use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{D3D11_CLEAR_DEPTH, D3D11_VIEWPORT};
 
+use super::csm_casters::CascadeView;
 use crate::renderer::culling::Frustum;
 use crate::renderer::d3d_helpers::{
     create_shadow_depth_target, unbind_ps_srvs, update_dynamic_buffer,
 };
 use crate::renderer::frame_state::FrameInputs;
-use crate::renderer::omni_shadow::ShadowBindCache;
 use crate::renderer::params::{
     DirShadowContext, compute_directional_shadow_plan, compute_shadow_matrices_from_focus,
     pack_csm_resolve_param, pack_directional_shadow_param,
@@ -235,116 +235,12 @@ impl Renderer {
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
 
-        let mut cache = ShadowBindCache::default();
-        let caster_count = self
-            .scratch
-            .buckets(&self.scene_gpu.batches)
-            .dir_shadow_casters
-            .len();
-        for ci in 0..caster_count {
-            let batch_idx = self
-                .scratch
-                .buckets(&self.scene_gpu.batches)
-                .dir_shadow_casters[ci];
-            self.submit_dir_shadow_batch(
-                batch_idx,
-                shadow_view,
-                &shadow_frustum,
-                show_furniture,
-                &mut cache,
-            )?;
-        }
-        cache.finish(&self.gpu.ctx, &self.shaders);
+        self.submit_dir_shadow_casters(&CascadeView {
+            shadow_view,
+            frustum: &shadow_frustum,
+            show_furniture,
+        })?;
         let _ = self.draw_character_dir_shadow(shadow_view, &shadow_frustum)?;
-        Ok(())
-    }
-
-    fn submit_dir_shadow_batch(
-        &mut self,
-        batch_idx: usize,
-        shadow_view: Mat4,
-        shadow_frustum: &Frustum,
-        show_furniture: bool,
-        cache: &mut ShadowBindCache,
-    ) -> Result<()> {
-        self.scratch.active_indices_scratch.clear();
-        {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            if batch.mesh_index_count == 0 || batch.is_transparent {
-                return Ok(());
-            }
-            if !batch.any_always_visible
-                && !shadow_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
-            {
-                return Ok(());
-            }
-            for (i, inst) in batch.instances.iter().enumerate() {
-                if inst.visible
-                    && inst.cast_dir_shadow
-                    && (show_furniture || !inst.is_furniture)
-                    && (inst.always_visible
-                        || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-                {
-                    self.scratch.active_indices_scratch.push(i);
-                }
-            }
-        }
-        let active_len = self.scratch.active_indices_scratch.len();
-        if active_len == 0 {
-            return Ok(());
-        }
-        let (mesh_index_count, mesh_start_index) = {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            cache.bind_batch(
-                &self.gpu.ctx,
-                &self.shaders,
-                &self.states.raster.shadow_back,
-                &self.states.raster.shadow_none,
-                batch,
-                batch.two_sided,
-            );
-            (batch.mesh_index_count, batch.mesh_start_index)
-        };
-
-        let mut off = 0usize;
-        while off < active_len {
-            let count = (active_len - off).min(33);
-            {
-                let batch = &self.scene_gpu.batches[batch_idx];
-                for (ci, &inst_idx) in self.scratch.active_indices_scratch[off..off + count]
-                    .iter()
-                    .enumerate()
-                {
-                    let inst = &batch.instances[inst_idx];
-                    let mv_t = (shadow_view * inst.world).transpose();
-                    let s_off = ci * 24;
-                    self.scratch.instance_scratch[s_off..s_off + 4]
-                        .copy_from_slice(&mv_t.x_axis.to_array());
-                    self.scratch.instance_scratch[s_off + 4..s_off + 8]
-                        .copy_from_slice(&mv_t.y_axis.to_array());
-                    self.scratch.instance_scratch[s_off + 8..s_off + 12]
-                        .copy_from_slice(&mv_t.z_axis.to_array());
-                }
-            }
-            let used_floats = count * 24 - 12;
-            update_dynamic_buffer(
-                &self.gpu.ctx,
-                &self.scratch.cb_instancing,
-                cast_slice(&self.scratch.instance_scratch[..used_floats]),
-            )?;
-            // SAFETY: The shadow matrix buffer contains this chunk of up to 33 caster transforms
-            // and the draw references the selected mesh's bound indices.
-            unsafe {
-                self.gpu.ctx.DrawIndexedInstanced(
-                    mesh_index_count,
-                    count as u32,
-                    mesh_start_index,
-                    0,
-                    0,
-                );
-            }
-            off += count;
-        }
         Ok(())
     }
 }

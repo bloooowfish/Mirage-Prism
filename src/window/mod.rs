@@ -55,7 +55,7 @@ pub(crate) use self::editor_bridge::{
     step_fly_speed, trash_emptied_toast,
 };
 #[cfg(test)]
-pub(crate) use self::frame::{effective_target_fps, is_idle_fps_active};
+pub(crate) use self::frame::{effective_target_fps, is_ambient_fps_active, is_idle_fps_active};
 #[cfg(test)]
 pub(crate) use self::title::format_clean_title;
 #[cfg(all(test, any(debug_assertions, feature = "debug-compare")))]
@@ -66,6 +66,8 @@ use native::NativeWindow;
 use settings_writer::SettingsWriter;
 
 pub(crate) const IDLE_FPS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Quiet time after which frames drawn only for ambient animation drop to the ambient cap.
+pub(crate) const AMBIENT_FPS_COOLDOWN: Duration = Duration::from_secs(2);
 
 pub struct InteractiveLaunch {
     pub width: u32,
@@ -98,6 +100,9 @@ struct WindowState {
     limit_idle_fps: bool,
     last_user_activity: Instant,
     idle_fps_active: bool,
+    /// The frame being paced was drawn only because the renderer animates on its own.
+    ambient_only_frame: bool,
+    ambient_fps_active: bool,
     size_explicit: bool,
     camera: Camera,
     sprint: SprintState,
@@ -274,7 +279,7 @@ fn create_interactive_renderer(
     window: &NativeWindow,
     assets: &mut GameAssets,
     scene: &Scene,
-    prepared_device: DevicePrefetch,
+    (prepared_device, scene_prefetch): (DevicePrefetch, &crate::renderer::SceneAssetPrefetch),
 ) -> Result<Renderer> {
     let (init_w, init_h) = window.client_size();
     let prepared_device = prepared_device.join();
@@ -283,6 +288,7 @@ fn create_interactive_renderer(
         window_dpi: Some(window.dpi()),
         diag: Some(&crate::logging::AppDiagSink),
         prepared_device: prepared_device.as_ref(),
+        scene_prefetch: Some(scene_prefetch),
     };
     crate::logging::operation("renderer_create", || {
         Renderer::new_with_config(Some(window.hwnd), init_w, init_h, assets, scene, config)
@@ -291,6 +297,8 @@ fn create_interactive_renderer(
 }
 
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
+    // Scene asset decode overlaps window creation and the device join.
+    let scene_prefetch = crate::renderer::SceneAssetPrefetch::spawn(&launch.assets, &launch.scene);
     let mut window = crate::logging::operation("window_create", || launch.create_window())?;
     let InteractiveLaunch {
         size_explicit,
@@ -314,7 +322,13 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     } = launch;
     let start_borderless = window.is_borderless();
     let (init_w, init_h) = window.client_size();
-    let mut renderer = create_interactive_renderer(&window, &mut assets, &scene, prepared_device)?;
+    let mut renderer = create_interactive_renderer(
+        &window,
+        &mut assets,
+        &scene,
+        (prepared_device, &scene_prefetch),
+    )?;
+    drop(scene_prefetch);
     let initial_mounts = crate::housing_scene::fixture_mounts(&scene);
     let initial_shell_collision = scene.shell_collision.clone();
     // Reclaim CPU scene memory immediately after GPU upload completes.
@@ -362,6 +376,8 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         limit_idle_fps,
         last_user_activity: Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit,
         camera: initial_camera,
         sprint: SprintState::default(),
@@ -477,6 +493,12 @@ fn run_event_loop(
             continue;
         }
 
+        state.ambient_fps_active = frame::is_ambient_fps_active(
+            state.limit_idle_fps,
+            state.last_user_activity,
+            frame_start,
+            state.ambient_only_frame,
+        );
         renderer.wait_for_frame_latency();
         if !crate::logging::operation("frame_draw", || {
             let result = frame::draw(
@@ -538,14 +560,16 @@ fn should_redraw_frame(
     let compare_active = state.pair_capture_requested || state.debug_compare.is_sync_enabled();
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let compare_active = false;
-    input_or_scene_activity
+    let interactive = input_or_scene_activity
         || forced
         || toast_changed
         || state.screenshot_requested
         || compare_active
         || state.editor.has_pending_async_work()
-        || renderer.needs_continuous_redraw(&state.options)
-        || state.ui.repaint_delay() <= Duration::from_millis(16)
+        || state.ui.repaint_delay() <= Duration::from_millis(16);
+    let ambient = renderer.needs_continuous_redraw(&state.options);
+    state.ambient_only_frame = ambient && !interactive;
+    interactive || ambient
 }
 
 fn compute_idle_wait(state: &WindowState) -> (u32, bool) {

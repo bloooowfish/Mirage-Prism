@@ -1,5 +1,8 @@
 use crate::assets::avfx::{AvfxBlendMode, AvfxParticleDesc};
-use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+
+use crate::renderer::batches::{CbSlotState, with_raw_com_slice};
 use crate::renderer::vfx::VfxDecalFrame;
 use crate::renderer::vfx::VfxExtraTexSrvs;
 use crate::renderer::vfx::native_apricot::{
@@ -10,6 +13,7 @@ use crate::renderer::vfx::native_apricot::{
     retail_apricot_uv_set_count,
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
+use crate::renderer::vfx::submit_native::cb_cache::{CbBindings, STAGE_CB_SLOTS, VfxCbCache};
 use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
@@ -19,93 +23,6 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VertexShader,
 };
 use windows::core::Interface;
-
-pub(super) struct CachedCb<const N: usize> {
-    bytes: [u8; N],
-    valid: bool,
-}
-
-impl<const N: usize> Default for CachedCb<N> {
-    fn default() -> Self {
-        Self {
-            bytes: [0u8; N],
-            valid: false,
-        }
-    }
-}
-
-impl<const N: usize> CachedCb<N> {
-    pub(super) fn update<T: bytemuck::Pod>(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        cb: &ID3D11Buffer,
-        val: &T,
-    ) -> Result<usize> {
-        let src = bytemuck::bytes_of(val);
-        let len = src.len();
-        if len <= N && self.valid && self.bytes[..len] == *src {
-            return Ok(0);
-        }
-        if len <= N {
-            self.bytes[..len].copy_from_slice(src);
-            self.valid = true;
-        } else {
-            self.valid = false;
-        }
-        update_cb(ctx, cb, val)
-    }
-}
-
-#[derive(Default)]
-pub(in crate::renderer::vfx) struct VfxCbCache {
-    last_vp_key: Option<[f32; 16]>,
-    cached_inv_vp: Mat4,
-    last_proj_key: Option<[f32; 16]>,
-    cached_inv_proj: Mat4,
-    pub(super) vs_view_proj: CachedCb<64>,
-    pub(super) vs_proj_inv: CachedCb<64>,
-    pub(super) ps_view_proj_inv: CachedCb<64>,
-    pub(super) ps_tonemap: CachedCb<16>,
-    pub(super) ps_document: CachedCb<80>,
-    pub(super) ps_dof_coc: CachedCb<16>,
-    pub(super) vs_per_instance: CachedCb<96>,
-    pub(super) ps_instance_extra: CachedCb<32>,
-    pub(super) ps_parameters: CachedCb<16>,
-    pub(super) ps_uv_transform: CachedCb<128>,
-    pub(super) ps_shading: CachedCb<64>,
-    pub(super) ps_model_light: CachedCb<112>,
-    pub(super) ps_model_specific: CachedCb<96>,
-}
-
-impl VfxCbCache {
-    fn cached_vp_inv(&mut self, vp_mat: Mat4) -> Mat4 {
-        let key = vp_mat.to_cols_array();
-        if self
-            .last_vp_key
-            .is_some_and(|prev| bytemuck::bytes_of(&prev) == bytemuck::bytes_of(&key))
-        {
-            return self.cached_inv_vp;
-        }
-        let inv = vp_mat.inverse();
-        self.last_vp_key = Some(key);
-        self.cached_inv_vp = inv;
-        inv
-    }
-
-    fn cached_proj_inv(&mut self, proj: Mat4) -> Mat4 {
-        let key = proj.to_cols_array();
-        if self
-            .last_proj_key
-            .is_some_and(|prev| bytemuck::bytes_of(&prev) == bytemuck::bytes_of(&key))
-        {
-            return self.cached_inv_proj;
-        }
-        let inv = proj.inverse();
-        self.last_proj_key = Some(key);
-        self.cached_inv_proj = inv;
-        inv
-    }
-}
 
 #[derive(Default)]
 pub(super) struct VfxBindCache {
@@ -119,8 +36,8 @@ pub(super) struct VfxBindCache {
     vb_stride: u32,
     vb_off: u32,
     ib: usize,
-    vs_cbs: [usize; 14],
-    ps_cbs: [usize; 14],
+    vs_cbs: [CbSlotState; STAGE_CB_SLOTS],
+    ps_cbs: [CbSlotState; STAGE_CB_SLOTS],
     ps_srvs: [usize; 16],
     ps_sams: [usize; 16],
 }
@@ -174,9 +91,13 @@ impl VfxBindCache {
     ) {
         let ptr = vb.as_raw() as usize;
         if self.vb != ptr || self.vb_stride != stride || self.vb_off != offset {
-            // SAFETY: Caller supplies a live D3D11 vertex buffer matching this device and layout.
+            let raws = [vb.as_raw()];
+            // SAFETY: `vb` is a live vertex buffer borrowed for this call; the raw slice holds
+            // exactly one entry matching `stride` and `offset`.
             unsafe {
-                ctx.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
+                with_raw_com_slice::<ID3D11Buffer>(&raws, |vbs| {
+                    ctx.IASetVertexBuffers(0, 1, Some(vbs.as_ptr()), Some(&stride), Some(&offset));
+                });
             }
             self.vb = ptr;
             self.vb_stride = stride;
@@ -223,17 +144,6 @@ impl VfxBindCache {
             self.ps = ps_ptr;
         }
     }
-}
-
-pub(super) fn update_cb<T: bytemuck::Pod>(
-    ctx: &ID3D11DeviceContext,
-    cb: &ID3D11Buffer,
-    val: &T,
-) -> Result<usize> {
-    update_dynamic_buffer(ctx, cb, bytemuck::bytes_of(val))?;
-    #[cfg(any(test, feature = "test-hooks"))]
-    super::super::decal_trace::mapped();
-    Ok(1)
 }
 
 pub(super) struct ApricotFrameCbArgs<'a> {
@@ -300,24 +210,35 @@ pub(super) fn upload_apricot_per_frame_cbs(
     } = args;
     let inv_proj = cache.cached_proj_inv(proj);
     let inv_vp = cache.cached_vp_inv(vp_mat);
-    cache
-        .vs_view_proj
-        .update(ctx, &native.cb_vs_view_proj, &pack_apricot_mat4(vp_mat))?;
-    cache
-        .vs_proj_inv
-        .update(ctx, &native.cb_vs_proj_inv, &pack_apricot_mat4(inv_proj))?;
-    cache
-        .ps_view_proj_inv
-        .update(ctx, &native.cb_ps_view_proj_inv, &pack_apricot_mat4(inv_vp))?;
-    cache.ps_tonemap.update(
+    cache.write(
         ctx,
-        &native.cb_ps_tonemap,
+        native,
+        ApricotCbSlot::VsViewProj,
+        &pack_apricot_mat4(vp_mat),
+    )?;
+    cache.write(
+        ctx,
+        native,
+        ApricotCbSlot::VsProjInv,
+        &pack_apricot_mat4(inv_proj),
+    )?;
+    cache.write(
+        ctx,
+        native,
+        ApricotCbSlot::PsViewProjInv,
+        &pack_apricot_mat4(inv_vp),
+    )?;
+    cache.write(
+        ctx,
+        native,
+        ApricotCbSlot::PsToneMap,
         &pack_apricot_tonemap_param(tm_blend, 1.0, hdr_scale),
     )?;
     // Non-decal draws share a frame-invariant document CB; decals overwrite it per draw.
-    cache.ps_document.update(
+    cache.write(
         ctx,
-        &native.cb_ps_document,
+        native,
+        ApricotCbSlot::PsDocument,
         &pack_apricot_document_params(
             width,
             height,
@@ -329,9 +250,10 @@ pub(super) fn upload_apricot_per_frame_cbs(
     )?;
     let (lut_start_z, inv_range) =
         dof_lut_range.unwrap_or((cam_near, 1.0 / (cam_far - cam_near).max(1.0)));
-    cache.ps_dof_coc.update(
+    cache.write(
         ctx,
-        &native.cb_ps_dof_coc,
+        native,
+        ApricotCbSlot::PsDofCoc,
         &pack_apricot_dof_coc_param(lut_start_z, inv_range),
     )?;
     Ok(())
@@ -373,9 +295,10 @@ pub(super) fn update_apricot_common_instance_cbs(
     let tex = &desc.textures;
     let tc1 = &tex.tc[0].binding;
     let render = &desc.render;
-    maps += cache.vs_per_instance.update(
+    maps += cache.write(
         ctx,
-        &native.cb_vs_per_instance,
+        native,
+        ApricotCbSlot::VsPerInstance,
         &pack_apricot_per_instance(world, render.depth_offset, color_sqrt),
     )?;
     let calc_color = if tc1.color_op != 0 || tc1.use_screen_copy {
@@ -402,9 +325,10 @@ pub(super) fn update_apricot_common_instance_cbs(
     } else {
         0.0
     };
-    maps += cache.ps_instance_extra.update(
+    maps += cache.write(
         ctx,
-        &native.cb_ps_instance_extra,
+        native,
+        ApricotCbSlot::PsInstanceExtra,
         &pack_apricot_instance_extra(
             fresnel_axis_mod,
             calc_color,
@@ -414,9 +338,10 @@ pub(super) fn update_apricot_common_instance_cbs(
         ),
     )?;
     if decal_centered {
-        maps += cache.ps_document.update(
+        maps += cache.write(
             ctx,
-            &native.cb_ps_document,
+            native,
+            ApricotCbSlot::PsDocument,
             &pack_apricot_document_params(
                 width,
                 height,
@@ -442,14 +367,16 @@ pub(super) fn update_apricot_common_instance_cbs(
     } else {
         1.0
     };
-    maps += cache.ps_parameters.update(
+    maps += cache.write(
         ctx,
-        &native.cb_ps_parameters,
+        native,
+        ApricotCbSlot::PsParameters,
         &pack_apricot_ps_parameters(dist_power, palette_offset, reflection_rate, normal_power),
     )?;
-    maps += cache.ps_uv_transform.update(
+    maps += cache.write(
         ctx,
-        &native.cb_ps_uv_transform,
+        native,
+        ApricotCbSlot::PsUvTransform,
         &pack_apricot_uv_transform(&tex.uv_sets, frame, tc1.use_screen_copy, decal_centered),
     )?;
     Ok(maps)
@@ -461,9 +388,10 @@ pub(super) fn sync_document_spfr(
     cache: &mut VfxCbCache,
     spfr: f32,
 ) -> Result<()> {
-    cache.ps_document.update(
+    cache.write(
         pass.ctx,
-        &native.cb_ps_document,
+        native,
+        ApricotCbSlot::PsDocument,
         &pack_apricot_document_params(
             pass.width,
             pass.height,
@@ -658,58 +586,8 @@ pub(super) struct ApricotBindArgs<'a> {
     pub(super) samplers: &'a [[ID3D11SamplerState; 3]; 3],
     pub(super) point_clamp: &'a ID3D11SamplerState,
     pub(super) linear_clamp: &'a ID3D11SamplerState,
-}
-
-fn bind_cb_slots_cached(
-    ctx: &ID3D11DeviceContext,
-    native: &NativeApricotShaders,
-    slots: &[(u32, ApricotCbSlot)],
-    is_vs: bool,
-    cached: &mut [usize; 14],
-) {
-    let mut ptrs = [0usize; 14];
-    let (mut min_slot, mut max_slot) = (14usize, 0usize);
-    for &(slot, cb_slot) in slots {
-        let idx = slot as usize;
-        let buf = native.cb_for_slot(cb_slot);
-        let ptr = buf.as_raw() as usize;
-        if idx < ptrs.len() {
-            ptrs[idx] = ptr;
-            if cached[idx] != ptr {
-                min_slot = min_slot.min(idx);
-                max_slot = max_slot.max(idx);
-            }
-        } else if is_vs {
-            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
-            unsafe {
-                ctx.VSSetConstantBuffers(slot, Some(&[Some(buf.clone())]));
-            }
-        } else {
-            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
-            unsafe {
-                ctx.PSSetConstantBuffers(slot, Some(&[Some(buf.clone())]));
-            }
-        }
-    }
-    if min_slot > max_slot {
-        return;
-    }
-    let mut cbs: [Option<ID3D11Buffer>; 14] = Default::default();
-    for &(slot, cb_slot) in slots {
-        let idx = slot as usize;
-        if (min_slot..=max_slot).contains(&idx) {
-            cbs[idx] = Some(native.cb_for_slot(cb_slot).clone());
-        }
-    }
-    cached[min_slot..=max_slot].copy_from_slice(&ptrs[min_slot..=max_slot]);
-    // SAFETY: Each batched binding slice spans a valid slot range and all COM handles live through the calls.
-    unsafe {
-        if is_vs {
-            ctx.VSSetConstantBuffers(min_slot as u32, Some(&cbs[min_slot..=max_slot]));
-        } else {
-            ctx.PSSetConstantBuffers(min_slot as u32, Some(&cbs[min_slot..=max_slot]));
-        }
-    }
+    /// Constant blocks and the windows the draw was planned with.
+    pub(super) cbs: (&'a VfxCbCache, &'a CbBindings),
 }
 
 fn resolve_ps_srv<'a>(
@@ -767,18 +645,20 @@ fn bind_ps_srvs_cached(
     if min_slot > max_slot {
         return;
     }
-    let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
+    let mut raws = [null_mut::<c_void>(); 16];
     for &(slot, tex_slot) in &args.ps.texs {
         let idx = slot as usize;
         if (min_slot..=max_slot).contains(&idx) {
-            ps_srvs[idx] = Some(resolve_ps_srv(native, args, tex_slot).clone());
+            raws[idx] = resolve_ps_srv(native, args, tex_slot).as_raw();
         }
     }
     cached[min_slot..=max_slot].copy_from_slice(&ptrs[min_slot..=max_slot]);
-    // SAFETY: Each batched binding slice spans a valid slot range and all COM handles live through the calls.
+    // SAFETY: Every non-null entry is a live SRV borrowed from `native` or `args` for this call,
+    // and the slice spans a valid slot range.
     unsafe {
-        args.ctx
-            .PSSetShaderResources(min_slot as u32, Some(&ps_srvs[min_slot..=max_slot]));
+        with_raw_com_slice::<ID3D11ShaderResourceView>(&raws[min_slot..=max_slot], |srvs| {
+            args.ctx.PSSetShaderResources(min_slot as u32, Some(srvs));
+        });
     }
 }
 
@@ -829,18 +709,20 @@ fn bind_ps_samplers_cached(args: &ApricotBindArgs<'_>, cached: &mut [usize; 16])
     if min_slot > max_slot {
         return;
     }
-    let mut ps_sams: [Option<ID3D11SamplerState>; 16] = Default::default();
+    let mut raws = [null_mut::<c_void>(); 16];
     for &(slot, sam_slot) in &args.ps.sams {
         let idx = slot as usize;
         if (min_slot..=max_slot).contains(&idx) {
-            ps_sams[idx] = Some(resolve_ps_sampler(args, sam_slot).clone());
+            raws[idx] = resolve_ps_sampler(args, sam_slot).as_raw();
         }
     }
     cached[min_slot..=max_slot].copy_from_slice(&ptrs[min_slot..=max_slot]);
-    // SAFETY: Each batched binding slice spans a valid slot range and all COM handles live through the calls.
+    // SAFETY: Every non-null entry is a live sampler borrowed from `args` for this call, and the
+    // slice spans a valid slot range.
     unsafe {
-        args.ctx
-            .PSSetSamplers(min_slot as u32, Some(&ps_sams[min_slot..=max_slot]));
+        with_raw_com_slice::<ID3D11SamplerState>(&raws[min_slot..=max_slot], |sams| {
+            args.ctx.PSSetSamplers(min_slot as u32, Some(sams));
+        });
     }
 }
 
@@ -850,8 +732,21 @@ pub(super) fn bind_apricot_shader_and_resources(
     cache: &mut VfxBindCache,
 ) {
     cache.set_shaders(args.ctx, &args.vs.shader, &args.ps.shader);
-    bind_cb_slots_cached(args.ctx, native, &args.vs.cbs, true, &mut cache.vs_cbs);
-    bind_cb_slots_cached(args.ctx, native, &args.ps.cbs, false, &mut cache.ps_cbs);
+    let (cbs, planned) = args.cbs;
+    cbs.bind_stage(
+        args.ctx,
+        native,
+        (&args.vs.cbs, true),
+        planned,
+        &mut cache.vs_cbs,
+    );
+    cbs.bind_stage(
+        args.ctx,
+        native,
+        (&args.ps.cbs, false),
+        planned,
+        &mut cache.ps_cbs,
+    );
     bind_ps_srvs_cached(native, args, &mut cache.ps_srvs);
     bind_ps_samplers_cached(args, &mut cache.ps_sams);
 }

@@ -292,6 +292,8 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         settings_writer: SettingsWriter::new(&f.settings, false),
         settings: f.settings,

@@ -1,4 +1,5 @@
 mod chara_equipment_parse;
+mod direct_retail;
 
 #[test]
 fn exd_fast_game_assets_tables_match_physis_excel() {

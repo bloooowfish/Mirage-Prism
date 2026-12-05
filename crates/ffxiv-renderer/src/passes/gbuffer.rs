@@ -474,13 +474,11 @@ impl Renderer {
         }
         self.bind_dummy_vbs();
         self.scratch.last_draw_calls += self.draw_water_subpass_batches(false, frame)?;
-        // SAFETY: Water depth writes are detached before copying to the matching Bank 1 sampling
-        // texture.
+        // The water subpass was the last Bank 1 depth writer. Lighting below samples Bank 1 depth
+        // through `depth_srv` while binding the read-only-depth DSV, so no sampling copy is made.
+        // SAFETY: Detaching the writable Bank 1 DSV only clears output-merger bindings.
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
-            self.gpu
-                .ctx
-                .CopyResource(&bank1.depth_copy_tex, &bank1.depth_tex);
         }
         unbind_ps_srvs(&self.gpu.ctx);
 
@@ -492,7 +490,7 @@ impl Renderer {
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(
                 Some(&[Some(bank1.light_diff_rtv.clone())]),
-                Some(&bank1.depth_dsv),
+                Some(&bank1.depth_ro_dsv),
             );
             self.gpu
                 .ctx

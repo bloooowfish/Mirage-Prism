@@ -12,11 +12,11 @@ use physis::sqpack::SqPackData;
 use crate::bytes::jamcrc_lower;
 
 mod cached_reader;
-mod parallel_standard;
+mod direct;
 pub(crate) use self::cached_reader::CachedReader;
-pub(crate) use self::parallel_standard::{
-    PARALLEL_MIN_FILE_SIZE, peek_large_standard, read_standard_parallel,
-};
+#[cfg(test)]
+pub(crate) use self::direct::MODEL_HEADER_LEN;
+pub(crate) use self::direct::{ModelLods, read_file as read_file_direct};
 
 fn str_to_category(s: &str) -> Option<Category> {
     match s {
@@ -505,12 +505,13 @@ impl FastSqPack {
         let reader = pool
             .reader_for(&loc.dat_path)
             .with_context(|| format!("Failed to open SqPack dat: {}", loc.dat_path.display()))?;
-        if let Some(file) = peek_large_standard(reader, loc.offset, PARALLEL_MIN_FILE_SIZE)? {
-            match read_standard_parallel(reader, loc.offset, file) {
+        // Win32 entries use the direct readers (models come back LOD0-only; see `direct`).
+        if self.platform == Platform::Win32 {
+            match read_file_direct(reader, loc.offset, ModelLods::Lod0) {
                 Ok(data) => return Ok(data),
                 Err(error) => tracing::debug!(target: "mirage_prism::assets::sqpack",
-                    operation = "sqpack_parallel_standard", offset = loc.offset,
-                    error = %format!("{error:#}"), "Parallel inflate failed; using serial reader"),
+                    operation = "sqpack_direct_read", offset = loc.offset,
+                    error = %format!("{error:#}"), "Direct read failed; using physis reader"),
             }
         }
         SqPackData::read_from_reader(self.platform, reader, loc.offset)

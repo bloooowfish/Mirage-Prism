@@ -19,6 +19,7 @@ use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::gpu_cache::CbRole;
+use crate::renderer::scene_gpu::SceneGpuData;
 use crate::renderer::scratch::{
     INSTANCE_RING_MAX_CONSTANTS, PREV_INSTANCE_RING_MAX_CONSTANTS, PackedInstanceChunk,
 };
@@ -121,37 +122,37 @@ fn pack_spans_into_cpu(
     }
 }
 
-impl Renderer {
-    fn has_moved_animated_opaque_in_frustum(
-        &self,
-        frustum: &Frustum,
-        show_furniture: bool,
-    ) -> bool {
-        for &bi in &self.scene_gpu.animated_batches {
-            let batch = &self.scene_gpu.batches[bi];
-            if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
+/// Whether an animated opaque instance moved inside the frustum this frame.
+fn has_moved_animated_opaque_in_frustum(
+    scene_gpu: &SceneGpuData,
+    frustum: &Frustum,
+    show_furniture: bool,
+) -> bool {
+    for &bi in &scene_gpu.animated_batches {
+        let batch = &scene_gpu.batches[bi];
+        if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
+            continue;
+        }
+        if !batch.any_always_visible
+            && !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
+        {
+            continue;
+        }
+        for inst in &batch.instances {
+            if !show_furniture && inst.is_furniture {
                 continue;
             }
-            if !batch.any_always_visible
-                && !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
+            if !inst.world.abs_diff_eq(inst.prev_world, 1e-4)
+                && (inst.always_visible || frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
             {
-                continue;
-            }
-            for inst in &batch.instances {
-                if !show_furniture && inst.is_furniture {
-                    continue;
-                }
-                if !inst.world.abs_diff_eq(inst.prev_world, 1e-4)
-                    && (inst.always_visible
-                        || frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-                {
-                    return true;
-                }
+                return true;
             }
         }
-        false
     }
+    false
+}
 
+impl Renderer {
     pub(crate) fn collect_visible_opaque_batches(
         &mut self,
         frustum: &Frustum,
@@ -159,17 +160,18 @@ impl Renderer {
         use_hiz: bool,
         show_furniture: bool,
     ) {
-        let anim_moved = self.has_moved_animated_opaque_in_frustum(frustum, show_furniture);
         self.scratch
             .water_occ
             .observe_hiz_generation(self.scene_gpu.hiz.generation());
+        // The animated-instance scan only runs when a cached "water hidden" result could go stale.
+        let scene_gpu = &self.scene_gpu;
         self.scratch.water_occ.begin_frame(
             &self.gpu.ctx,
             cam_pos,
             frustum,
             show_furniture,
-            self.scene_gpu.anim_motion_epoch,
-            anim_moved,
+            scene_gpu.anim_motion_epoch,
+            || has_moved_animated_opaque_in_frustum(scene_gpu, frustum, show_furniture),
         );
 
         self.scratch.visible_inst_pool.clear();

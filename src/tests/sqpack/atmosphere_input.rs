@@ -254,6 +254,8 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         camera: Camera::default(),
         sprint: Default::default(),

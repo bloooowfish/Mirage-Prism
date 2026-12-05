@@ -112,8 +112,13 @@ impl VfxRenderer {
             draw_buf,
             draw_srv,
         } = buffers;
-        let mut native_apricot =
-            NativeApricotShaders::load(device, assets, width, height, emitters.needed_kinds())?;
+        let mut native_apricot = NativeApricotShaders::load_with_packages(
+            device,
+            assets,
+            (width, height),
+            emitters.needed_kinds(),
+            gpu.take_prefetched_apricot(),
+        )?;
         emitters.prepare_apricot(&mut native_apricot, device)?;
         let next_live_seed_idx = if emitters.has_draws() {
             instances.len()

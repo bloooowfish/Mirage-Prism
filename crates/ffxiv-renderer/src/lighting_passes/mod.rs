@@ -1,8 +1,13 @@
 mod bank1;
+mod csm_casters;
 mod csm_shadow;
 mod directional;
 mod local_cull;
 mod local_submit;
+
+pub(crate) use csm_casters::{
+    CASTER_RING_WINDOWS, CHUNK_INSTANCES, CHUNK_MAX_WINDOWS, INSTANCE_FLOATS, ShadowCasterDraw,
+};
 
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};

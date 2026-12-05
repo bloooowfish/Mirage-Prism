@@ -292,6 +292,8 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         camera,
         sprint: Default::default(),

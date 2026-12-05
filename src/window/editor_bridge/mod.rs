@@ -53,6 +53,7 @@ use crate::editor::designs::DesignRepository;
 use crate::editor::document::PresetDocument;
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
+use crate::editor::selection_cache::SelectionSummaryCache;
 use crate::editor::transforms::{CoordSpace, SnapToggleMemory, selection_centroid};
 use crate::editor::validation::{ValidationReport, validate_preset};
 use crate::editor_overlay::EditorOverlayRenderer;
@@ -85,6 +86,9 @@ pub(super) struct EditorRuntime {
     pub view_flags: EditorViewFlags,
     pub(in crate::window) cached_validation: ValidationReport,
     cached_validation_key: Option<(u64, ZoneScope, bool, usize)>,
+    /// Selection slots for the gizmo origin and orbit pivot, reused until the selection or the
+    /// document revision changes (transforms are still read live).
+    selection_summary: std::cell::RefCell<SelectionSummaryCache>,
     pub frame_index: u64,
     start_instant: Instant,
     pub(in crate::window) toasts: crate::window::toasts::ToastQueue,
@@ -214,6 +218,7 @@ impl EditorRuntime {
             },
             cached_validation: ValidationReport::default(),
             cached_validation_key: None,
+            selection_summary: std::cell::RefCell::default(),
             frame_index: 0,
             start_instant: Instant::now(),
             toasts: crate::window::toasts::ToastQueue::default(),
@@ -482,11 +487,7 @@ impl EditorRuntime {
             return None;
         }
         let scope = self.session.active_scope();
-        let origin = selection_centroid(
-            &self.session.document,
-            scope,
-            self.session.selection.ordered_ids(),
-        )?;
+        let origin = self.selection_centroid_cached()?;
         let local_yaw = match self.view_flags.coord_space {
             CoordSpace::World => None,
             CoordSpace::Local => self.session.selection.primary().and_then(|pid| {
@@ -504,6 +505,21 @@ impl EditorRuntime {
             camera.pos,
             camera.fov_y_rad,
         ))
+    }
+
+    /// [`selection_centroid`] of the current selection through the per-selection slot cache.
+    pub(super) fn selection_centroid_cached(&self) -> Option<[f32; 3]> {
+        let scope = self.session.active_scope();
+        let objects = self.session.document.scope_objects(scope);
+        let mut cache = self.selection_summary.borrow_mut();
+        match cache.get(&self.session).centroid(objects) {
+            Some(centroid) => centroid,
+            None => selection_centroid(
+                &self.session.document,
+                scope,
+                self.session.selection.ordered_ids(),
+            ),
+        }
     }
 
     pub(in crate::window) fn refresh_validation(&mut self) {

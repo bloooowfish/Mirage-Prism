@@ -13,6 +13,7 @@ mod tests;
 
 use crate::renderer::frame_state::FrameInputs;
 pub(crate) mod gpu_context;
+pub use self::gpu_cache::SceneAssetPrefetch;
 pub use self::gpu_context::PreparedD3dDevice;
 use gpu_context::GpuDeviceAndTargets;
 pub(crate) mod states;
@@ -26,6 +27,7 @@ use scratch::PassFrameScratch;
 mod animation;
 mod batches;
 pub mod camera;
+mod cb_ring;
 pub mod character;
 pub mod culling;
 pub mod d3d_helpers;
@@ -43,6 +45,7 @@ mod passes;
 pub mod posteffect;
 mod precipitation;
 mod profiler;
+mod row_min;
 pub mod shaders;
 mod sky_pass;
 pub mod ssr;
@@ -218,6 +221,9 @@ pub struct RendererConfig<'a> {
     pub diag: Option<&'a dyn crate::diag::CoreDiagSink>,
     /// Device created ahead of time (see [`PreparedD3dDevice`]); `None` creates one inline.
     pub prepared_device: Option<&'a PreparedD3dDevice>,
+    /// Scene decode started after `Scene::build` (see [`SceneAssetPrefetch`]); `None` reads
+    /// materials, shader packages and textures during the batch build.
+    pub scene_prefetch: Option<&'a SceneAssetPrefetch>,
 }
 
 fn build_initial_render_stats(
@@ -335,6 +341,8 @@ impl Renderer {
 
         let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let mut initial_meta = Vec::new();
+        let prefetched = config.scene_prefetch.and_then(SceneAssetPrefetch::take);
+        gpu.adopt_scene_prefetch(&mut shaders, prefetched);
         let self::batches::PreparedBatchBuild {
             mut batches,
             total_triangles,
@@ -666,6 +674,11 @@ impl Renderer {
                     batches: &self.scene_gpu.batches,
                     characters: self.scene_gpu.characters.as_mut(),
                     show_furniture: options.scene.show_furniture,
+                    animated_batches: &self.scene_gpu.animated_batches,
+                    dynamic_scene: self.scene_gpu.dynamic_scene.as_ref(),
+                    dynamic_casters: None,
+                    ring: &mut self.scratch.shadow_caster_ring,
+                    ring_draws: &mut self.scratch.shadow_caster_draws,
                 },
             )?;
         } else {

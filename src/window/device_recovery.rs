@@ -132,6 +132,7 @@ fn replace_device(
             window_dpi: Some(window.dpi()),
             diag: Some(&crate::logging::AppDiagSink),
             prepared_device: None,
+            scene_prefetch: None,
         },
     )?;
     let device = next.present_ui_targets().0;

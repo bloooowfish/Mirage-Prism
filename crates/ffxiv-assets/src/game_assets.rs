@@ -106,6 +106,25 @@ impl GameAssets {
         Some(arc)
     }
 
+    /// True when `path` is already staged (see `read_and_stage_mdl`).
+    pub fn is_mdl_staged(&self, path: &str) -> bool {
+        self.mdl_staging.contains_key(&normalize_path(path))
+    }
+
+    /// Stages MDL bytes read elsewhere (e.g. on the worker pool) under the same byte budget as
+    /// `read_and_stage_mdl`. Returns false when the budget is full or the path is already staged.
+    pub fn stage_mdl_bytes(&mut self, path: &str, bytes: Arc<[u8]>) -> bool {
+        let norm = normalize_path(path);
+        if self.mdl_staging.contains_key(&norm)
+            || self.mdl_staging_bytes.saturating_add(bytes.len()) > MAX_MDL_STAGING_BYTES
+        {
+            return false;
+        }
+        self.mdl_staging_bytes += bytes.len();
+        self.mdl_staging.insert(norm, bytes);
+        true
+    }
+
     pub fn take_staged_mdl(&mut self, path: &str) -> Option<Arc<[u8]>> {
         let norm = normalize_path(path);
         let staged = self.mdl_staging.remove(&norm)?;
@@ -221,6 +240,20 @@ impl GameAssets {
             return Some(cached.to_vec());
         }
         self.fast.read_with_pool(&norm, &mut self.reader_pool).ok()
+    }
+
+    /// Returns raw-cached bytes for `path` without touching SqPack.
+    pub fn raw_cached(&mut self, path: &str) -> Option<Arc<[u8]>> {
+        self.raw_cache_get(&normalize_path(path))
+    }
+
+    /// Inserts bytes read elsewhere into the raw cache, following the same policy as `read_bytes`
+    /// (textures, shaders, models and similar large assets are never raw-cached).
+    pub fn cache_raw_bytes(&mut self, path: &str, bytes: Arc<[u8]>) {
+        let norm = normalize_path(path);
+        if should_cache_raw(&norm) && !self.raw_cache.contains_key(&norm) {
+            self.raw_cache_insert(norm, bytes);
+        }
     }
 
     pub fn clear_raw_cache(&mut self) {

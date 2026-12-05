@@ -2,7 +2,6 @@ use glam::{Mat4, Vec3};
 
 use super::ViewportEnv;
 use crate::editor::picking::PickRay;
-use crate::editor::transforms::selection_centroid;
 use crate::housing_scene::ids::ZoneScope;
 use crate::renderer::camera::{
     Camera, FLY_SPEED_STOPS, MOVE_SPEED_MAX, MOVE_SPEED_MIN, effective_camera_move_speed,
@@ -29,7 +28,7 @@ impl EditorRuntime {
     pub(super) fn compute_orbit_pivot(&self, camera: &Camera) -> ([f32; 3], f32) {
         let scope = self.session.active_scope();
         let ids = self.session.selection.ordered_ids();
-        if let Some(c) = selection_centroid(&self.session.document, scope, ids) {
+        if let Some(c) = self.selection_centroid_cached() {
             let dist = (camera.pos - Vec3::from_array(c))
                 .length()
                 .clamp(0.5, 100.0);

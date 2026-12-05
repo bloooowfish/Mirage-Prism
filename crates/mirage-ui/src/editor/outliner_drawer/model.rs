@@ -73,21 +73,37 @@ pub(crate) struct RowActionTarget {
     pub can_delete: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn compute_row_action_target(
     obj: &PlacedObject,
     group_locked: bool,
     session: &EditorSession,
     scope: ZoneScope,
 ) -> RowActionTarget {
-    if session.selection.contains(obj.id) && session.selection.len() >= 2 {
-        let (editable, _) = session
+    compute_row_action_target_with(obj, group_locked, session, || {
+        session
             .selection
-            .partition_editable(&session.document, scope);
+            .partition_editable(&session.document, scope)
+            .0
+            .len()
+    })
+}
+
+/// [`compute_row_action_target`] with the editable-selection count supplied by the caller (the
+/// outliner passes its per-selection cache; it is only asked for multi-selection rows).
+pub(crate) fn compute_row_action_target_with(
+    obj: &PlacedObject,
+    group_locked: bool,
+    session: &EditorSession,
+    editable_count: impl FnOnce() -> usize,
+) -> RowActionTarget {
+    if session.selection.contains(obj.id) && session.selection.len() >= 2 {
+        let editable = editable_count();
         RowActionTarget {
             batch_count: Some(session.selection.len()),
             target_ids: session.selection.ordered_ids().to_vec(),
-            deletable_count: editable.len(),
-            can_delete: !editable.is_empty(),
+            deletable_count: editable,
+            can_delete: editable > 0,
         }
     } else {
         let can_delete = !obj.locked && !group_locked;

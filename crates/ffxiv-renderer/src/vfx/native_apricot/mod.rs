@@ -18,7 +18,7 @@ pub use params::{
 };
 pub use scene_keys::*;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::shader::MAX_QUAD_VERTS;
+use crate::assets::shpk::ShpkPackage;
 use crate::assets::{FastSqPack, GameAssets};
 use crate::renderer::d3d_helpers::{create_dynamic_cb, create_rt_target};
 use crate::renderer::gpu_cache::create_immutable_buffer;
@@ -81,8 +82,19 @@ impl NativeApricotShaders {
         height: u32,
         needed: ApricotNeededKinds,
     ) -> Result<Self> {
+        Self::load_with_packages(device, assets, (width, height), needed, HashMap::new())
+    }
+
+    /// [`Self::load`] reusing Apricot ShPks parsed ahead of time (keyed by package path).
+    pub(crate) fn load_with_packages(
+        device: &ID3D11Device,
+        assets: &GameAssets,
+        (width, height): (u32, u32),
+        needed: ApricotNeededKinds,
+        prefetched: HashMap<String, ShpkPackage>,
+    ) -> Result<Self> {
         let fast = assets.fast_sqpack();
-        let slots = load_apricot_packages(device, &fast, needed)?;
+        let slots = load_apricot_packages(device, &fast, needed, prefetched)?;
 
         let dof_lut_srv = create_identity_dof_lut(device)?;
 

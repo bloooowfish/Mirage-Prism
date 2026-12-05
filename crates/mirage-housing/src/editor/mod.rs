@@ -18,6 +18,7 @@ mod placement_snap;
 pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
+pub mod selection_cache;
 pub mod shell_collision;
 pub mod shopping;
 pub mod shopping_html;

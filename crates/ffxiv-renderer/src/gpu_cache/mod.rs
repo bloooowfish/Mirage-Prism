@@ -3,11 +3,14 @@ mod gc;
 mod material_build;
 mod material_select;
 mod prefetch;
+mod scene_prefetch;
 mod slots;
 mod textures;
 
 pub use env_slices::EnvSlicePlan;
 pub use material_build::GpuMaterial;
+pub(crate) use scene_prefetch::PrefetchedSceneAssets;
+pub use scene_prefetch::SceneAssetPrefetch;
 pub use slots::{CbRole, MaterialPassBinding, SysTexRole, VsSrvRole};
 pub(crate) use textures::load_multi_cubemap_array_srv_with_cs;
 #[cfg(test)]
@@ -49,6 +52,12 @@ pub struct GpuCache {
     pub skipped_materials: Vec<String>,
     texture_fallbacks: TextureFallbacks,
     prefetched_mtrls: HashMap<String, MtrlFile>,
+    /// Texture bytes from a [`SceneAssetPrefetch`], consumed by `prefetch_textures`.
+    staged_texture_bytes: HashMap<String, Vec<u8>>,
+    /// Load statistics of ShPks adopted from a [`SceneAssetPrefetch`] (reported with the batch).
+    adopted_shpk_stats: Vec<(String, (u64, f64, f64))>,
+    /// Apricot (VFX) ShPks parsed by a [`SceneAssetPrefetch`], taken by `VfxRenderer::new`.
+    prefetched_apricot: HashMap<String, crate::assets::shpk::ShpkPackage>,
     use_gen: u64,
     model_last_used: HashMap<String, u64>,
     material_last_used: HashMap<(String, bool, bool), u64>,
@@ -144,6 +153,9 @@ impl GpuCache {
             skipped_materials: Vec::new(),
             texture_fallbacks: TextureFallbacks::default(),
             prefetched_mtrls: HashMap::new(),
+            staged_texture_bytes: HashMap::new(),
+            adopted_shpk_stats: Vec::new(),
+            prefetched_apricot: HashMap::new(),
             use_gen: 0,
             model_last_used: HashMap::new(),
             material_last_used: HashMap::new(),

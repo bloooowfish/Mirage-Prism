@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,14 +20,38 @@ pub struct SelectionSnapshot {
     pub primary: Option<ObjectId>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Source of selection generations, shared by every [`SelectionState`] so a generation names
+/// one selection content even across replaced states.
+static NEXT_SELECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, Default)]
 pub struct SelectionState {
     order: Vec<ObjectId>,
     set: HashSet<ObjectId>,
     primary: Option<ObjectId>,
+    /// Changes on every mutation (`0` only for a never-modified empty selection); caches of
+    /// selection-derived data key on it.
+    generation: u64,
 }
 
+impl PartialEq for SelectionState {
+    fn eq(&self, other: &Self) -> bool {
+        self.order == other.order && self.primary == other.primary
+    }
+}
+
+impl Eq for SelectionState {}
+
 impl SelectionState {
+    /// Identifies the current selection content; different after any mutation.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn touch(&mut self) {
+        self.generation = NEXT_SELECTION_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn snapshot(&self) -> SelectionSnapshot {
         SelectionSnapshot {
             order: self.order.clone(),
@@ -35,6 +60,7 @@ impl SelectionState {
     }
 
     pub fn restore(&mut self, snap: &SelectionSnapshot) {
+        self.touch();
         self.order.clear();
         self.set.clear();
         for &id in &snap.order {
@@ -49,6 +75,7 @@ impl SelectionState {
     }
 
     pub fn clear(&mut self) {
+        self.touch();
         self.order.clear();
         self.set.clear();
         self.primary = None;
@@ -75,6 +102,7 @@ impl SelectionState {
     }
 
     pub fn apply(&mut self, ids: &[ObjectId], mode: SelectionMode) {
+        self.touch();
         match mode {
             SelectionMode::Replace => {
                 self.clear();
@@ -201,6 +229,7 @@ impl SelectionState {
 
     /// Drops IDs that no longer exist or are now hidden in `doc`.
     pub fn prune(&mut self, doc: &PresetDocument, scope: ZoneScope) {
+        self.touch();
         let visible: HashSet<ObjectId> = doc
             .scope_objects(scope)
             .iter()

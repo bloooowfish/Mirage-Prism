@@ -141,9 +141,10 @@ fn run_main(args: CliArgs) -> Result<()> {
         let startup = settings::load_or_migrate_settings(&app_paths.presets_dir);
         logging::apply_saved_filter(startup.settings.interface.verbose_logging);
         let game_dir = headless::resolve_headless_game_dir(&args, &startup.settings);
+        let prepared_device = window::DevicePrefetch::spawn();
         let mut assets = open_game_assets(&game_dir)?;
         let t_assets = t_start.elapsed();
-        return headless::run_headless(&args, &mut assets, t_start, t_assets);
+        return headless::run_headless(&args, &mut assets, (t_start, t_assets), prepared_device);
     }
     window::init_process_dpi_awareness();
     spawn_font_preload();

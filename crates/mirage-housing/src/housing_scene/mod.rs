@@ -562,6 +562,13 @@ fn load_furniture(
     rows: &[FurnitureRow],
     sgb_state: u8,
 ) -> Result<()> {
+    let roots: Vec<String> = rows
+        .iter()
+        .filter_map(|row| housing.furniture.get(&row.catalog_id))
+        .filter(|entry| entry.employment_npc_list_id().is_none())
+        .map(|entry| entry.sgb_path())
+        .collect();
+    builder.prefetch_sgb_trees(&roots);
     let mut employment_npc_lists = None;
     for (idx, row) in rows.iter().enumerate() {
         let Some(entry) = housing.furniture.get(&row.catalog_id) else {
@@ -615,6 +622,16 @@ pub(crate) fn load_input_objects(
     scope: ZoneScope,
     objects: &[SceneInputObject],
 ) -> Result<()> {
+    let roots: Vec<String> = objects
+        .iter()
+        .filter_map(
+            |obj| match resolve_object_sgb_path(housing, scope, obj.catalog_id) {
+                ResolvedObjectSgb::Sgb(path) => Some(path),
+                _ => None,
+            },
+        )
+        .collect();
+    builder.prefetch_sgb_trees(&roots);
     let mut employment_npc_lists = None;
     for obj in objects {
         let world = obj.transform.to_mat4();

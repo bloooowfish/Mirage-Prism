@@ -119,7 +119,7 @@ impl Renderer {
             };
             self.gpu
                 .ctx
-                .OMSetRenderTargets(Some(&light_rtvs), Some(&bank1.depth_dsv));
+                .OMSetRenderTargets(Some(&light_rtvs), Some(&bank1.depth_ro_dsv));
             self.gpu
                 .ctx
                 .OMSetDepthStencilState(&self.states.ds_dir_light, 1);
@@ -202,7 +202,7 @@ impl Renderer {
                     self.gpu.ctx.PSSetShaderResources(
                         0,
                         Some(&[
-                            Some(bank1.depth_copy_srv.clone()),
+                            Some(bank1.depth_srv.clone()),
                             Some(self.states.spm_srv.clone()),
                             Some(bank1.gbuf_srv[0].clone()),
                             Some(bank1.gbuf_srv[1].clone()),
@@ -262,7 +262,7 @@ impl Renderer {
                 self.gpu.ctx.PSSetShaderResources(
                     0,
                     Some(&[
-                        Some(bank1.depth_copy_srv.clone()),
+                        Some(bank1.depth_srv.clone()),
                         Some(self.states.dummy_occlusion_srv.clone()),
                         Some(self.states.sss_zero_srv.clone()),
                         Some(self.states.spm_srv.clone()),
@@ -308,8 +308,8 @@ impl Renderer {
         let bank = LightBankTargets {
             light_diff_rtv: bank1.light_diff_rtv.clone(),
             light_spec_rtv: bank1.light_spec_rtv.clone(),
-            depth_dsv: bank1.depth_dsv.clone(),
-            depth_copy_srv: bank1.depth_copy_srv.clone(),
+            depth_dsv: bank1.depth_ro_dsv.clone(),
+            depth_copy_srv: bank1.depth_srv.clone(),
             occlusion_srv: self.states.dummy_occlusion_srv.clone(),
             gbuf_0: bank1.gbuf_srv[0].clone(),
             gbuf_1: bank1.gbuf_srv[1].clone(),

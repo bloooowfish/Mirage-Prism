@@ -920,3 +920,86 @@ fn apricot_uv_set_count_precision_and_color2_hard_keys() {
     );
     assert!(!p_ov.iter().any(|&(k, _)| k == APRICOT_KEY_UV_SET_COUNT));
 }
+
+/// Reference per-corner evaluation (the pre-cache formula): curves, rotation and flipbook cell
+/// recomputed for every corner.
+fn reference_desc_uv(
+    desc: &crate::assets::avfx::AvfxParticleDesc,
+    idx: usize,
+    frame: f32,
+    du: f32,
+    dv: f32,
+) -> [f32; 2] {
+    let mut uv = match desc.textures.uv_sets.get(idx) {
+        None => [du + 0.5, dv + 0.5],
+        Some(set) => {
+            let (sin_r, cos_r) = set.rot.eval(frame, 0.0).sin_cos();
+            let x = du * set.scale_x.eval(frame, 1.0);
+            let y = dv * set.scale_y.eval(frame, 1.0);
+            [
+                cos_r * x - sin_r * y + 0.5 + set.scroll_x.eval(frame, 0.0),
+                sin_r * x + cos_r * y + 0.5 + set.scroll_y.eval(frame, 0.0),
+            ]
+        }
+    };
+    if idx == desc.textures.tc[0].binding.uv_set
+        && let Some(smpl) = &desc.simple
+        && (smpl.uv_cell_u > 1 || smpl.uv_cell_v > 1)
+    {
+        let cu = u32::from(smpl.uv_cell_u.max(1));
+        let cv = u32::from(smpl.uv_cell_v.max(1));
+        let cell = ((frame / smpl.uv_interval.max(1.0)).floor().max(0.0) as u32) % (cu * cv);
+        uv[0] = (uv[0] + (cell % cu) as f32) / cu as f32;
+        uv[1] = (uv[1] + (cell / cu) as f32) / cv as f32;
+    }
+    uv
+}
+
+#[test]
+fn vfx_desc_uv_cache_matches_per_corner_evaluation_bitwise() {
+    use crate::assets::avfx::{AvfxCurve1, AvfxParticleDesc, AvfxSimpleParticle, AvfxUvSet};
+    use crate::renderer::vfx::DescUv;
+
+    let curve = |keys: &[(f32, f32)]| AvfxCurve1 {
+        bv_post: 0,
+        keys: keys.to_vec(),
+    };
+    let mut desc = AvfxParticleDesc::default();
+    desc.textures.uv_sets = vec![
+        AvfxUvSet {
+            scale_x: curve(&[(0.0, 1.0), (30.0, 2.5)]),
+            scale_y: curve(&[(0.0, 0.75)]),
+            scroll_x: curve(&[(0.0, 0.0), (60.0, 1.3)]),
+            scroll_y: curve(&[(10.0, -0.2), (40.0, 0.4)]),
+            rot: curve(&[(0.0, 0.0), (45.0, 1.1)]),
+        },
+        AvfxUvSet::default(),
+    ];
+    desc.simple = Some(AvfxSimpleParticle {
+        uv_cell_u: 4,
+        uv_cell_v: 2,
+        uv_interval: 3.0,
+        ..AvfxSimpleParticle::default()
+    });
+    let corners = [
+        (-0.5, 0.5),
+        (0.5, 0.5),
+        (0.5, -0.5),
+        (-0.5, -0.5),
+        (0.13, -0.37),
+    ];
+    for frame in [0.0, 7.25, 19.5, 44.0, 90.0] {
+        for idx in 0..4 {
+            let cached = DescUv::new(&desc, idx, frame);
+            for (du, dv) in corners {
+                let got = cached.apply(du, dv);
+                let want = reference_desc_uv(&desc, idx, frame, du, dv);
+                assert_eq!(
+                    got.map(f32::to_bits),
+                    want.map(f32::to_bits),
+                    "uv set {idx}, frame {frame}, corner ({du}, {dv})"
+                );
+            }
+        }
+    }
+}

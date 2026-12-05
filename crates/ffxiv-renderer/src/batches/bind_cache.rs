@@ -14,19 +14,26 @@ use crate::renderer::types::{PreparedBatch, RenderOptions};
 
 const UNKNOWN_PTR: usize = usize::MAX;
 
+/// Last binding of one constant-buffer slot: `num == 0` means a whole-buffer legacy binding.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct CbSlotState {
+pub(crate) struct CbSlotState {
     ptr: usize,
     first: u32,
     num: u32,
 }
 
 impl CbSlotState {
-    const UNKNOWN: Self = Self {
+    pub(crate) const UNKNOWN: Self = Self {
         ptr: UNKNOWN_PTR,
         first: 0,
         num: 0,
     };
+}
+
+impl Default for CbSlotState {
+    fn default() -> Self {
+        Self::UNKNOWN
+    }
 }
 
 pub(super) struct PipelineBindCache {
@@ -79,7 +86,7 @@ pub(super) struct InstancingBindings<'a> {
 /// # Safety
 /// Every non-null pointer in `raws` must be a valid COM pointer of interface `T` that stays alive
 /// for the entire duration of `f`.
-pub(super) unsafe fn with_raw_com_slice<T: Interface>(
+pub(crate) unsafe fn with_raw_com_slice<T: Interface>(
     raws: &[*mut c_void],
     f: impl FnOnce(&[Option<T>]),
 ) {
@@ -94,7 +101,7 @@ pub(super) unsafe fn with_raw_com_slice<T: Interface>(
     f(slice);
 }
 
-pub(super) fn bind_vertex_buffers_raw(
+pub(crate) fn bind_vertex_buffers_raw(
     ctx: &ID3D11DeviceContext,
     vb: &ID3D11Buffer,
     strides: &[u32; 3],
@@ -117,11 +124,22 @@ pub(super) fn bind_vertex_buffers_raw(
     }
 }
 
-struct CbStageBindings {
-    raws: [*mut c_void; 8],
-    firsts: [u32; 8],
-    nums: [u32; 8],
-    max_slot: usize,
+/// Desired constant buffers of one shader stage: `nums[slot] > 0` binds a D3D11.1 range,
+/// `0` the whole buffer (or nothing for a null pointer).
+pub(crate) struct CbStageBindings<const N: usize> {
+    pub(crate) raws: [*mut c_void; N],
+    pub(crate) firsts: [u32; N],
+    pub(crate) nums: [u32; N],
+    pub(crate) max_slot: usize,
+}
+
+impl<const N: usize> CbStageBindings<N> {
+    pub(crate) const EMPTY: Self = Self {
+        raws: [null_mut::<c_void>(); N],
+        firsts: [0u32; N],
+        nums: [0u32; N],
+        max_slot: 0,
+    };
 }
 
 pub(super) struct PsResourceBindings<'a> {
@@ -133,12 +151,14 @@ pub(super) struct PsResourceBindings<'a> {
     pub(super) sys_sampler_slots: &'a [(u32, SysTexRole)],
 }
 
-fn apply_cb_stage_bindings(
+/// Applies `bindings`, skipping slots whose cached state already matches: ranges go one slot at
+/// a time through `*SetConstantBuffers1`, whole buffers in batched legacy calls.
+pub(crate) fn apply_cb_stage_bindings<const N: usize>(
     ctx: &ID3D11DeviceContext,
     ctx1: Option<&ID3D11DeviceContext1>,
     is_vs: bool,
-    bindings: &CbStageBindings,
-    cache_slots: &mut [CbSlotState; 8],
+    bindings: &CbStageBindings<N>,
+    cache_slots: &mut [CbSlotState; N],
 ) {
     let mut slot = 0usize;
     while slot < bindings.max_slot {
@@ -343,13 +363,8 @@ impl Renderer {
         batch: &PreparedBatch,
         cbs: &[(u32, CbRole)],
         inst: InstancingBindings<'_>,
-    ) -> CbStageBindings {
-        let mut bind = CbStageBindings {
-            raws: [null_mut::<c_void>(); 8],
-            firsts: [0u32; 8],
-            nums: [0u32; 8],
-            max_slot: 0,
-        };
+    ) -> CbStageBindings<8> {
+        let mut bind = CbStageBindings::EMPTY;
         for &(slot, role) in cbs {
             let s = slot as usize;
             if s < 8 {

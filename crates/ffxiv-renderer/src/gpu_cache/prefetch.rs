@@ -181,6 +181,12 @@ fn prefetch_shpk_files(
     Ok(out)
 }
 
+/// A texture to create: bytes staged by a scene prefetch, or read from SqPack.
+struct TextureSource {
+    path: String,
+    staged: Option<Vec<u8>>,
+}
+
 enum PrefetchedStageShader {
     Vs(String, u32, ID3D11VertexShader),
     Ps(String, u32, ID3D11PixelShader),
@@ -248,6 +254,34 @@ fn create_stage_shaders_batch(
 }
 
 impl GpuCache {
+    /// Adopts a scene decode started before the device existed (see [`super::SceneAssetPrefetch`]);
+    /// `None` (no prefetch, or it failed) leaves the batch build reading inline.
+    pub(crate) fn adopt_scene_prefetch(
+        &mut self,
+        shaders: &mut ShaderCache,
+        prefetched: Option<super::PrefetchedSceneAssets>,
+    ) {
+        let Some(prefetched) = prefetched else {
+            return;
+        };
+        for (path, mtrl) in prefetched.mtrls {
+            self.prefetched_mtrls.entry(path).or_insert(mtrl);
+        }
+        for (path, pkg, stats) in prefetched.shpks {
+            if !shaders.has_shpk(&path) {
+                shaders.insert_shpk(path.clone(), pkg);
+                self.adopted_shpk_stats.push((path, stats));
+            }
+        }
+        self.staged_texture_bytes = prefetched.textures;
+        self.prefetched_apricot = prefetched.apricot;
+    }
+
+    /// Hands over Apricot ShPks parsed by a scene prefetch (empty when there was none).
+    pub(crate) fn take_prefetched_apricot(&mut self) -> HashMap<String, ShpkPackage> {
+        std::mem::take(&mut self.prefetched_apricot)
+    }
+
     pub fn clear_prefetch_cache(&mut self) {
         self.prefetched_mtrls.clear();
         self.prefetched_mtrls.shrink_to_fit();
@@ -346,12 +380,16 @@ impl GpuCache {
             return Ok(());
         }
         let fast = assets.fast_sqpack();
-        let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique
+        let mut jobs: Vec<(usize, TextureSource, Option<SqPackLocation>)> = unique
             .into_iter()
             .enumerate()
             .map(|(orig_idx, path)| {
-                let loc = fast.locate(&normalize_path(&path));
-                (orig_idx, path, loc)
+                let staged = self.staged_texture_bytes.remove(&path);
+                let loc = staged
+                    .is_none()
+                    .then(|| fast.locate(&normalize_path(&path)))
+                    .flatten();
+                (orig_idx, TextureSource { path, staged }, loc)
             })
             .collect();
         sort_jobs_by_sqpack_loc(&mut jobs);
@@ -362,16 +400,15 @@ impl GpuCache {
             .map_chunks(jobs, move |chunk, pool| {
                 chunk
                     .into_iter()
-                    .map(|(orig_idx, path, loc)| {
-                        let res = match loc {
-                            Some(loc) => match fast_ref.read_location(&loc, pool) {
-                                Ok(bytes) => {
-                                    create_2d_tex_from_bytes(&dev, &path, &bytes).map(Some)
-                                }
-                                Err(_) => Ok(None),
-                            },
-                            None => Ok(None),
+                    .map(|(orig_idx, TextureSource { path, staged }, loc)| {
+                        let bytes = match (staged, loc) {
+                            (Some(bytes), _) => Some(bytes),
+                            (None, Some(loc)) => fast_ref.read_location(&loc, pool).ok(),
+                            (None, None) => None,
                         };
+                        let res = bytes.map_or(Ok(None), |bytes| {
+                            create_2d_tex_from_bytes(&dev, &path, &bytes).map(Some)
+                        });
                         (orig_idx, path, res)
                     })
                     .collect()
@@ -418,6 +455,9 @@ impl GpuCache {
             .into_iter()
             .filter(|p| !shaders.has_shpk(p))
             .collect();
+        for (path, (bytes, read_ms, parse_ms)) in self.adopted_shpk_stats.drain(..) {
+            timings.shpk.record(&path, bytes, read_ms, parse_ms);
+        }
         for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks, &mut timings.shpk)? {
             shaders.insert_shpk(path, pkg);
         }
@@ -498,6 +538,8 @@ impl GpuCache {
             }
         }
         timings.textures_ms += clock.lap();
+        // Speculatively read textures no selected pass samples are not needed any more.
+        self.staged_texture_bytes = HashMap::new();
         Ok(())
     }
 

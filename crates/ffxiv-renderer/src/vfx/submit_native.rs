@@ -18,8 +18,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 mod bindings;
+mod cb_cache;
+pub(super) use bindings::PreparedVfxLight;
 pub(super) use bindings::build_apricot_request;
-pub(super) use bindings::{PreparedVfxLight, VfxCbCache};
+pub(super) use cb_cache::{CbBindings, VfxCbCache};
 mod decals;
 #[cfg(test)]
 pub(crate) use decals::DecalPass;
@@ -27,6 +29,16 @@ pub(crate) use decals::DecalView;
 mod geometry;
 mod model;
 mod surfaces;
+
+/// A draw whose constant blocks are written and whose shader variant is resolved, waiting for
+/// its chunk's constant upload before it is issued.
+#[derive(Clone, Copy)]
+pub(super) struct PlannedDraw {
+    /// Index into the submitting pass's command list.
+    pub(super) item: usize,
+    pub(super) variant: (u32, u32),
+    pub(super) cbs: CbBindings,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct VfxFrame<'a> {
@@ -81,6 +93,41 @@ impl VfxRenderer {
         } else {
             pass.ds_read_only
         }
+    }
+
+    /// Plans draws `0..count` in ring-sized chunks and issues each chunk after its constant
+    /// blocks are uploaded (one draw per chunk without a ring). Returns the draws issued.
+    pub(super) fn submit_chunked<P, I>(
+        &mut self,
+        (device, ctx): (&ID3D11Device, &ID3D11DeviceContext),
+        count: usize,
+        mut plan: P,
+        mut issue: I,
+    ) -> Result<usize>
+    where
+        P: FnMut(&mut Self, usize) -> Result<Option<PlannedDraw>>,
+        I: FnMut(&mut Self, &PlannedDraw) -> Result<()>,
+    {
+        let mut planned = std::mem::take(&mut self.scratch.planned_draws);
+        let mut draws = 0;
+        let mut next = 0;
+        while next < count {
+            planned.clear();
+            self.scratch.cb_cache.begin_chunk(device, ctx);
+            while next < count && self.scratch.cb_cache.chunk_has_room(planned.len()) {
+                if let Some(draw) = plan(self, next)? {
+                    planned.push(draw);
+                }
+                next += 1;
+            }
+            self.scratch.cb_cache.finish_chunk(ctx)?;
+            for draw in &planned {
+                issue(self, draw)?;
+            }
+            draws += planned.len();
+        }
+        self.scratch.planned_draws = planned;
+        Ok(draws)
     }
 
     pub(super) fn render_native_apricot(&mut self, pass: &VfxFrame) -> Result<usize> {

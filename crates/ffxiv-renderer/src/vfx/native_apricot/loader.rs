@@ -170,6 +170,15 @@ impl LoadedApricotPackage {
             .read_with_pool(path, pool)
             .with_context(|| format!("missing retail Apricot shader package: {path}"))?;
         let pkg = ShpkPackage::parse_shared(path, Arc::from(bytes))?;
+        Self::from_package(device, path, pkg)
+    }
+
+    /// Builds the package's default PASS_0 shaders from an already parsed ShPk.
+    pub(crate) fn from_package(
+        device: &ID3D11Device,
+        path: &'static str,
+        pkg: ShpkPackage,
+    ) -> Result<Self> {
         let pass = pkg
             .select_pass_by_id(&[], &[], APRICOT_PASS_0)
             .ok_or_else(|| anyhow!("{path} missing PASS_0 (0x{APRICOT_PASS_0:08X})"))?;
@@ -393,10 +402,13 @@ impl ApricotNeededKinds {
     }
 }
 
+/// Loads the needed Apricot packages, reusing `prefetched` parsed ShPks (keyed by path) and
+/// reading the rest.
 pub(super) fn load_apricot_packages(
     device: &ID3D11Device,
     fast: &Arc<FastSqPack>,
     needed: ApricotNeededKinds,
+    mut prefetched: HashMap<String, ShpkPackage>,
 ) -> Result<[Option<LoadedApricotPackage>; 6]> {
     let flags = needed.as_flags();
     let mut indices = Vec::with_capacity(6);
@@ -406,9 +418,11 @@ pub(super) fn load_apricot_packages(
             let dev = device.clone();
             let fast_ref = Arc::clone(fast);
             let path = ALL_APRICOT_PATHS[idx];
+            let parsed = prefetched.remove(path);
             indices.push(idx);
-            tasks.push(move |pool: &mut SqPackReaderPool| {
-                LoadedApricotPackage::load_from_fast_with_pool(&dev, &fast_ref, pool, path)
+            tasks.push(move |pool: &mut SqPackReaderPool| match parsed {
+                Some(pkg) => LoadedApricotPackage::from_package(&dev, path, pkg),
+                None => LoadedApricotPackage::load_from_fast_with_pool(&dev, &fast_ref, pool, path),
             });
         }
     }

@@ -13,6 +13,13 @@ pub(crate) struct ShadowDepthPass<'a> {
     pub batches: &'a [PreparedBatch],
     pub characters: Option<&'a mut crate::renderer::character::CharacterGpuRuntime>,
     pub show_furniture: bool,
+    pub animated_batches: &'a [usize],
+    pub dynamic_scene: Option<&'a crate::renderer::dynamic_scene::DynamicSceneRuntime>,
+    /// [`dynamic_caster_batches`], built by the first `DynamicOnly` bake of the frame.
+    pub dynamic_casters: Option<Vec<usize>>,
+    /// Caster-matrix ring shared with the directional-shadow pass, and its pending draws.
+    pub ring: &'a mut crate::renderer::cb_ring::LazyCbRing,
+    pub ring_draws: &'a mut Vec<crate::renderer::lighting_passes::ShadowCasterDraw>,
 }
 
 pub trait ShadowWriter {
@@ -53,7 +60,28 @@ impl ShadowDepthPass<'_> {
         filter: CasterFilter,
         indices: &mut Vec<usize>,
     ) -> Result<()> {
-        collect_light_candidate_batches(self.batches, entry, self.show_furniture, filter, indices);
+        let candidates = if filter == CasterFilter::DynamicOnly {
+            let (animated, dynamic_scene) = (self.animated_batches, self.dynamic_scene);
+            Some(
+                self.dynamic_casters
+                    .get_or_insert_with(|| dynamic_caster_batches(animated, dynamic_scene))
+                    .as_slice(),
+            )
+        } else {
+            None
+        };
+        collect_light_candidate_batches(
+            self.batches,
+            candidates,
+            entry,
+            self.show_furniture,
+            filter,
+            indices,
+        );
+        #[cfg(debug_assertions)]
+        if candidates.is_some() {
+            debug_check_dynamic_candidates(self.batches, entry, self.show_furniture, indices);
+        }
         let cand_len = indices.len();
         let has_chara_casters = filter != CasterFilter::StaticOnly
             && entry.include_furniture_casters
@@ -110,6 +138,11 @@ impl ShadowDepthPass<'_> {
             std::slice::from_ref(&entry.light_dir)
         };
         let mut result = if cand_len > 0 {
+            let has_ring = self.ring.probe(
+                self.device,
+                self.ctx,
+                crate::renderer::lighting_passes::CASTER_RING_WINDOWS,
+            );
             let mut cache = ShadowBindCache::default();
             let mut state = ShadowFaceState {
                 ctx: self.ctx,
@@ -123,6 +156,8 @@ impl ShadowDepthPass<'_> {
                 entry,
                 filter,
                 cand_len,
+                ring: has_ring.then_some(&mut *self.ring),
+                ring_draws: &mut *self.ring_draws,
             };
             let bg_res = directions
                 .iter()
@@ -232,6 +267,32 @@ impl ShadowWriter for ShadowDepthPass<'_> {
         copy_dsv_depth(self.ctx, &entry.dsv, &static_target.0)?;
         self.bake_faces(entry, &entry.dsv, false, CasterFilter::DynamicOnly, indices)
     }
+}
+
+/// Debug builds: the restricted `DynamicOnly` scan must find the same batches as a full scan.
+#[cfg(debug_assertions)]
+fn debug_check_dynamic_candidates(
+    batches: &[PreparedBatch],
+    entry: &BakedLocalShadow,
+    show_furniture: bool,
+    found: &[usize],
+) {
+    let mut full = Vec::new();
+    collect_light_candidate_batches(
+        batches,
+        None,
+        entry,
+        show_furniture,
+        CasterFilter::DynamicOnly,
+        &mut full,
+    );
+    let mut found = found.to_vec();
+    found.sort_unstable();
+    full.sort_unstable();
+    debug_assert_eq!(
+        found, full,
+        "dynamic caster batches missed a DynamicOnly caster"
+    );
 }
 
 fn shadow_tile_viewport(kind: BakedShadowKind, face: usize, tile_size: u32) -> D3D11_VIEWPORT {

@@ -21,6 +21,10 @@ use crate::renderer::profiler::{BatchLoadBreakdown, StageClock};
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::Scene;
 
+pub(crate) use bind_cache::{
+    CbSlotState, CbStageBindings, apply_cb_stage_bindings, bind_vertex_buffers_raw,
+    with_raw_com_slice,
+};
 pub(super) use transparent_sort::TransparentScratch;
 pub(crate) use water_lightshaft::{
     WaterCausticsDrawArgs, WaterSsrDrawArgs, WaterVisibleSet, draw_water_caustics_geometry,

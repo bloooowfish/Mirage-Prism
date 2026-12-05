@@ -2,8 +2,8 @@ use egui::{RichText, Vec2};
 
 use crate::housing_scene::ids::{ObjectId, ZoneScope};
 use crate::i18n::UiLanguage;
-use mirage_housing::editor::document::Transform3D;
-use mirage_housing::editor::selection::SelectionGroupSummary;
+use mirage_housing::editor::document::{PlacedObject, Transform3D};
+use mirage_housing::editor::selection_cache::SelectionSummary;
 use mirage_housing::editor::transforms::{
     AlignMode, Axis, RotationPivot, compute_multi_absolute_axis_preview,
     compute_multi_absolute_yaw_preview, compute_multi_transform_preview, shared_axis_value,
@@ -33,23 +33,18 @@ pub(super) fn draw_multi_inspector(
 ) {
     let scope = data.session.active_scope();
     let count = data.session.selection.len();
-    let (editable_ids, locked_count) = data
-        .session
-        .selection
-        .partition_editable(&data.session.document, scope);
-    let group_summary = SelectionGroupSummary::from_selection(
-        &data.session.document,
-        scope,
-        data.session.selection.ordered_ids(),
-    );
-    let group_btns = group_action_buttons(&group_summary, true);
+    // Editable IDs, group summary and object slots are cached per selection and revision.
+    let mut cache = std::mem::take(&mut state.selection_summary);
+    let sel = cache.get(data.session);
+    let locked_count = sel.locked_count;
+    let group_btns = group_action_buttons(&sel.groups, true);
 
     draw_multi_header_card(
         ui,
         MultiHeaderMeta {
             count,
             locked_count,
-            editable_count: editable_ids.len(),
+            editable_count: sel.editable.len(),
             next_group_id: data.session.document.next_group_id.max(1),
             group_btns,
         },
@@ -57,12 +52,13 @@ pub(super) fn draw_multi_inspector(
         commands,
     );
     ui.add_space(sp::S);
-    draw_multi_transform_card(ui, &editable_ids, scope, state, data, commands);
+    draw_multi_transform_card(ui, sel, scope, state, data, commands);
     ui.add_space(sp::S);
-    draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
+    draw_multi_align_distribute_mirror_card(ui, sel.editable.len(), state, commands);
     ui.add_space(sp::S);
-    draw_multi_vfx_card(ui, &editable_ids, scope, state, data, commands);
-    draw_multi_batch_dye_card(ui, &editable_ids, scope, state, data, commands);
+    draw_multi_vfx_card(ui, sel, scope, state, data, commands);
+    draw_multi_batch_dye_card(ui, sel, scope, state, data, commands);
+    state.selection_summary = cache;
 }
 
 fn draw_multi_header_card(
@@ -234,7 +230,7 @@ fn draw_multi_transform_mode_toggle(ui: &mut egui::Ui, state: &mut EditorUiState
 
 fn draw_multi_transform_card(
     ui: &mut egui::Ui,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
     scope: ZoneScope,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
@@ -252,7 +248,7 @@ fn draw_multi_transform_card(
                 ui,
                 IconKind::DropToFloor,
                 ButtonTone::Ghost,
-                !editable_ids.is_empty(),
+                !sel.editable.is_empty(),
                 lang.t("inspector.drop_to_floor_tip"),
             )
             .clicked()
@@ -267,10 +263,10 @@ fn draw_multi_transform_card(
 
         match state.inspector.multi_transform_mode {
             MultiTransformMode::Relative => {
-                draw_multi_relative_transform_body(ui, editable_ids, scope, state, data, commands);
+                draw_multi_relative_transform_body(ui, sel, scope, state, data, commands);
             }
             MultiTransformMode::Absolute => {
-                draw_multi_absolute_transform_body(ui, editable_ids, scope, state, data, commands);
+                draw_multi_absolute_transform_body(ui, sel, scope, state, data, commands);
             }
         }
     });
@@ -278,7 +274,7 @@ fn draw_multi_transform_card(
 
 fn draw_multi_relative_transform_body(
     ui: &mut egui::Ui,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
     scope: ZoneScope,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
@@ -295,7 +291,7 @@ fn draw_multi_relative_transform_body(
         lang,
     };
 
-    ui.add_enabled_ui(!editable_ids.is_empty(), |ui| {
+    ui.add_enabled_ui(!sel.editable.is_empty(), |ui| {
         let mut delta_pos = state
             .inspector
             .active_multi_drag
@@ -319,7 +315,7 @@ fn draw_multi_relative_transform_body(
         );
         emit_multi_transform_gesture(
             MultiGestureInput {
-                editable_ids,
+                sel,
                 scope,
                 delta_pos,
                 delta_yaw,
@@ -334,19 +330,32 @@ fn draw_multi_relative_transform_body(
     });
 }
 
+/// `(id, live transform)` of the editable objects in scope order.
 fn editable_object_pairs(
     data: &EditorUiContext<'_>,
     scope: ZoneScope,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
 ) -> Vec<(ObjectId, Transform3D)> {
-    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
-    data.session
-        .document
-        .scope_objects(scope)
-        .iter()
-        .filter(|o| editable_set.contains(&o.id))
+    editable_objects(data, scope, sel)
         .map(|o| (o.id, o.transform))
         .collect()
+}
+
+/// Editable objects in scope order: through the cached slots, or a scan when they are stale.
+fn editable_objects<'a>(
+    data: &'a EditorUiContext<'_>,
+    scope: ZoneScope,
+    sel: &'a SelectionSummary,
+) -> Box<dyn Iterator<Item = &'a PlacedObject> + 'a> {
+    let objects = data.session.document.scope_objects(scope);
+    match sel.editable_objects(objects) {
+        Some(iter) => Box::new(iter),
+        None => {
+            let editable_set: std::collections::HashSet<ObjectId> =
+                sel.editable.iter().copied().collect();
+            Box::new(objects.iter().filter(move |o| editable_set.contains(&o.id)))
+        }
+    }
 }
 
 fn abs_preview_entries(
@@ -457,14 +466,14 @@ fn draw_abs_drag_cell(
 
 fn draw_multi_absolute_transform_body(
     ui: &mut egui::Ui,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
     scope: ZoneScope,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
-    let initial_pairs = editable_object_pairs(data, scope, editable_ids);
+    let initial_pairs = editable_object_pairs(data, scope, sel);
     let transforms: Vec<Transform3D> = initial_pairs.iter().map(|&(_, tf)| tf).collect();
     let avail_w = ui.available_width();
     let ctrl_h = theme::control_h(ui);
@@ -535,7 +544,7 @@ fn draw_multi_absolute_transform_body(
 }
 
 struct MultiGestureInput<'a> {
-    editable_ids: &'a [ObjectId],
+    sel: &'a SelectionSummary,
     scope: ZoneScope,
     delta_pos: [f32; 3],
     delta_yaw: f32,
@@ -551,14 +560,7 @@ fn emit_multi_transform_gesture(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     if input.started {
-        let initial: Vec<(ObjectId, Transform3D)> = data
-            .session
-            .document
-            .scope_objects(input.scope)
-            .iter()
-            .filter(|o| input.editable_ids.contains(&o.id))
-            .map(|o| (o.id, o.transform))
-            .collect();
+        let initial = editable_object_pairs(data, input.scope, input.sel);
         state.inspector.active_multi_drag = Some(ActiveMultiDrag {
             initial,
             pivot: state.inspector.batch_pivot,
@@ -789,20 +791,16 @@ fn draw_multi_align_distribute_mirror_card(
 
 fn draw_multi_vfx_card(
     ui: &mut egui::Ui,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
     scope: ZoneScope,
     state: &EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
     let mut vfx_ids = Vec::new();
     let mut enabled_cnt = 0usize;
     let mut disabled_cnt = 0usize;
-    for obj in data.session.document.scope_objects(scope) {
-        if !editable_set.contains(&obj.id) {
-            continue;
-        }
+    for obj in editable_objects(data, scope, sel) {
         let has_vfx = data
             .catalog
             .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
@@ -870,23 +868,16 @@ fn draw_multi_vfx_card(
 
 fn draw_multi_batch_dye_card(
     ui: &mut egui::Ui,
-    editable_ids: &[ObjectId],
+    sel: &SelectionSummary,
     scope: ZoneScope,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.prefs.ui_lang;
-    let editable_set: std::collections::HashSet<ObjectId> = editable_ids.iter().copied().collect();
     let mut eligible_stains = Vec::new();
     let mut undyeable_count = 0usize;
-    for obj in data
-        .session
-        .document
-        .scope_objects(scope)
-        .iter()
-        .filter(|obj| editable_set.contains(&obj.id))
-    {
+    for obj in editable_objects(data, scope, sel) {
         let dyeable =
             mirage_housing::editor::is_furniture_dyeable(data.catalog, scope, obj.catalog_id);
         if dyeable || obj.stain != 0 {
@@ -900,7 +891,7 @@ fn draw_multi_batch_dye_card(
         ui.set_width(ui.available_width());
         theme::section_header(ui, None, lang.t("inspector.batch_dye"), |_| {});
         ui.add_space(sp::XS + 1.0);
-        if !editable_ids.is_empty() && eligible_stains.is_empty() {
+        if !sel.editable.is_empty() && eligible_stains.is_empty() {
             ui.colored_label(GLASS_MUTED, lang.t("inspector.batch_dye_none_supported"));
             return;
         }

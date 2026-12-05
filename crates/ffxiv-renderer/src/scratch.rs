@@ -1,12 +1,10 @@
-use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_FEATURE_D3D11_OPTIONS, D3D11_FEATURE_DATA_D3D11_OPTIONS, ID3D11DeviceContext1,
-};
+use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext1;
 use windows::core::Interface;
 
 use super::*;
+use crate::renderer::cb_ring::{CbWindow, LazyCbRing, supports_cb_offsetting};
 use crate::renderer::scene_gpu::BatchBuckets;
 use crate::renderer::water_occlusion::WaterOcclusionTracker;
 
@@ -25,21 +23,6 @@ pub(super) struct PackedInstanceChunk {
     pub(super) prev_num_consts: u32,
     pub(super) inst_start: usize,
     pub(super) inst_count: u32,
-}
-
-fn supports_cb_offsetting(device: &ID3D11Device) -> bool {
-    let mut opts = D3D11_FEATURE_DATA_D3D11_OPTIONS::default();
-    // SAFETY: `opts` matches `D3D11_FEATURE_D3D11_OPTIONS` and remains live for `CheckFeatureSupport`.
-    let ok = unsafe {
-        device
-            .CheckFeatureSupport(
-                D3D11_FEATURE_D3D11_OPTIONS,
-                (&mut opts as *mut D3D11_FEATURE_DATA_D3D11_OPTIONS).cast::<c_void>(),
-                std::mem::size_of::<D3D11_FEATURE_DATA_D3D11_OPTIONS>() as u32,
-            )
-            .is_ok()
-    };
-    ok && opts.ConstantBufferOffsetting.as_bool()
 }
 
 pub(super) struct PassFrameScratch {
@@ -88,6 +71,12 @@ pub(super) struct PassFrameScratch {
     /// Set at frame end with TAA on: the next depth sync swaps `depth_copy` into `depth_prev`.
     pub(super) depth_prev_swap_pending: bool,
     pub(super) local_lights_scratch: Vec<lighting_passes::PreparedLocalLight>,
+    /// Ring for per-light parameter blocks, and the windows of the chunk being drawn.
+    pub(super) local_light_ring: LazyCbRing,
+    pub(super) local_light_windows: Vec<(CbWindow, Option<CbWindow>)>,
+    /// Ring for directional-shadow caster matrices, and the chunks waiting for its upload.
+    pub(super) shadow_caster_ring: LazyCbRing,
+    pub(super) shadow_caster_draws: Vec<lighting_passes::ShadowCasterDraw>,
     pub(super) visible_decal_batches: Vec<usize>,
     pub(super) visible_transparent_batches: Vec<usize>,
     pub(super) visible_lightshaft_batches: Vec<usize>,
@@ -99,6 +88,8 @@ pub(super) struct PassFrameScratch {
     pub(super) water_visible: batches::WaterVisibleSet,
     pub(super) last_draw_calls: usize,
     pub(super) transparent_draws: usize,
+    /// Bytes last uploaded to `cb_wetness`; the buffer is only remapped when they change.
+    pub(super) last_wetness: Option<[u8; 32]>,
 }
 
 impl PassFrameScratch {
@@ -139,7 +130,7 @@ impl PassFrameScratch {
     }
 
     pub(super) fn update_environment_buffers(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         eval_env: &crate::assets::env::EvaluatedEnv,
         options: types::RenderOptions,
@@ -163,7 +154,11 @@ impl PassFrameScratch {
             (0.0, 0.0)
         };
         let wetness_bytes = params::pack_wetness_param(wet_0, wet_1);
-        update_dynamic_buffer(ctx, &self.cb_wetness, &wetness_bytes)?;
+        // Wetness only changes with the environment (constant indoors), unlike the waving blocks.
+        if self.last_wetness != Some(wetness_bytes) {
+            update_dynamic_buffer(ctx, &self.cb_wetness, &wetness_bytes)?;
+            self.last_wetness = Some(wetness_bytes);
+        }
         Ok(waving_bytes)
     }
 
@@ -220,6 +215,10 @@ impl PassFrameScratch {
             depth_copy_dirty: true,
             depth_prev_swap_pending: false,
             local_lights_scratch: Vec::with_capacity(64),
+            local_light_ring: LazyCbRing::default(),
+            local_light_windows: Vec::with_capacity(64),
+            shadow_caster_ring: LazyCbRing::default(),
+            shadow_caster_draws: Vec::with_capacity(256),
             visible_decal_batches: Vec::with_capacity(32),
             visible_transparent_batches: Vec::with_capacity(64),
             visible_lightshaft_batches: Vec::with_capacity(16),
@@ -231,6 +230,7 @@ impl PassFrameScratch {
             water_order_scratch: Vec::with_capacity(16),
             last_draw_calls: draw_calls,
             transparent_draws: 0,
+            last_wetness: None,
         })
     }
 }

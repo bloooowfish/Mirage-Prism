@@ -666,7 +666,7 @@
   "options.display.gamma_reset": "50 (Default)",
   "options.display.gamma_tip": "Adjusts display gamma correction (0-100, default 50 = 1.00).",
   "options.display.limit_idle_fps": "Limit frame rate after 1 minute of inactivity (15 FPS)",
-  "options.display.limit_idle_fps_tip": "Caps the frame rate to 15 FPS when no input is detected for 1 minute, and restores immediately on any input.",
+  "options.display.limit_idle_fps_tip": "Caps the frame rate to 15 FPS when no input is detected for 1 minute. While only background animation (water, effects, animated objects) keeps the scene moving, the frame rate drops to 30 FPS after 2 seconds without input. Any input restores it immediately.",
   "options.display.limit_inactive_fps": "Limit frame rate when client is inactive (15 FPS)",
   "options.display.limit_inactive_fps_tip": "Limits the frame rate to 15 FPS when using another application while inactive.",
   "options.display.resolution_presets": "Presets (Windowed)",

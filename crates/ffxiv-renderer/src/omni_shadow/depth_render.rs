@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use bytemuck::cast_slice;
 use glam::Mat4;
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
@@ -16,8 +16,14 @@ use windows::core::Interface;
 
 use super::math::{BakedLocalShadow, BakedShadowKind, should_exclude_self_shadow};
 use crate::renderer::PreparedBatch;
+use crate::renderer::batches::{bind_vertex_buffers_raw, with_raw_com_slice};
+use crate::renderer::cb_ring::LazyCbRing;
 use crate::renderer::culling::Frustum;
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::dynamic_scene::DynamicSceneRuntime;
+use crate::renderer::lighting_passes::{
+    CHUNK_INSTANCES, CHUNK_MAX_WINDOWS, INSTANCE_FLOATS, ShadowCasterDraw,
+};
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::types::BatchInstance;
 
@@ -187,18 +193,7 @@ impl ShadowBindCache {
                 || self.vb_strides != batch.vb_strides
                 || self.vb_offsets != batch.vb_offsets
             {
-                let vbs = [
-                    Some(batch.vb.clone()),
-                    Some(batch.vb.clone()),
-                    Some(batch.vb.clone()),
-                ];
-                ctx.IASetVertexBuffers(
-                    0,
-                    3,
-                    Some(vbs.as_ptr()),
-                    Some(batch.vb_strides.as_ptr()),
-                    Some(batch.vb_offsets.as_ptr()),
-                );
+                bind_vertex_buffers_raw(ctx, &batch.vb, &batch.vb_strides, &batch.vb_offsets);
                 self.vb = vb_ptr;
                 self.vb_strides = batch.vb_strides;
                 self.vb_offsets = batch.vb_offsets;
@@ -226,8 +221,29 @@ impl ShadowBindCache {
     }
 }
 
+/// Batches that can hold a [`CasterFilter::DynamicOnly`] caster: animated batches (animation
+/// chain or object behavior) plus batches with instances being dragged (`shadow_dynamic`).
+/// Sorted ascending without duplicates, matching the order of a full scan.
+pub(super) fn dynamic_caster_batches(
+    animated_batches: &[usize],
+    dynamic_scene: Option<&DynamicSceneRuntime>,
+) -> Vec<usize> {
+    let mut out = animated_batches.to_vec();
+    if let Some(rt) = dynamic_scene {
+        for handle in rt.index.handles.values().filter(|h| h.dragging) {
+            out.extend(handle.instances.iter().map(|iref| iref.batch_idx));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Collects the batches with at least one caster for `entry`. `candidates` restricts the scan to
+/// a sorted subset (the dynamic caster batches); `None` scans every batch.
 pub(super) fn collect_light_candidate_batches(
     batches: &[PreparedBatch],
+    candidates: Option<&[usize]>,
     entry: &BakedLocalShadow,
     show_furniture: bool,
     filter: CasterFilter,
@@ -239,16 +255,19 @@ pub(super) fn collect_light_candidate_batches(
     } else {
         1
     };
-    for (bi, batch) in batches.iter().enumerate() {
+    let mut scan = |bi: usize| {
+        let Some(batch) = batches.get(bi) else {
+            return;
+        };
         if batch.mesh_index_count == 0 || batch.is_transparent {
-            continue;
+            return;
         }
         if !batch.any_always_visible
             && !entry.face_frustums[..face_count]
                 .iter()
                 .any(|f| f.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max))
         {
-            continue;
+            return;
         }
         let has_caster = batch.instances.iter().any(|inst| {
             inst.visible
@@ -261,6 +280,10 @@ pub(super) fn collect_light_candidate_batches(
         if has_caster {
             out.push(bi);
         }
+    };
+    match candidates {
+        Some(list) => list.iter().for_each(|&bi| scan(bi)),
+        None => (0..batches.len()).for_each(&mut scan),
     }
     out.sort_unstable_by_key(|&bi| {
         let b = &batches[bi];
@@ -285,6 +308,10 @@ pub(super) struct ShadowFaceState<'a> {
     pub entry: &'a BakedLocalShadow,
     pub filter: CasterFilter,
     pub cand_len: usize,
+    /// Caster-matrix ring (when the device binds constant-buffer offsets) and the chunks
+    /// waiting for its upload; `None` maps `cb_instancing` per chunk.
+    pub ring: Option<&'a mut LazyCbRing>,
+    pub ring_draws: &'a mut Vec<ShadowCasterDraw>,
 }
 
 pub(super) fn render_depth_face(
@@ -302,6 +329,10 @@ pub(super) fn render_depth_face(
     let entry = state.entry;
     let filter = state.filter;
     let cand_len = state.cand_len;
+    if let Some(ring) = state.ring.as_deref_mut() {
+        ring.staging_mut().clear();
+        state.ring_draws.clear();
+    }
 
     for ci in 0..cand_len {
         let batch_idx = indices[ci];
@@ -328,26 +359,25 @@ pub(super) fn render_depth_face(
         if indices.len() == cand_len {
             continue;
         }
-        cache.bind_batch(
-            state.ctx,
-            state.shaders,
-            state.rs_shadow_back,
-            state.rs_shadow_none,
-            batch,
-            batch.local_shadow_two_sided,
-        );
+        if state.ring.is_none() {
+            bind_shadow_batch(state, cache, batch_idx);
+        }
 
         let active = &indices[cand_len..];
-        for chunk in active.chunks(33) {
+        for chunk in active.chunks(CHUNK_INSTANCES) {
             for (slot, &inst_idx) in chunk.iter().enumerate() {
                 let inst = &batch.instances[inst_idx];
                 let mv_t = (light_view * inst.world).transpose();
-                let off = slot * 24;
+                let off = slot * INSTANCE_FLOATS;
                 state.instance_scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
                 state.instance_scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
                 state.instance_scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
             }
-            let used_floats = chunk.len() * 24 - 12;
+            let used_floats = chunk.len() * INSTANCE_FLOATS - 12;
+            if state.ring.is_some() {
+                stage_shadow_chunk(state, cache, batch_idx, chunk.len(), used_floats)?;
+                continue;
+            }
             update_dynamic_buffer(
                 state.ctx,
                 state.cb_instancing,
@@ -365,6 +395,106 @@ pub(super) fn render_depth_face(
             }
         }
     }
+    if state.ring.is_some() {
+        flush_shadow_draws(state, cache)?;
+        // Later users of VS b1 expect the whole shared instancing buffer.
+        // SAFETY: `cb_instancing` is a live constant buffer of this context's device.
+        unsafe {
+            state
+                .ctx
+                .VSSetConstantBuffers(1, Some(&[Some(state.cb_instancing.clone())]));
+        }
+    }
     indices.truncate(cand_len);
+    Ok(())
+}
+
+fn bind_shadow_batch(state: &ShadowFaceState<'_>, cache: &mut ShadowBindCache, batch_idx: usize) {
+    let batch = &state.batches[batch_idx];
+    cache.bind_batch(
+        state.ctx,
+        state.shaders,
+        state.rs_shadow_back,
+        state.rs_shadow_none,
+        batch,
+        batch.local_shadow_two_sided,
+    );
+}
+
+/// Stages one chunk's matrices in the ring, first flushing the pending draws when it is full.
+fn stage_shadow_chunk(
+    state: &mut ShadowFaceState<'_>,
+    cache: &mut ShadowBindCache,
+    batch_idx: usize,
+    count: usize,
+    used_floats: usize,
+) -> Result<()> {
+    if state
+        .ring
+        .as_deref()
+        .is_some_and(|ring| ring.remaining_windows() < CHUNK_MAX_WINDOWS)
+    {
+        flush_shadow_draws(state, cache)?;
+    }
+    let Some(ring) = state.ring.as_deref_mut() else {
+        return Ok(());
+    };
+    let window = ring
+        .staging_mut()
+        .push(cast_slice(&state.instance_scratch[..used_floats]))
+        .ok_or_else(|| anyhow!("local shadow caster ring overflow"))?;
+    state.ring_draws.push(ShadowCasterDraw {
+        batch_idx,
+        count: count as u32,
+        window,
+    });
+    Ok(())
+}
+
+/// Uploads the staged chunks with one map and issues their draws in staging order.
+fn flush_shadow_draws(state: &mut ShadowFaceState<'_>, cache: &mut ShadowBindCache) -> Result<()> {
+    if state.ring_draws.is_empty() {
+        return Ok(());
+    }
+    let Some(lazy) = state.ring.as_deref_mut() else {
+        return Ok(());
+    };
+    lazy.upload(state.ctx)?;
+    if let Some(ring) = lazy.ring() {
+        let raws = [ring.buffer().as_raw()];
+        for draw in state.ring_draws.iter() {
+            let batch = &state.batches[draw.batch_idx];
+            cache.bind_batch(
+                state.ctx,
+                state.shaders,
+                state.rs_shadow_back,
+                state.rs_shadow_none,
+                batch,
+                batch.local_shadow_two_sided,
+            );
+            // SAFETY: The ring buffer outlives the calls; the window is 16-constant aligned inside
+            // the uploaded allocation and holds this draw's instance matrices.
+            unsafe {
+                with_raw_com_slice::<ID3D11Buffer>(&raws, |bufs| {
+                    ring.ctx1().VSSetConstantBuffers1(
+                        1,
+                        1,
+                        Some(bufs.as_ptr()),
+                        Some(&draw.window.first),
+                        Some(&draw.window.count),
+                    );
+                });
+                state.ctx.DrawIndexedInstanced(
+                    batch.mesh_index_count,
+                    draw.count,
+                    batch.mesh_start_index,
+                    0,
+                    0,
+                );
+            }
+        }
+    }
+    lazy.staging_mut().clear();
+    state.ring_draws.clear();
     Ok(())
 }

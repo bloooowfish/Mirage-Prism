@@ -9,6 +9,7 @@ mod materials;
 mod overlay;
 mod passes;
 mod pose_runtime;
+pub(crate) mod prefetch;
 mod resources;
 mod shadow;
 
@@ -365,6 +366,13 @@ impl Renderer {
                 &spec.appearance,
             )
             .context("Assembling character appearance")?;
+            prefetch::prefetch_actor_assets(
+                &self.gpu.device,
+                assets,
+                &mut self.shaders,
+                &mut rt.res,
+                &plan,
+            );
 
             let base_skel = rt.res.get_or_load_skeleton(assets, &plan.base_sklb_path)?;
             let mut rig = CharacterRig::new(base_skel);
@@ -421,6 +429,7 @@ impl Renderer {
             })
         })();
 
+        rt.res.clear_staged_textures();
         self.scene_gpu.characters = Some(rt);
         built
     }
