@@ -53,6 +53,8 @@ pub struct BakedLocalShadow {
     pub face_world_to_atlas: [Mat4; 4],
     pub face_uv_minmax: [[f32; 4]; 4],
     pub face_frustums: [Frustum; 4],
+    /// Box around every face frustum (see [`frustum_reach`]); `None` draws without it.
+    pub reach: Option<(Vec3, Vec3)>,
     pub light_pos: Vec3,
     pub light_dir: Vec3,
     pub light_up: Vec3,
@@ -63,6 +65,33 @@ pub struct BakedLocalShadow {
     pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub include_furniture_casters: bool,
+}
+
+/// Axis-aligned box containing every frustum of `view_projs` (D3D clip depth `0..1`), padded so
+/// rounding in the inverse never cuts a frustum corner off. A frustum is the convex hull of its
+/// eight corners, so geometry outside the box cannot rasterize into any face. `None` when a
+/// matrix does not invert to finite corners.
+pub fn frustum_reach(view_projs: &[Mat4]) -> Option<(Vec3, Vec3)> {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for vp in view_projs {
+        let inv = vp.inverse();
+        for corner in 0..8u32 {
+            let ndc = Vec3::new(
+                if corner & 1 == 0 { -1.0 } else { 1.0 },
+                if corner & 2 == 0 { -1.0 } else { 1.0 },
+                if corner & 4 == 0 { 0.0 } else { 1.0 },
+            );
+            let p = inv.project_point3(ndc);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let pad = (hi - lo).max_element() * 1e-3 + 1e-3;
+    Some((lo - Vec3::splat(pad), hi + Vec3::splat(pad)))
 }
 
 /// Retail `ShadowManager::UpdateShadows` (`0x1402BC870:1976-2016`, `0x140238500`):
@@ -279,6 +308,7 @@ pub(super) fn create_omni_shadow_entry(
     let mut face_frustums = [Frustum {
         planes: [Vec4::ZERO; 6],
     }; 4];
+    let mut face_vps = [Mat4::IDENTITY; 4];
     for (k, &dir) in TETRA_FACES.iter().enumerate() {
         let tx = (k % 2) as f32 * 0.5;
         let ty = (k / 2) as f32 * 0.5;
@@ -293,6 +323,7 @@ pub(super) fn create_omni_shadow_entry(
         face_world_to_atlas[k] = tile_bias * vp;
         face_uv_minmax[k] = [tx + inset, ty + inset, tx + 0.5 - inset, ty + 0.5 - inset];
         face_frustums[k] = Frustum::from_view_proj(vp);
+        face_vps[k] = vp;
     }
 
     BakedLocalShadow {
@@ -312,6 +343,7 @@ pub(super) fn create_omni_shadow_entry(
         face_world_to_atlas,
         face_uv_minmax,
         face_frustums,
+        reach: frustum_reach(&face_vps),
         light_pos: l.position,
         light_dir: Vec3::NEG_Y,
         light_up: Vec3::Y,
@@ -378,6 +410,7 @@ pub(super) fn create_spot_shadow_entry(
         face_world_to_atlas,
         face_uv_minmax,
         face_frustums,
+        reach: frustum_reach(&[vp]),
         light_pos: l.position,
         light_dir: l.direction,
         light_up: Vec3::Y,
@@ -462,6 +495,7 @@ pub(super) fn create_plane_shadow_entry(
         face_world_to_atlas,
         face_uv_minmax,
         face_frustums,
+        reach: frustum_reach(&[vp]),
         light_pos: eye,
         light_dir: shadow_dir,
         light_up: up,

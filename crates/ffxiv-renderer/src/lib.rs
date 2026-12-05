@@ -682,6 +682,7 @@ impl Renderer {
                     dynamic_casters: None,
                     ring: &mut self.scratch.shadow_caster_ring,
                     ring_draws: &mut self.scratch.shadow_caster_draws,
+                    casters: &mut self.scratch.omni_casters,
                 },
             )?;
         } else {

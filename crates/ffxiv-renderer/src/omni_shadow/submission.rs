@@ -20,6 +20,8 @@ pub(crate) struct ShadowDepthPass<'a> {
     /// Caster-matrix ring shared with the directional-shadow pass, and its pending draws.
     pub ring: &'a mut crate::renderer::cb_ring::LazyCbRing,
     pub ring_draws: &'a mut Vec<crate::renderer::lighting_passes::ShadowCasterDraw>,
+    /// Per-bake caster list shared by the faces of one bake.
+    pub casters: &'a mut CasterPrefilter,
 }
 
 pub trait ShadowWriter {
@@ -82,7 +84,15 @@ impl ShadowDepthPass<'_> {
         if candidates.is_some() {
             debug_check_dynamic_candidates(self.batches, entry, self.show_furniture, indices);
         }
-        let cand_len = indices.len();
+        prefilter_casters(
+            self.batches,
+            indices,
+            entry,
+            self.show_furniture,
+            filter,
+            self.casters,
+        );
+        let has_casters = !self.casters.is_empty();
         let has_chara_casters = filter != CasterFilter::StaticOnly
             && entry.include_furniture_casters
             && self
@@ -96,7 +106,7 @@ impl ShadowDepthPass<'_> {
                     .ClearDepthStencilView(target_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
             }
         }
-        if cand_len == 0 && !has_chara_casters {
+        if !has_casters && !has_chara_casters {
             return Ok(());
         }
 
@@ -137,7 +147,7 @@ impl ShadowDepthPass<'_> {
         } else {
             std::slice::from_ref(&entry.light_dir)
         };
-        let mut result = if cand_len > 0 {
+        let mut result = if has_casters {
             let has_ring = self.ring.probe(
                 self.device,
                 self.ctx,
@@ -152,10 +162,7 @@ impl ShadowDepthPass<'_> {
                 cb_instancing: self.instances,
                 instance_scratch: self.scratch,
                 batches: self.batches,
-                show_furniture: self.show_furniture,
-                entry,
-                filter,
-                cand_len,
+                casters: &*self.casters,
                 ring: has_ring.then_some(&mut *self.ring),
                 ring_draws: &mut *self.ring_draws,
             };

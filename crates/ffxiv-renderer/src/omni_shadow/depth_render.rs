@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use bytemuck::cast_slice;
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE, D3D11_DEPTH_STENCIL_VIEW_DESC,
@@ -296,6 +296,62 @@ pub(super) fn collect_light_candidate_batches(
     });
 }
 
+/// Casters of one bake that pass every per-instance test except a face frustum: instance indices
+/// in `insts`, grouped per candidate batch in candidate order as `(batch, start, end)`.
+#[derive(Default)]
+pub(crate) struct CasterPrefilter {
+    insts: Vec<usize>,
+    spans: Vec<(usize, usize, usize)>,
+}
+
+impl CasterPrefilter {
+    pub(super) fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+}
+
+fn aabb_overlaps(a: (Vec3, Vec3), min: Vec3, max: Vec3) -> bool {
+    a.0.cmple(max).all() && min.cmple(a.1).all()
+}
+
+/// Fills `out` with the casters of `candidates` for `entry`, once per bake instead of once per
+/// face. Instances whose bounds miss the entry's reach box cannot touch any face, so dropping
+/// them leaves the depth map unchanged.
+pub(super) fn prefilter_casters(
+    batches: &[PreparedBatch],
+    candidates: &[usize],
+    entry: &BakedLocalShadow,
+    show_furniture: bool,
+    filter: CasterFilter,
+    out: &mut CasterPrefilter,
+) {
+    out.insts.clear();
+    out.spans.clear();
+    let furniture_ok = show_furniture && entry.include_furniture_casters;
+    for &batch_idx in candidates {
+        let batch = &batches[batch_idx];
+        let start = out.insts.len();
+        for (i, inst) in batch.instances.iter().enumerate() {
+            if inst.visible
+                && !inst.is_chandelier
+                && inst.cast_omni_shadow
+                && filter.matches_instance(inst)
+                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
+                && (furniture_ok || !inst.is_furniture)
+                && (inst.always_visible
+                    || entry
+                        .reach
+                        .is_none_or(|r| aabb_overlaps(r, inst.aabb_min, inst.aabb_max)))
+            {
+                out.insts.push(i);
+            }
+        }
+        if out.insts.len() > start {
+            out.spans.push((batch_idx, start, out.insts.len()));
+        }
+    }
+}
+
 pub(super) struct ShadowFaceState<'a> {
     pub ctx: &'a ID3D11DeviceContext,
     pub shaders: &'a ShaderCache,
@@ -304,10 +360,7 @@ pub(super) struct ShadowFaceState<'a> {
     pub cb_instancing: &'a ID3D11Buffer,
     pub instance_scratch: &'a mut [f32],
     pub batches: &'a [PreparedBatch],
-    pub show_furniture: bool,
-    pub entry: &'a BakedLocalShadow,
-    pub filter: CasterFilter,
-    pub cand_len: usize,
+    pub casters: &'a CasterPrefilter,
     /// Caster-matrix ring (when the device binds constant-buffer offsets) and the chunks
     /// waiting for its upload; `None` maps `cb_instancing` per chunk.
     pub ring: Option<&'a mut LazyCbRing>,
@@ -326,44 +379,34 @@ pub(super) fn render_depth_face(
     unsafe {
         state.ctx.RSSetViewports(Some(&[vp]));
     }
-    let entry = state.entry;
-    let filter = state.filter;
-    let cand_len = state.cand_len;
     if let Some(ring) = state.ring.as_deref_mut() {
         ring.staging_mut().clear();
         state.ring_draws.clear();
     }
 
-    for ci in 0..cand_len {
-        let batch_idx = indices[ci];
+    let casters = state.casters;
+    for &(batch_idx, start, end) in &casters.spans {
         let batch = &state.batches[batch_idx];
         if !batch.any_always_visible
             && !light_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
         {
             continue;
         }
-        indices.truncate(cand_len);
-        for (i, inst) in batch.instances.iter().enumerate() {
-            if inst.visible
-                && !inst.is_chandelier
-                && inst.cast_omni_shadow
-                && filter.matches_instance(inst)
-                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
-                && ((state.show_furniture && entry.include_furniture_casters) || !inst.is_furniture)
-                && (inst.always_visible
-                    || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-            {
+        indices.clear();
+        for &i in &casters.insts[start..end] {
+            let inst = &batch.instances[i];
+            if inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
                 indices.push(i);
             }
         }
-        if indices.len() == cand_len {
+        if indices.is_empty() {
             continue;
         }
         if state.ring.is_none() {
             bind_shadow_batch(state, cache, batch_idx);
         }
 
-        let active = &indices[cand_len..];
+        let active = &indices[..];
         for chunk in active.chunks(CHUNK_INSTANCES) {
             for (slot, &inst_idx) in chunk.iter().enumerate() {
                 let inst = &batch.instances[inst_idx];
@@ -405,7 +448,7 @@ pub(super) fn render_depth_face(
                 .VSSetConstantBuffers(1, Some(&[Some(state.cb_instancing.clone())]));
         }
     }
-    indices.truncate(cand_len);
+    indices.clear();
     Ok(())
 }
 

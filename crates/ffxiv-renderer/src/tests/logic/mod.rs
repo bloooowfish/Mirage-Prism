@@ -9,5 +9,6 @@ mod environment;
 mod frame_parallel;
 mod key_grouper;
 mod lighting;
+mod omni_reach;
 mod row_min;
 mod vfx;
