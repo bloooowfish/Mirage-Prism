@@ -7,6 +7,7 @@ mod decal_budget_policy;
 mod dxbc;
 mod environment;
 mod frame_parallel;
+mod group_fill;
 mod key_grouper;
 mod lighting;
 mod omni_reach;

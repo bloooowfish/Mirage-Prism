@@ -44,6 +44,12 @@ impl ShadowChanges {
         self.static_retire.push((owner, bounds));
     }
 
+    /// Moves the caster changes recorded in `other` after this one's, in order. `other` keeps
+    /// its allocation.
+    pub(crate) fn append_casters(&mut self, other: &mut ShadowChanges) {
+        self.casters.append(&mut other.casters);
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     fn list_affects_light(list: &[(Option<u32>, Bounds)], light: &SceneLight) -> bool {
         let (_, far) = compute_shadow_near_far(light);

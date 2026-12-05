@@ -8,21 +8,18 @@ fn format_save_toast_flags_over_limit_across_languages() {
     let ok_budget = BudgetStatus {
         used: 300,
         limit: 300,
-        hidden_count: 0,
         near_limit: true,
         over_limit: false,
     };
     let over_int = BudgetStatus {
         used: 305,
         limit: 300,
-        hidden_count: 0,
         near_limit: true,
         over_limit: true,
     };
     let over_ext = BudgetStatus {
         used: 45,
         limit: 40,
-        hidden_count: 0,
         near_limit: true,
         over_limit: true,
     };

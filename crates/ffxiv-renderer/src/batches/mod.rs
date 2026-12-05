@@ -2,6 +2,7 @@ mod bind_cache;
 mod cb_slots;
 pub(crate) mod compile;
 mod group;
+pub(crate) mod group_fill;
 mod instance_pack;
 mod opaque_cull;
 mod opaque_forward;

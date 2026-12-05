@@ -85,8 +85,8 @@ pub(super) struct PassFrameScratch {
     pub(super) animated_batch_mask: Vec<bool>,
     /// Per-bake local-shadow caster list, kept for its allocations.
     pub(super) omni_casters: omni_shadow::CasterPrefilter,
-    /// Per-frame evaluation of the animated instances, kept for its allocation.
-    pub(super) anim_evals: Vec<crate::renderer::animation::InstanceAnimEval>,
+    /// Per-frame animated-instance buffers, kept for their allocations.
+    pub(super) anim: crate::renderer::animation::AnimFrameScratch,
     pub(super) visible_decal_batches: Vec<usize>,
     pub(super) visible_transparent_batches: Vec<usize>,
     pub(super) visible_lightshaft_batches: Vec<usize>,
@@ -233,7 +233,7 @@ impl PassFrameScratch {
             dir_shadow_static: None,
             animated_batch_mask: Vec::new(),
             omni_casters: omni_shadow::CasterPrefilter::default(),
-            anim_evals: Vec::new(),
+            anim: Default::default(),
             visible_decal_batches: Vec::with_capacity(32),
             visible_transparent_batches: Vec::with_capacity(64),
             visible_lightshaft_batches: Vec::with_capacity(16),

@@ -61,7 +61,6 @@ pub enum BudgetPolicy {
 pub struct BudgetStatus {
     pub used: usize,
     pub limit: usize,
-    pub hidden_count: usize,
     pub near_limit: bool,
     pub over_limit: bool,
 }
@@ -146,7 +145,6 @@ impl EditorSession {
     pub fn budget_status(&self, scope: ZoneScope) -> BudgetStatus {
         let objects = self.document.scope_objects(scope);
         let used = objects.len();
-        let hidden_count = objects.iter().filter(|o| o.hidden).count();
         let limit = match scope {
             ZoneScope::Interior => self.document.shell.size.interior_slot_cap(),
             ZoneScope::Exterior => self.document.shell.size.exterior_slot_cap(),
@@ -156,7 +154,6 @@ impl EditorSession {
         BudgetStatus {
             used,
             limit,
-            hidden_count,
             near_limit,
             over_limit,
         }

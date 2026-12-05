@@ -778,7 +778,7 @@ impl Renderer {
             anim_t,
             anim_reset_vel,
             options,
-            &mut self.scratch.anim_evals,
+            &mut self.scratch.anim,
         );
         if self.scene_gpu.characters.is_some() {
             self.evaluate_character_poses(anim_t, anim_reset_vel);

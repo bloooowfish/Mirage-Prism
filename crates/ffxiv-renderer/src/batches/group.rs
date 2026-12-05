@@ -5,8 +5,10 @@
 //! item. [`KeyGrouper`] instead interns the borrowed paths to integer IDs, groups by a hash of
 //! those, and sorts the few thousand finished groups by their path keys once. The resulting
 //! group order and the instance order inside each group are the same as the `BTreeMap` gave.
+//! The instances themselves are built per group afterwards ([`super::group_fill`]).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use anyhow::Result;
 use glam::Vec3;
@@ -14,6 +16,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::super::culling::transform_aabb;
 use super::super::types::BatchInstance;
+use super::group_fill::{build_groups, group_members};
 use crate::assets::GameAssets;
 use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::profiler::{BatchLoadBreakdown, StageClock};
@@ -54,8 +57,9 @@ fn intern<'s>(ids: &mut HashMap<&'s str, u32>, path: &'s str) -> u32 {
 }
 
 impl<'s, G: Default> KeyGrouper<'s, G> {
-    /// The group of `(mtrl, mdl, mesh)`, created empty on first use.
-    pub(crate) fn group_mut(&mut self, mtrl: &'s str, mdl: &'s str, mesh: usize) -> &mut G {
+    /// Index of the group of `(mtrl, mdl, mesh)` for [`Self::group_at_mut`], creating it empty
+    /// on first use. Indices stay valid until [`Self::finish`].
+    pub(crate) fn slot(&mut self, mtrl: &'s str, mdl: &'s str, mesh: usize) -> usize {
         let key = (
             intern(&mut self.mtrl_ids, mtrl),
             intern(&mut self.mdl_ids, mdl),
@@ -66,7 +70,17 @@ impl<'s, G: Default> KeyGrouper<'s, G> {
         if slot == next {
             self.groups.push(((mtrl, mdl, mesh), G::default()));
         }
+        slot
+    }
+
+    /// The group at an index returned by [`Self::slot`].
+    pub(crate) fn group_at_mut(&mut self, slot: usize) -> &mut G {
         &mut self.groups[slot].1
+    }
+
+    /// Number of groups created so far; [`Self::slot`] indices are below it.
+    pub(crate) fn group_count(&self) -> usize {
+        self.groups.len()
     }
 
     /// Groups in `(mtrl, mdl, mesh)` order with owned keys.
@@ -90,23 +104,12 @@ struct GroupPayload {
 struct ModelGroupInfo<'s> {
     /// `(mesh index, material slot)` of every mesh.
     meshes: Vec<(usize, usize)>,
+    /// Group of each mesh (parallel to `meshes`) for items without an override for its slot,
+    /// filled on first use so the paths are hashed once per model rather than once per item.
+    default_groups: Vec<Option<usize>>,
     local_bounds: Option<(Vec3, Vec3)>,
     /// Material paths from the model's quick metadata (empty without metadata).
     material_paths: &'s [String],
-}
-
-/// Material path of `slot` for `item`: its override, else the model's own material.
-fn material_path<'s>(
-    item: &'s DrawItem,
-    info: &ModelGroupInfo<'s>,
-    slot: usize,
-) -> Option<&'s str> {
-    if !item.material_overrides.is_empty()
-        && let Some(path) = item.material_overrides.get(&slot)
-    {
-        return Some(path);
-    }
-    info.material_paths.get(slot).map(String::as_str)
 }
 
 fn model_group_info<'s>(
@@ -117,7 +120,7 @@ fn model_group_info<'s>(
     mdl_path: &str,
 ) -> Result<ModelGroupInfo<'s>> {
     let model = gpu.get_or_load_model(device, assets, mdl_path)?;
-    let meshes = model
+    let meshes: Vec<(usize, usize)> = model
         .meshes
         .iter()
         .enumerate()
@@ -132,10 +135,21 @@ fn model_group_info<'s>(
         })
         .map(|m| (m.bounds_min, m.bounds_max));
     Ok(ModelGroupInfo {
+        default_groups: vec![None; meshes.len()],
         meshes,
         local_bounds,
         material_paths: meta.map_or(&[], |m| m.material_paths.as_slice()),
     })
+}
+
+/// World bounds of `item` and whether it must always be drawn (no usable model bounds).
+fn item_world_bounds(local_bounds: Option<(Vec3, Vec3)>, item: &DrawItem) -> (Vec3, Vec3, bool) {
+    if let Some((lmin, lmax)) = local_bounds {
+        let (bmin, bmax) = transform_aabb(lmin, lmax, item.world, 0.15);
+        (bmin, bmax, !bmin.is_finite() || !bmax.is_finite())
+    } else {
+        (Vec3::splat(-10000.0), Vec3::splat(10000.0), true)
+    }
 }
 
 fn batch_instance(
@@ -194,36 +208,72 @@ pub(super) fn group_scene_draw_items(
     for (path, raw) in &scene.procedural_models {
         gpu.insert_procedural_model(device, path, raw)?;
     }
-    let mut models: HashMap<&str, ModelGroupInfo<'_>> = HashMap::new();
+    let mut model_index: HashMap<&str, usize> = HashMap::new();
+    let mut infos: Vec<ModelGroupInfo<'_>> = Vec::new();
+    let mut item_models: Vec<u32> = Vec::with_capacity(scene.draw_items.len());
+    let mut assignments: Vec<(u32, u32)> = Vec::with_capacity(scene.draw_items.len() * 2);
     let mut grouper = KeyGrouper::<GroupPayload>::default();
-    for item in &scene.draw_items {
+    for (item_idx, item) in scene.draw_items.iter().enumerate() {
         let mdl_path = item.mdl_path.as_str();
-        if !models.contains_key(mdl_path) {
-            let info = model_group_info(device, assets, gpu, scene, mdl_path)?;
-            models.insert(mdl_path, info);
-        }
-        let info = &models[mdl_path];
-        let bounds = if let Some((lmin, lmax)) = info.local_bounds {
-            let (bmin, bmax) = transform_aabb(lmin, lmax, item.world, 0.15);
-            (bmin, bmax, !bmin.is_finite() || !bmax.is_finite())
-        } else {
-            (Vec3::splat(-10000.0), Vec3::splat(10000.0), true)
+        let model = match model_index.entry(mdl_path) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => {
+                infos.push(model_group_info(device, assets, gpu, scene, mdl_path)?);
+                *e.insert(infos.len() - 1)
+            }
         };
-        for &(mi, slot) in &info.meshes {
-            let Some(mtrl_path) = material_path(item, info, slot) else {
-                continue;
+        item_models.push(model as u32);
+        let info = &mut infos[model];
+        for (k, &(mi, slot)) in info.meshes.iter().enumerate() {
+            let override_path = if item.material_overrides.is_empty() {
+                None
+            } else {
+                item.material_overrides.get(&slot)
             };
-            if mtrl_path.is_empty() {
-                continue;
-            }
-            let group = grouper.group_mut(mtrl_path, mdl_path, mi);
-            group
-                .instances
-                .push(batch_instance(item, info.local_bounds, bounds));
-            if collect_meta {
-                group.default_stains.push(item.default_stain_linear);
-            }
+            let group_slot = if let Some(path) = override_path {
+                if path.is_empty() {
+                    continue;
+                }
+                grouper.slot(path, mdl_path, mi)
+            } else if let Some(cached) = info.default_groups[k] {
+                cached
+            } else {
+                let Some(path) = info.material_paths.get(slot).filter(|p| !p.is_empty()) else {
+                    continue;
+                };
+                let created = grouper.slot(path, mdl_path, mi);
+                info.default_groups[k] = Some(created);
+                created
+            };
+            assignments.push((group_slot as u32, item_idx as u32));
         }
+    }
+    let members = group_members(&assignments, grouper.group_count());
+    let payloads = build_groups(&members, |g| {
+        let items = &members.items[members.ranges[g].clone()];
+        let instances = items
+            .iter()
+            .map(|&i| {
+                let item = &scene.draw_items[i as usize];
+                let local_bounds = infos[item_models[i as usize] as usize].local_bounds;
+                batch_instance(item, local_bounds, item_world_bounds(local_bounds, item))
+            })
+            .collect();
+        let default_stains = if collect_meta {
+            items
+                .iter()
+                .map(|&i| scene.draw_items[i as usize].default_stain_linear)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        GroupPayload {
+            instances,
+            default_stains,
+        }
+    });
+    for (slot, payload) in payloads.into_iter().enumerate() {
+        *grouper.group_at_mut(slot) = payload;
     }
     let mut grouped = Vec::new();
     let mut default_stains = HashMap::new();

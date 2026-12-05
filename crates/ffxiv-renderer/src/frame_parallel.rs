@@ -1,11 +1,12 @@
 //! Frame-time data parallelism on a small persistent pool.
 //!
-//! Outdoors, evaluating ~12,600 animated instances and frustum-testing ~120,000 opaque instances
-//! were the two largest CPU costs of a frame. Both read shared scene data and write only their
-//! own outputs, so they split into chunks run by the calling thread and the pool:
-//! - [`par_map_into`] writes every result to the slot of its input;
+//! Outdoors, evaluating ~13,600 animated instances and frustum-testing ~120,000 opaque instances
+//! were the two largest CPU costs of a frame. Both split into chunks run by the calling thread
+//! and the pool:
 //! - [`par_chunks_with`] gives each contiguous range its own output, which the caller merges in
-//!   range order.
+//!   range order;
+//! - [`par_for_each_mut`] hands out the caller's own work items (for instance disjoint `&mut`
+//!   slices of shared state), each once.
 //!
 //! Either way the result is the same as a serial pass. Spawning threads every frame cost about
 //! as much as it saved, hence the persistent pool. Small inputs stay on the calling thread.
@@ -16,7 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
-/// Inputs below this length are mapped on the calling thread.
+/// Inputs below this length are processed on the calling thread.
 pub(crate) const MIN_PARALLEL_ITEMS: usize = 2048;
 /// Upper bound on threads one map uses, the calling thread included.
 const MAX_FRAME_THREADS: usize = 8;
@@ -32,37 +33,6 @@ pub(crate) fn frame_thread_count() -> usize {
             .map_or(1, |n| n.get().saturating_sub(1))
             .clamp(1, MAX_FRAME_THREADS)
     })
-}
-
-/// Sets `out` to `items.iter().map(f)`, splitting the work into chunks for `threads` threads
-/// (usually [`frame_thread_count`]) when there are at least [`MIN_PARALLEL_ITEMS`] items. `out`
-/// keeps its allocation across calls. Concurrent calls take turns; `f` must not call this.
-pub(crate) fn par_map_into<T, R, F>(items: &[T], out: &mut Vec<R>, threads: usize, f: F)
-where
-    T: Sync,
-    R: Send + Copy + Default,
-    F: Fn(&T) -> R + Sync,
-{
-    if threads <= 1 || items.len() < MIN_PARALLEL_ITEMS {
-        out.clear();
-        out.extend(items.iter().map(&f));
-        return;
-    }
-    // Every slot is overwritten below, so only a length change needs filling.
-    out.resize(items.len(), R::default());
-    let chunk = items.len().div_ceil(threads * CHUNKS_PER_THREAD);
-    let parts: Vec<Mutex<(&[T], &mut [R])>> = items
-        .chunks(chunk)
-        .zip(out.chunks_mut(chunk))
-        .map(Mutex::new)
-        .collect();
-    frame_pool().run(parts.len(), &|idx| {
-        let mut part = lock(&parts[idx]);
-        let (src, dst) = &mut *part;
-        for (item, slot) in src.iter().zip(dst.iter_mut()) {
-            *slot = f(item);
-        }
-    });
 }
 
 /// Runs `f(range, out)` over contiguous ranges covering `0..len`, each with its own `outs`
@@ -103,6 +73,23 @@ where
         f(start..(start + chunk).min(len), &mut lock(&parts[idx]));
     });
     count
+}
+
+/// Runs `f` once on every item of `items`, handing items to the calling thread and the pool when
+/// `threads > 1`. Items are the caller's own chunks of work (typically disjoint `&mut` slices of
+/// shared state), so splitting is up to the caller. Concurrent calls take turns; `f` must not
+/// call this.
+pub(crate) fn par_for_each_mut<T, F>(items: &mut [T], threads: usize, f: F)
+where
+    T: Send,
+    F: Fn(&mut T) + Sync,
+{
+    if threads <= 1 || items.len() <= 1 {
+        items.iter_mut().for_each(f);
+        return;
+    }
+    let parts: Vec<Mutex<&mut T>> = items.iter_mut().map(Mutex::new).collect();
+    frame_pool().run(parts.len(), &|idx| f(&mut lock(&parts[idx])));
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

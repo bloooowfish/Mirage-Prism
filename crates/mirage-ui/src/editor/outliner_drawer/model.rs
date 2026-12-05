@@ -16,19 +16,33 @@ use super::super::{
     matches_folded_query,
 };
 
+/// Inputs the visible outliner rows were built from. Strings are compared borrowed first
+/// ([`OutlinerCacheKey::matches`]), so a cache hit allocates nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OutlinerCacheKey {
     pub doc_id: String,
+    pub search: String,
+    pub scalars: OutlinerKeyScalars,
+}
+
+/// The fixed-size part of [`OutlinerCacheKey`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OutlinerKeyScalars {
     pub revision: u64,
     pub scope: ZoneScope,
     pub filter: OutlinerFilter,
     pub sort: OutlinerSort,
-    pub search: String,
     pub groups_collapsed_hash: u64,
     pub objects_len: usize,
     pub groups_len: usize,
     pub validation_sig: u64,
     pub catalog_sig: Option<(ExhLang, usize)>,
+}
+
+impl OutlinerCacheKey {
+    fn matches(&self, doc_id: &str, search: &str, scalars: &OutlinerKeyScalars) -> bool {
+        self.scalars == *scalars && self.doc_id == doc_id && self.search == search
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,13 +257,12 @@ pub(super) fn refresh_visible_rows_cache(
     groups: &[ObjectGroup],
     scope: ZoneScope,
 ) {
-    let key = OutlinerCacheKey {
-        doc_id: data.session.document.meta.id.as_str().to_owned(),
+    let doc_id = data.session.document.meta.id.as_str();
+    let scalars = OutlinerKeyScalars {
         revision: data.session.history.current_revision(),
         scope,
         filter: state.outliner.filter,
         sort: state.outliner.sort,
-        search: state.outliner.search.clone(),
         groups_collapsed_hash: hash_groups_collapsed(groups),
         objects_len: objects.len(),
         groups_len: groups.len(),
@@ -261,7 +274,13 @@ pub(super) fn refresh_visible_rows_cache(
             state.outliner.sort,
             OutlinerSort::HeightDesc | OutlinerSort::HeightAsc
         );
-    if !live_height_gesture && state.outliner.cached_key.as_ref() == Some(&key) {
+    if !live_height_gesture
+        && state
+            .outliner
+            .cached_key
+            .as_ref()
+            .is_some_and(|k| k.matches(doc_id, &state.outliner.search, &scalars))
+    {
         return;
     }
     state.outliner.cached_rows = build_outliner_rows(
@@ -272,7 +291,11 @@ pub(super) fn refresh_visible_rows_cache(
         data.catalog,
         data.validation,
     );
-    state.outliner.cached_key = if live_height_gesture { None } else { Some(key) };
+    state.outliner.cached_key = (!live_height_gesture).then(|| OutlinerCacheKey {
+        doc_id: doc_id.to_owned(),
+        search: state.outliner.search.clone(),
+        scalars,
+    });
 }
 
 pub(crate) fn build_outliner_rows(
