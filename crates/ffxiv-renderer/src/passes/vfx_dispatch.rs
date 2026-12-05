@@ -80,8 +80,8 @@ impl Renderer {
             if let Some(v) = vp {
                 self.gpu.ctx.RSSetViewports(Some(&[*v]));
             }
-            if bind_dof_mask {
-                let rtvs = [Some(target_rtv), Some(self.vfx.dof_mask_rtv().clone())];
+            if let Some(dof_mask_rtv) = self.vfx.dof_mask_rtv().filter(|_| bind_dof_mask) {
+                let rtvs = [Some(target_rtv), Some(dof_mask_rtv.clone())];
                 self.gpu.ctx.OMSetRenderTargets(Some(&rtvs), dsv);
             } else {
                 self.gpu

@@ -128,6 +128,10 @@ impl PostEffectPipeline {
         self.history.depth_prev_valid = true;
     }
 
+    pub fn invalidate_depth_prev(&mut self) {
+        self.history.depth_prev_valid = false;
+    }
+
     pub fn begin_frame_hdr_scale(
         &mut self,
         ctx: &ID3D11DeviceContext,

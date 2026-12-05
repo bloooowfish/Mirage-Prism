@@ -46,9 +46,12 @@ pub(crate) struct FrameTargets {
     pub hdr_copy_srv: ID3D11ShaderResourceView,
     pub present_tex: Option<ID3D11Texture2D>,
     pub present_rtv: ID3D11RenderTargetView,
-    pub staging_readback: ID3D11Texture2D,
+    /// CPU-readable copy of the present target, created by the first screenshot readback.
+    pub staging_readback: std::cell::OnceCell<ID3D11Texture2D>,
 }
 
+/// Water (Bank 1) G-buffer and lighting surfaces; cloning only adds COM references.
+#[derive(Clone)]
 pub(crate) struct Bank1Targets {
     pub gbuf_rtv: [ID3D11RenderTargetView; 4],
     pub gbuf_srv: [ID3D11ShaderResourceView; 4],
@@ -364,27 +367,6 @@ pub(crate) fn create_frame_targets(
         (Some(pt), pr)
     };
 
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let mut staging_readback = None;
-    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before returning.
-    unsafe {
-        device.CreateTexture2D(&staging_desc, None, Some(&mut staging_readback))?;
-    }
-
     Ok(FrameTargets {
         width,
         height,
@@ -412,8 +394,38 @@ pub(crate) fn create_frame_targets(
         hdr_copy_srv: hdr_copy_srv.unwrap(),
         present_tex,
         present_rtv,
-        staging_readback: staging_readback.unwrap(),
+        staging_readback: std::cell::OnceCell::new(),
     })
+}
+
+/// Creates the RGBA8 staging texture used to read back a `width`×`height` present target.
+pub(crate) fn create_staging_readback(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D> {
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging_readback = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before returning.
+    unsafe {
+        device.CreateTexture2D(&staging_desc, None, Some(&mut staging_readback))?;
+    }
+
+    staging_readback.ok_or_else(|| anyhow!("CreateTexture2D returned no staging texture"))
 }
 
 pub(crate) fn create_bank1_targets(

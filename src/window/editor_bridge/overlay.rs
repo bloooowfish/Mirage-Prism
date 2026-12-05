@@ -86,12 +86,9 @@ impl EditorRuntime {
         let mut error_owners = Vec::new();
         if show_furniture && self.view_flags.show_validation_highlights {
             for (&id, val) in &self.cached_validation.per_object {
-                let owner = SceneOwner::Placed(id);
-                if selected_owners.contains(&owner) {
-                    continue;
-                }
-                if has_viewport_highlight_error(val) {
-                    error_owners.push(owner);
+                // O(1) selection-set lookup (was a linear scan of `selected_owners`).
+                if has_viewport_highlight_error(val) && !self.session.selection.contains(id) {
+                    error_owners.push(SceneOwner::Placed(id));
                 }
             }
         }

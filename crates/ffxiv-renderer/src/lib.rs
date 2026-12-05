@@ -13,6 +13,7 @@ mod tests;
 
 use crate::renderer::frame_state::FrameInputs;
 pub(crate) mod gpu_context;
+pub use self::gpu_context::PreparedD3dDevice;
 use gpu_context::GpuDeviceAndTargets;
 pub(crate) mod states;
 use states::RenderPipelineStates;
@@ -215,6 +216,8 @@ pub struct RendererConfig<'a> {
     pub enable_dynamic_scene: bool,
     pub window_dpi: Option<u32>,
     pub diag: Option<&'a dyn crate::diag::CoreDiagSink>,
+    /// Device created ahead of time (see [`PreparedD3dDevice`]); `None` creates one inline.
+    pub prepared_device: Option<&'a PreparedD3dDevice>,
 }
 
 fn build_initial_render_stats(
@@ -294,7 +297,7 @@ impl Renderer {
         let mut load_timer = LoadTimer::start();
 
         let gpu_targets = crate::diag::run_operation(diag, "device_create", || {
-            GpuDeviceAndTargets::new(hwnd, width, height, config.window_dpi, diag)
+            GpuDeviceAndTargets::from_config(hwnd, width, height, &config, diag)
         })?;
         load_timer.profile_mut().gpu_device_ms = load_timer.lap();
         let device = gpu_targets.device.clone();
@@ -325,9 +328,9 @@ impl Renderer {
         load_timer.profile_mut().cubemap_ms = load_timer.lap();
 
         let has_cubemap = reflection_mapping.has_cubemap();
-        let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
+        let ssr = SsrPipeline::new(&device, assets, width, height)?;
         load_timer.profile_mut().ssr_init_ms = load_timer.lap();
-        let water_caustics = WaterCausticsPipeline::new(&device, assets, width, height)?;
+        let water_caustics = WaterCausticsPipeline::new(&device, assets)?;
         load_timer.profile_mut().caustics_init_ms = load_timer.lap();
 
         let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
@@ -515,13 +518,12 @@ impl Renderer {
             return Ok(());
         }
         self.gpu.resize_targets(width, height)?;
+        self.scratch.depth_prev_swap_pending = false;
         self.gtao.resize(&self.gpu.device, width, height)?;
-        self.ssr
-            .resize(&self.gpu.device, &self.gpu.ctx, width, height)?;
-        self.water_caustics
-            .resize(&self.gpu.device, width, height)?;
+        self.ssr.resize(&self.gpu.device, width, height)?;
+        self.water_caustics.resize(width, height);
         self.post.resize(&self.gpu.device, width, height)?;
-        self.vfx.resize(&self.gpu.device, width, height)?;
+        self.vfx.resize(width, height);
         self.scene_gpu.hiz.invalidate();
         self.history.reset_view();
         Ok(())
@@ -880,6 +882,7 @@ impl Renderer {
 
         let vp = self.gpu.bind_full_viewport();
         self.gpu.bank1_active = false;
+        self.scratch.water_visible.invalidate();
         let (level_scale, sky_vis) = resolve_scene_light_scales(
             is_indoor_housing,
             self.scene_gpu.territory_id,

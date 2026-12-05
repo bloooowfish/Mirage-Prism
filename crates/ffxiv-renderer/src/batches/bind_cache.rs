@@ -402,23 +402,24 @@ impl Renderer {
         match role {
             SysTexRole::Depth => &self.gpu.targets.depth_copy_srv,
             SysTexRole::VPosition => &self.gpu.targets.view_pos_srv,
-            SysTexRole::LightDiffuse => {
-                if self.gpu.bank1_active {
-                    &self.gpu.bank1.light_diff_srv
-                } else {
-                    &self.gpu.targets.light_diff_srv
-                }
-            }
-            SysTexRole::LightSpecular => {
-                if self.gpu.bank1_active {
-                    &self.gpu.bank1.light_spec_srv
-                } else {
-                    &self.gpu.targets.light_spec_srv
-                }
-            }
+            SysTexRole::LightDiffuse => self
+                .gpu
+                .active_bank1()
+                .map_or(&self.gpu.targets.light_diff_srv, |bank1| {
+                    &bank1.light_diff_srv
+                }),
+            SysTexRole::LightSpecular => self
+                .gpu
+                .active_bank1()
+                .map_or(&self.gpu.targets.light_spec_srv, |bank1| {
+                    &bank1.light_spec_srv
+                }),
             SysTexRole::ReflectionArray => &self.scene_gpu.reflection_srv,
             SysTexRole::ReflectionCube => &self.scene_gpu.reflection_cube_srv,
-            SysTexRole::WaterReflectionMap => self.ssr.water_reflection_srv(),
+            SysTexRole::WaterReflectionMap => self
+                .ssr
+                .water_reflection_srv()
+                .unwrap_or(&self.states.sss_zero_srv),
             SysTexRole::RefractionMap => &self.gpu.targets.hdr_copy_srv,
             SysTexRole::Caustics3D => &self.states.sys_tex.caustics_3d,
             SysTexRole::Caustics02 => &self.states.sys_tex.caustics02,

@@ -60,6 +60,9 @@ impl SsrPipeline {
         draw_water_geom: &mut impl FnMut(&ID3D11DeviceContext, &ID3D11Buffer) -> Result<()>,
     ) -> Result<()> {
         let ctx = frame.ctx;
+        let Some(water) = self.water_targets.as_ref() else {
+            return Ok(());
+        };
         let mask_ps = if frame.quality == SsrQuality::High {
             &self.water_mask_high_ps
         } else {
@@ -76,16 +79,16 @@ impl SsrPipeline {
                 0.0,
                 0,
             );
-            ctx.ClearRenderTargetView(&self.targets.water_ray_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.water_tmp_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.water_blur_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&water.water_ray_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&water.water_tmp_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&water.water_blur_rtv, &[0.0; 4]);
             ctx.RSSetViewports(Some(&[half_vp]));
             ctx.OMSetBlendState(frame.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
 
             // 1. WaterReflectionMask (writes ssr_dsv depth + stencil Ref 1)
             ctx.OMSetDepthStencilState(&self.ds_water_refl_mask, 1);
             ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.water_tmp_rtv.clone())]),
+                Some(&[Some(water.water_tmp_rtv.clone())]),
                 Some(&self.targets.ssr_dsv),
             );
             ctx.VSSetShader(&self.water_refl_vs, None);
@@ -117,6 +120,9 @@ impl SsrPipeline {
         draw_water_geom: &mut impl FnMut(&ID3D11DeviceContext, &ID3D11Buffer) -> Result<()>,
     ) -> Result<()> {
         let ctx = frame.ctx;
+        let Some(water) = self.water_targets.as_ref() else {
+            return Ok(());
+        };
         let ray_ps = if frame.quality == SsrQuality::High {
             &self.water_ray_high_ps
         } else {
@@ -129,7 +135,7 @@ impl SsrPipeline {
         unsafe {
             ctx.OMSetDepthStencilState(&self.ds_water_refl_ray, 1);
             ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.water_ray_rtv.clone())]),
+                Some(&[Some(water.water_ray_rtv.clone())]),
                 Some(&self.targets.ssr_dsv),
             );
             ctx.VSSetShader(&self.water_refl_vs, None);
@@ -170,6 +176,9 @@ impl SsrPipeline {
 
     fn run_water_blur_merge(&self, frame: &WaterSsrFrame<'_>) {
         let ctx = frame.ctx;
+        let Some(water) = self.water_targets.as_ref() else {
+            return;
+        };
         let stride = 16u32;
         let offset = 0u32;
 
@@ -191,12 +200,12 @@ impl SsrPipeline {
             );
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_tmp_rtv.clone())]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(water.water_tmp_rtv.clone())]), None);
             ctx.VSSetShader(&self.water_blur1_x_vs, None);
             ctx.VSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
             ctx.PSSetShader(&self.water_blur1_ps, None);
             ctx.PSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.water_ray_srv.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(water.water_ray_srv.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(frame.linear_clamp.clone())]));
             ctx.Draw(3, 0);
             ctx.OMSetRenderTargets(None, None);
@@ -206,10 +215,10 @@ impl SsrPipeline {
         // 3b. FirstBlurY (water_tmp_srv -> water_blur_rtv)
         // SAFETY: water_tmp_rtv was unbound above; water_tmp_srv is disjoint from water_blur_rtv.
         unsafe {
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_blur_rtv.clone())]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(water.water_blur_rtv.clone())]), None);
             ctx.VSSetShader(&self.water_blur1_y_vs, None);
             ctx.PSSetShader(&self.water_blur1_ps, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.water_tmp_srv.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(water.water_tmp_srv.clone())]));
             ctx.Draw(3, 0);
             ctx.OMSetRenderTargets(None, None);
         }
@@ -219,15 +228,15 @@ impl SsrPipeline {
         // SAFETY: Both input SRVs are disjoint from water_tmp_rtv; vertex buffer and shaders
         // remain valid for the 3-vertex fullscreen draw.
         unsafe {
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_tmp_rtv.clone())]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(water.water_tmp_rtv.clone())]), None);
             ctx.VSSetShader(&self.water_blur_merge_vs, None);
             ctx.PSSetShader(&self.water_blur_merge_ps, None);
             ctx.PSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
             ctx.PSSetShaderResources(
                 0,
                 Some(&[
-                    Some(self.targets.water_ray_srv.clone()),
-                    Some(self.targets.water_blur_srv.clone()),
+                    Some(water.water_ray_srv.clone()),
+                    Some(water.water_blur_srv.clone()),
                 ]),
             );
             ctx.PSSetSamplers(

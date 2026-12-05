@@ -293,3 +293,27 @@ fn replace_failure_keeps_original_and_allows_retry_after_unlock() {
     save_settings(&tmp.0, &migrated).unwrap();
     assert_eq!(load_or_migrate_settings(&tmp.0).settings, migrated);
 }
+
+#[test]
+fn background_settings_writer_keeps_latest_snapshot_and_reports_refusals() {
+    use crate::window::settings_worker;
+
+    let tmp = TempTestDir::new("bg-writer");
+    let mut settings = load_or_migrate_settings(&tmp.0).settings;
+    for width in [800, 1024, 1600] {
+        settings.display.windowed_width = width;
+        settings_worker::enqueue(&tmp.0, settings.clone());
+    }
+    settings_worker::wait_idle().expect("background save");
+    let reloaded = load_or_migrate_settings(&tmp.0).settings;
+    assert_eq!(reloaded.display.windowed_width, 1600);
+
+    // A corrupted file is never overwritten; the refusal surfaces through `wait_idle`.
+    let broken = TempTestDir::new("bg-writer-corrupt");
+    let path = resolve_settings_path(&broken.0);
+    fs::write(&path, "{broken json").unwrap();
+    settings_worker::enqueue(&broken.0, settings.clone());
+    assert!(settings_worker::wait_idle().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{broken json");
+    assert!(settings_worker::take_failure().is_none());
+}

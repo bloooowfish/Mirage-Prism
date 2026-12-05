@@ -12,7 +12,11 @@ use physis::sqpack::SqPackData;
 use crate::bytes::jamcrc_lower;
 
 mod cached_reader;
+mod parallel_standard;
 pub(crate) use self::cached_reader::CachedReader;
+pub(crate) use self::parallel_standard::{
+    PARALLEL_MIN_FILE_SIZE, peek_large_standard, read_standard_parallel,
+};
 
 fn str_to_category(s: &str) -> Option<Category> {
     match s {
@@ -339,6 +343,21 @@ fn parse_win32_index_name(name: &str, expected_repo: u8) -> Option<(u8, u8, bool
     Some((cat_id, chunk, is_index2))
 }
 
+/// Orders discovered index files by chunk and keeps one per chunk.
+///
+/// A chunk's `.index` (split path hash) and `.index2` (full path hash) describe the same files, so
+/// parsing both doubles index load time and memory. `.index` is preferred because `locate` already
+/// computes the split hashes; `.index2` is kept only for chunks that ship without a `.index`.
+pub(crate) fn select_index_paths(mut list: Vec<(u8, bool, PathBuf)>) -> Vec<PathBuf> {
+    list.sort_by_key(|&(chunk, is_idx2, _)| (chunk, is_idx2));
+    list.dedup_by_key(|&mut (chunk, _, _)| chunk);
+    list.into_iter().map(|(_, _, path)| path).collect()
+}
+
+/// Categories whose indexes every housing scene touches; [`FastSqPack::preload_buckets`] parses
+/// them off the critical path (bgcommon, bg, chara, shader, vfx).
+pub(crate) const SCENE_INDEX_CATEGORIES: [u8; 5] = [0x01, 0x02, 0x04, 0x05, 0x08];
+
 impl FastSqPack {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn without_repositories_for_test(&self) -> Self {
@@ -378,9 +397,8 @@ impl FastSqPack {
 
         let buckets = discovered
             .into_iter()
-            .map(|(k, mut list)| {
-                list.sort_by_key(|&(chunk, is_idx2, _)| (chunk, is_idx2));
-                let paths = list.into_iter().map(|(_, _, p)| p).collect();
+            .map(|(k, list)| {
+                let paths = select_index_paths(list);
                 (
                     k,
                     IndexBucket {
@@ -442,6 +460,24 @@ impl FastSqPack {
         )
     }
 
+    /// Parses every discovered index bucket in `categories` (all repositories) ahead of use.
+    ///
+    /// Safe to run concurrently with lookups: a bucket another thread is already loading blocks
+    /// here (or there) until the single `OnceLock` initialization finishes.
+    pub fn preload_buckets(&self, categories: &[u8]) -> usize {
+        let mut keys: Vec<IndexBucketKey> = self
+            .buckets
+            .keys()
+            .copied()
+            .filter(|(_, cat)| categories.contains(cat))
+            .collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .filter_map(|key| self.get_or_load_bucket(key))
+            .map(<[LoadedIndex]>::len)
+            .sum()
+    }
+
     pub fn locate(&self, path: &str) -> Option<SqPackLocation> {
         let key = self.bucket_for_path(path)?;
         let bucket = self.get_or_load_bucket(key)?;
@@ -469,6 +505,14 @@ impl FastSqPack {
         let reader = pool
             .reader_for(&loc.dat_path)
             .with_context(|| format!("Failed to open SqPack dat: {}", loc.dat_path.display()))?;
+        if let Some(file) = peek_large_standard(reader, loc.offset, PARALLEL_MIN_FILE_SIZE)? {
+            match read_standard_parallel(reader, loc.offset, file) {
+                Ok(data) => return Ok(data),
+                Err(error) => tracing::debug!(target: "mirage_prism::assets::sqpack",
+                    operation = "sqpack_parallel_standard", offset = loc.offset,
+                    error = %format!("{error:#}"), "Parallel inflate failed; using serial reader"),
+            }
+        }
         SqPackData::read_from_reader(self.platform, reader, loc.offset)
             .with_context(|| format!("Failed to decompress SqPack block at 0x{:X}", loc.offset))
     }

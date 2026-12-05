@@ -9,8 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE,
     D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC,
     D3D11_USAGE_DEFAULT, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11UnorderedAccessView,
+    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -35,6 +34,10 @@ pub(super) struct SsrTargets {
     pub(super) ssr_ray_srv: ID3D11ShaderResourceView,
     pub(super) ssr_tmp_rtvs: Vec<ID3D11RenderTargetView>,
     pub(super) ssr_tmp_srv: ID3D11ShaderResourceView,
+}
+
+/// Half-resolution water reflection chain, created on the first water SSR frame.
+pub(super) struct SsrWaterTargets {
     pub(super) water_ray_rtv: ID3D11RenderTargetView,
     pub(super) water_ray_srv: ID3D11ShaderResourceView,
     pub(super) water_tmp_rtv: ID3D11RenderTargetView,
@@ -43,9 +46,29 @@ pub(super) struct SsrTargets {
     pub(super) water_blur_srv: ID3D11ShaderResourceView,
 }
 
+pub(super) fn create_ssr_water_targets(
+    device: &ID3D11Device,
+    half_w: u32,
+    half_h: u32,
+) -> Result<SsrWaterTargets> {
+    let (_, water_ray_rtv, water_ray_srv) =
+        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+    let (_, water_tmp_rtv, water_tmp_srv) =
+        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+    let (_, water_blur_rtv, water_blur_srv) =
+        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+    Ok(SsrWaterTargets {
+        water_ray_rtv,
+        water_ray_srv,
+        water_tmp_rtv,
+        water_tmp_srv,
+        water_blur_rtv,
+        water_blur_srv,
+    })
+}
+
 pub(super) fn create_ssr_targets(
     device: &ID3D11Device,
-    ctx: &ID3D11DeviceContext,
     width: u32,
     height: u32,
 ) -> Result<SsrTargets> {
@@ -144,18 +167,6 @@ pub(super) fn create_ssr_targets(
     let (ssr_tmp_rtvs, ssr_tmp_srv) =
         create_mip_rt_chain(device, half_w, half_h, mips, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
 
-    let (_, water_ray_rtv, water_ray_srv) =
-        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-    let (_, water_tmp_rtv, water_tmp_srv) =
-        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-    let (_, water_blur_rtv, water_blur_srv) =
-        create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-
-    // SAFETY: The render-target view belongs to the context device and the clear color supplies four floats.
-    unsafe {
-        ctx.ClearRenderTargetView(&water_tmp_rtv, &[0.0; 4]);
-    }
-
     Ok(SsrTargets {
         half_w,
         half_h,
@@ -171,12 +182,6 @@ pub(super) fn create_ssr_targets(
         ssr_ray_srv,
         ssr_tmp_rtvs,
         ssr_tmp_srv,
-        water_ray_rtv,
-        water_ray_srv,
-        water_tmp_rtv,
-        water_tmp_srv,
-        water_blur_rtv,
-        water_blur_srv,
     })
 }
 

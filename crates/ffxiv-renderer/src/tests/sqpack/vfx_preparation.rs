@@ -57,7 +57,7 @@ fn with_vfx(test: impl FnOnce(&mut VfxRenderer, &mut VfxLiveIo<'_>) -> Result<()
         game_dir().display()
     );
     let mut assets = GameAssets::open(game_dir())?;
-    let graphics = GpuDeviceAndTargets::new(None, 64, 64, None, &crate::diag::NoopDiagSink)?;
+    let graphics = GpuDeviceAndTargets::new(None, 64, 64, None, &crate::diag::NoopDiagSink, None)?;
     let mut gpu = GpuCache::new(&graphics.device)?;
     let mut vfx = VfxRenderer::new(&graphics.device, &mut assets, &mut gpu, &[], 64, 64)?;
     test(

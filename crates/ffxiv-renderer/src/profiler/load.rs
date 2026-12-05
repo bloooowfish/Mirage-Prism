@@ -59,9 +59,9 @@ pub struct BatchLoadBreakdown {
     pub mtrl_ms: f64,
     /// Shader package (`.shpk`) read + parse.
     pub shpk_ms: f64,
-    /// Pass-resource collection + VS/PS creation.
+    /// Pass-resource collection + VS/PS bytecode staging.
     pub shaders_ms: f64,
-    /// Texture read/decode + `CreateTexture2D`.
+    /// Texture read/decode + `CreateTexture2D`, overlapped with VS/PS creation.
     pub textures_ms: f64,
     /// Serial per-batch compile loop (material variants, layouts, instance setup).
     pub compile_ms: f64,
@@ -77,7 +77,7 @@ impl BatchLoadBreakdown {
             ("group draw items", self.group_ms),
             ("mtrl read+parse", self.mtrl_ms),
             ("shpk read+parse", self.shpk_ms),
-            ("stage shaders (VS/PS)", self.shaders_ms),
+            ("stage shaders (collect)", self.shaders_ms),
             ("textures (read+create)", self.textures_ms),
             ("compile loop", self.compile_ms),
         ]

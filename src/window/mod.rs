@@ -4,6 +4,8 @@ pub(crate) mod autosave;
 #[cfg(test)]
 mod capture_tests;
 pub(crate) mod clipboard;
+pub use self::device_prefetch::DevicePrefetch;
+mod device_prefetch;
 mod device_recovery;
 mod drag;
 mod editor_bridge;
@@ -15,6 +17,7 @@ mod native;
 pub(crate) use native::detect_win32_ui_lang_id;
 pub(crate) mod onboarding;
 pub(crate) mod recovery_state;
+pub(crate) mod settings_worker;
 pub(crate) mod settings_writer;
 mod timing;
 mod title;
@@ -71,6 +74,8 @@ pub struct InteractiveLaunch {
     pub active_game_dir: PathBuf,
     pub assets: GameAssets,
     pub scene: Scene,
+    /// Tables already loaded for the initial scene (`None` reloads them for the editor).
+    pub housing_tables: Option<crate::housing_assets::HousingAssetTables>,
     pub repo: PresetRepository,
     pub initial_preset: PresetDocument,
     pub initial_camera: Camera,
@@ -80,6 +85,8 @@ pub struct InteractiveLaunch {
     pub settings: AppSettings,
     pub migration_pending: bool,
     pub screenshot_dir: PathBuf,
+    /// D3D11 device creation started in the background once the game directory was known.
+    pub prepared_device: DevicePrefetch,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub debug_init: DebugCompareInit,
 }
@@ -190,13 +197,32 @@ fn maybe_persist_settings(
     update_window_settings_with_bounds(state, window, force || state.settings_save_now);
     let immediate = std::mem::take(&mut state.settings_save_now);
     let retrying = state.settings_writer.retry_pending();
-    let result = state.settings_writer.flush(
-        &state.settings,
-        Instant::now(),
-        immediate,
-        force,
-        |settings| save_settings(state.editor.library.repo.root(), settings),
-    );
+    let now = Instant::now();
+    // Frame-driven saves go to the background writer; closing drains it and writes inline so no
+    // queued snapshot can land after the final one.
+    let background_failure = if force {
+        settings_worker::wait_idle().err()
+    } else {
+        settings_worker::take_failure()
+    };
+    if background_failure.is_some() {
+        state.settings_writer.mark_write_failed(now);
+    }
+    let root = state.editor.library.repo.root();
+    let result = state
+        .settings_writer
+        .flush(&state.settings, now, immediate, force, |settings| {
+            if force {
+                save_settings(root, settings)
+            } else {
+                settings_worker::enqueue(root, settings.clone());
+                Ok(())
+            }
+        });
+    let result = match background_failure {
+        Some(error) if !force => Err(error),
+        _ => result,
+    };
     if let Err(err) = &result {
         if !retrying {
             tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(err), "Settings save failed");
@@ -239,16 +265,24 @@ impl InteractiveLaunch {
     }
 }
 
+/// Opts the process into per-monitor DPI v2 before any window or device work starts.
+pub(crate) fn init_process_dpi_awareness() {
+    native::ensure_per_monitor_dpi_aware();
+}
+
 fn create_interactive_renderer(
     window: &NativeWindow,
     assets: &mut GameAssets,
     scene: &Scene,
+    prepared_device: DevicePrefetch,
 ) -> Result<Renderer> {
     let (init_w, init_h) = window.client_size();
+    let prepared_device = prepared_device.join();
     let config = crate::renderer::RendererConfig {
         enable_dynamic_scene: true,
         window_dpi: Some(window.dpi()),
         diag: Some(&crate::logging::AppDiagSink),
+        prepared_device: prepared_device.as_ref(),
     };
     crate::logging::operation("renderer_create", || {
         Renderer::new_with_config(Some(window.hwnd), init_w, init_h, assets, scene, config)
@@ -263,6 +297,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         active_game_dir,
         mut assets,
         scene,
+        housing_tables,
         repo,
         initial_preset,
         initial_camera,
@@ -272,26 +307,34 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         settings,
         migration_pending,
         screenshot_dir,
+        prepared_device,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
         ..
     } = launch;
     let start_borderless = window.is_borderless();
     let (init_w, init_h) = window.client_size();
-    let mut renderer = create_interactive_renderer(&window, &mut assets, &scene)?;
+    let mut renderer = create_interactive_renderer(&window, &mut assets, &scene, prepared_device)?;
     let initial_mounts = crate::housing_scene::fixture_mounts(&scene);
     let initial_shell_collision = scene.shell_collision.clone();
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
     let ui_device = renderer.present_ui_targets().0.clone();
-    let mut ui = UiOverlay::new(&ui_device)?;
+    let mut ui = UiOverlay::new_for_lang(&ui_device, settings.resolved_ui_language())?;
     ui.set_ui_scale_override(settings.interface.ui_scale_override);
     ui.set_pixels_per_point(init_w, init_h, window.dpi_scale());
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
-    let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
+    let mut editor = EditorRuntime::new_with_tables(
+        &assets,
+        repo,
+        initial_preset,
+        (init_w, init_h),
+        &settings,
+        housing_tables,
+    );
     editor.live.set_fixture_mounts(initial_mounts);
     editor.live.set_shell_collision(initial_shell_collision);
     editor.ui_state.infra.active_game_dir = active_game_dir;

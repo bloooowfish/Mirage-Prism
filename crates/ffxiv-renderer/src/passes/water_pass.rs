@@ -10,21 +10,19 @@ use crate::renderer::ssr::WaterSsrFrame;
 impl Renderer {
     pub(super) fn render_water_ssr_pass(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
         let FrameInputs {
-            camera,
-            frustum,
             view,
             w,
             h,
-            use_hiz,
             options,
             ..
         } = *frame;
 
         self.ensure_hdr_copy_synced();
+        self.ssr.ensure_water_targets(&self.gpu.device)?;
+        self.ensure_water_visible(frame);
         self.bind_dummy_vbs();
         let batches = &self.scene_gpu.batches;
-        let hiz_occ = &self.scene_gpu.hiz;
-        let active_indices = &mut self.scratch.active_indices_scratch;
+        let visible = &self.scratch.water_visible;
         let rs_back = &self.states.raster.cull_back;
         let rs_none = &self.states.raster.cull_none;
         let water_frame = WaterSsrFrame {
@@ -46,15 +44,10 @@ impl Renderer {
                 ctx,
                 cb_water_inst: cb_inst,
                 batches,
-                hiz: hiz_occ,
-                active_indices,
+                visible,
                 rs_cull_back: rs_back,
                 rs_cull_none: rs_none,
-                frustum,
-                cam_pos: camera.pos,
-                use_hiz,
                 view,
-                show_furniture: options.scene.show_furniture,
             })
         })
     }

@@ -23,7 +23,8 @@ use crate::scene::Scene;
 
 pub(super) use transparent_sort::TransparentScratch;
 pub(crate) use water_lightshaft::{
-    WaterCausticsDrawArgs, WaterSsrDrawArgs, draw_water_caustics_geometry, draw_water_ssr_geometry,
+    WaterCausticsDrawArgs, WaterSsrDrawArgs, WaterVisibleSet, draw_water_caustics_geometry,
+    draw_water_ssr_geometry,
 };
 
 #[derive(Clone, Copy)]

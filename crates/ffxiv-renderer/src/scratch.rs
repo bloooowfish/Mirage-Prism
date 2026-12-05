@@ -85,6 +85,8 @@ pub(super) struct PassFrameScratch {
     pub(super) prev_ring_valid: bool,
     pub(super) hdr_copy_dirty: bool,
     pub(super) depth_copy_dirty: bool,
+    /// Set at frame end with TAA on: the next depth sync swaps `depth_copy` into `depth_prev`.
+    pub(super) depth_prev_swap_pending: bool,
     pub(super) local_lights_scratch: Vec<lighting_passes::PreparedLocalLight>,
     pub(super) visible_decal_batches: Vec<usize>,
     pub(super) visible_transparent_batches: Vec<usize>,
@@ -94,6 +96,7 @@ pub(super) struct PassFrameScratch {
     pub(super) visible_lightshaft_cached: bool,
     pub(super) visible_material_scratch: batches::TransparentScratch,
     pub(super) water_order_scratch: Vec<(usize, f32)>,
+    pub(super) water_visible: batches::WaterVisibleSet,
     pub(super) last_draw_calls: usize,
     pub(super) transparent_draws: usize,
 }
@@ -215,6 +218,7 @@ impl PassFrameScratch {
             prev_ring_valid: false,
             hdr_copy_dirty: true,
             depth_copy_dirty: true,
+            depth_prev_swap_pending: false,
             local_lights_scratch: Vec::with_capacity(64),
             visible_decal_batches: Vec::with_capacity(32),
             visible_transparent_batches: Vec::with_capacity(64),
@@ -223,6 +227,7 @@ impl PassFrameScratch {
             visible_transparent_cached: false,
             visible_lightshaft_cached: false,
             visible_material_scratch: batches::TransparentScratch::with_capacity(256),
+            water_visible: batches::WaterVisibleSet::default(),
             water_order_scratch: Vec::with_capacity(16),
             last_draw_calls: draw_calls,
             transparent_draws: 0,

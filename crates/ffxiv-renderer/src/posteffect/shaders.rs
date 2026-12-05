@@ -96,6 +96,14 @@ float3 RgbToYCoCg(float3 c) {
     return float3(y, co, cg);
 }
 
+// Output alpha carries FXAA luma with the exact `FXAALuma.shcd` weights (no gamma), so the default
+// TAA + FXAA path feeds `FXAA.shcd` directly. History reads only `.rgb`, so alpha never feeds back.
+// FXAALuma read the RGBA16F-stored color, so luma is taken from the half-rounded RGB for parity.
+float4 WithFxaaLuma(float3 rgb) {
+    float3 stored = f16tof32(f32tof16(rgb));
+    return float4(rgb, dot(stored, float3(0.298910, 0.586610, 0.114480)));
+}
+
 float3 YCoCgToRgb(float3 ycc) {
     float y = ycc.x;
     float co = ycc.y;
@@ -150,7 +158,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         && all(prevUv <= float2(1.0, 1.0));
 
     if (!valid) {
-        return float4(currCenter, 1.0);
+        return WithFxaaLuma(currCenter);
     }
 
     float disocc = 0.0;
@@ -181,7 +189,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float alpha = lerp(0.20, 0.45, motionFactor);
     float3 resolved = lerp(clippedHist, currSharp, alpha);
-    return float4(max(resolved, 0.0), 1.0);
+    return WithFxaaLuma(max(resolved, 0.0));
 }
 "#;
 

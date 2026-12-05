@@ -39,7 +39,7 @@ use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashMap;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11InputLayout, ID3D11PixelShader,
+    ID3D11Buffer, ID3D11DepthStencilState, ID3D11InputLayout, ID3D11PixelShader,
     ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 
@@ -281,16 +281,20 @@ pub struct VfxRenderer {
 }
 
 impl VfxRenderer {
-    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
-        self.native_apricot.resize(device, width, height)
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.native_apricot.resize(width, height);
     }
 
-    pub fn dof_mask_rtv(&self) -> &ID3D11RenderTargetView {
-        &self.native_apricot.dof_mask_rtv
+    pub fn ensure_dof_mask(&mut self) -> Result<()> {
+        self.native_apricot.ensure_dof_mask()
     }
 
-    pub fn dof_mask_srv(&self) -> &ID3D11ShaderResourceView {
-        &self.native_apricot.dof_mask_srv
+    pub fn dof_mask_rtv(&self) -> Option<&ID3D11RenderTargetView> {
+        self.native_apricot.dof_mask_rtv()
+    }
+
+    pub fn dof_mask_srv(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.native_apricot.dof_mask_srv()
     }
 
     pub fn update_animated_transforms(

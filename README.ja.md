@@ -120,6 +120,7 @@ Mirage Prism は以下のオープンソースライブラリを使用して構�
 | [half](https://github.com/VoidStarKat/half-rs) | Kathryn Long | `MIT OR Apache-2.0` | IEEE 754 `f16` 変換 |
 | [sha2](https://github.com/RustCrypto/hashes) | RustCrypto contributors | `MIT OR Apache-2.0` | SHA-256 チェックサム検証 |
 | [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) | unicode-rs contributors | `(MIT OR Apache-2.0) AND Unicode-3.0` | Unicode テキスト正規化 |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | Trifecta Tech Foundation | `Zlib` | SqPack ブロックの並列展開 |
 
 ### 謝辞
 

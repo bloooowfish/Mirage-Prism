@@ -1,6 +1,7 @@
 use super::*;
 use crate::renderer::culling::dist_sq_point_to_aabb;
 use crate::renderer::culling::light_volume::union_rects;
+use crate::renderer::d3d_helpers::Bank1Targets;
 
 impl Renderer {
     fn update_bank1_water_bounds(&mut self, frame: &FrameInputs<'_>) -> Option<ScissorRect> {
@@ -93,27 +94,32 @@ impl Renderer {
         bounds.scissor
     }
 
-    fn bind_bank1_dir_targets(&self, vp: &D3D11_VIEWPORT, scissor: Option<ScissorRect>) {
+    fn bind_bank1_dir_targets(
+        &self,
+        bank1: &Bank1Targets,
+        vp: &D3D11_VIEWPORT,
+        scissor: Option<ScissorRect>,
+    ) {
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
-            Some(self.gpu.bank1.light_diff_rtv.clone()),
-            Some(self.gpu.bank1.light_spec_rtv.clone()),
+            Some(bank1.light_diff_rtv.clone()),
+            Some(bank1.light_spec_rtv.clone()),
         ];
         // SAFETY: The two Bank 1 light RTVs match the Bank 1 DSV; the retained fullscreen quad uses one
         // 12-byte stream and six u16 indices.
         unsafe {
             self.gpu
                 .ctx
-                .ClearRenderTargetView(&self.gpu.bank1.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                .ClearRenderTargetView(&bank1.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
             self.gpu
                 .ctx
-                .ClearRenderTargetView(&self.gpu.bank1.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                .ClearRenderTargetView(&bank1.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
             let Some(sc) = scissor else {
                 return;
             };
             self.gpu
                 .ctx
-                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.gpu.bank1.depth_dsv));
+                .OMSetRenderTargets(Some(&light_rtvs), Some(&bank1.depth_dsv));
             self.gpu
                 .ctx
                 .OMSetDepthStencilState(&self.states.ds_dir_light, 1);
@@ -148,7 +154,11 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn render_bank1_dir_lighting(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+    pub(crate) fn render_bank1_dir_lighting(
+        &mut self,
+        frame: &FrameInputs<'_>,
+        bank1: &Bank1Targets,
+    ) -> Result<()> {
         let FrameInputs {
             view,
             eval_env,
@@ -159,7 +169,7 @@ impl Renderer {
         } = *frame;
 
         let water_scissor = self.update_bank1_water_bounds(frame);
-        self.bind_bank1_dir_targets(vp, water_scissor);
+        self.bind_bank1_dir_targets(bank1, vp, water_scissor);
         if water_scissor.is_none() {
             return Ok(());
         }
@@ -192,11 +202,11 @@ impl Renderer {
                     self.gpu.ctx.PSSetShaderResources(
                         0,
                         Some(&[
-                            Some(self.gpu.bank1.depth_copy_srv.clone()),
+                            Some(bank1.depth_copy_srv.clone()),
                             Some(self.states.spm_srv.clone()),
-                            Some(self.gpu.bank1.gbuf_srv[0].clone()),
-                            Some(self.gpu.bank1.gbuf_srv[1].clone()),
-                            Some(self.gpu.bank1.gbuf_srv[2].clone()),
+                            Some(bank1.gbuf_srv[0].clone()),
+                            Some(bank1.gbuf_srv[1].clone()),
+                            Some(bank1.gbuf_srv[2].clone()),
                         ]),
                     );
                     self.gpu.ctx.PSSetSamplers(
@@ -252,14 +262,14 @@ impl Renderer {
                 self.gpu.ctx.PSSetShaderResources(
                     0,
                     Some(&[
-                        Some(self.gpu.bank1.depth_copy_srv.clone()),
+                        Some(bank1.depth_copy_srv.clone()),
                         Some(self.states.dummy_occlusion_srv.clone()),
                         Some(self.states.sss_zero_srv.clone()),
                         Some(self.states.spm_srv.clone()),
-                        Some(self.gpu.bank1.gbuf_srv[0].clone()),
-                        Some(self.gpu.bank1.gbuf_srv[1].clone()),
-                        Some(self.gpu.bank1.gbuf_srv[2].clone()),
-                        Some(self.gpu.bank1.gbuf_srv[3].clone()),
+                        Some(bank1.gbuf_srv[0].clone()),
+                        Some(bank1.gbuf_srv[1].clone()),
+                        Some(bank1.gbuf_srv[2].clone()),
+                        Some(bank1.gbuf_srv[3].clone()),
                     ]),
                 );
                 self.gpu.ctx.PSSetSamplers(
@@ -287,21 +297,25 @@ impl Renderer {
         Ok(())
     }
 
-    pub(crate) fn render_bank1_local_lights(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+    pub(crate) fn render_bank1_local_lights(
+        &mut self,
+        frame: &FrameInputs<'_>,
+        bank1: &Bank1Targets,
+    ) -> Result<()> {
         if self.omni_shadows.light_cache.bank1_water.scissor.is_none() {
             return Ok(());
         }
         let bank = LightBankTargets {
-            light_diff_rtv: self.gpu.bank1.light_diff_rtv.clone(),
-            light_spec_rtv: self.gpu.bank1.light_spec_rtv.clone(),
-            depth_dsv: self.gpu.bank1.depth_dsv.clone(),
-            depth_copy_srv: self.gpu.bank1.depth_copy_srv.clone(),
+            light_diff_rtv: bank1.light_diff_rtv.clone(),
+            light_spec_rtv: bank1.light_spec_rtv.clone(),
+            depth_dsv: bank1.depth_dsv.clone(),
+            depth_copy_srv: bank1.depth_copy_srv.clone(),
             occlusion_srv: self.states.dummy_occlusion_srv.clone(),
-            gbuf_0: self.gpu.bank1.gbuf_srv[0].clone(),
-            gbuf_1: self.gpu.bank1.gbuf_srv[1].clone(),
-            gbuf_2: self.gpu.bank1.gbuf_srv[2].clone(),
+            gbuf_0: bank1.gbuf_srv[0].clone(),
+            gbuf_1: bank1.gbuf_srv[1].clone(),
+            gbuf_2: bank1.gbuf_srv[2].clone(),
             gbuf_3: self.states.dummy_occlusion_srv.clone(),
-            gbuf_4: self.gpu.bank1.gbuf_srv[3].clone(),
+            gbuf_4: bank1.gbuf_srv[3].clone(),
             light_draw_cb: self.states.cb_light_draw_semi.clone(),
         };
         self.render_local_lights_for_bank(frame, &bank, true)

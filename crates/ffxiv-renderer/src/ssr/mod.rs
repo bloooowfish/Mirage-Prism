@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 use self::targets::{
-    SsrTargets, create_ssr_targets, create_stencil_equal_ds, create_stencil_write_ds,
+    SsrTargets, SsrWaterTargets, create_ssr_targets, create_ssr_water_targets,
+    create_stencil_equal_ds, create_stencil_write_ds,
 };
 use crate::assets::GameAssets;
 use crate::renderer::d3d_helpers::{
@@ -64,12 +65,13 @@ pub struct SsrPipeline {
     ds_water_refl_ray: ID3D11DepthStencilState,
 
     targets: SsrTargets,
+    /// Water reflection chain; `None` until the first water SSR frame (and after resize).
+    water_targets: Option<SsrWaterTargets>,
 }
 
 impl SsrPipeline {
     pub fn new(
         device: &ID3D11Device,
-        ctx: &ID3D11DeviceContext,
         assets: &mut GameAssets,
         width: u32,
         height: u32,
@@ -165,7 +167,7 @@ impl SsrPipeline {
             create_stencil_write_ds(device, true, D3D11_COMPARISON_GREATER_EQUAL)?;
         let ds_water_refl_ray = create_stencil_equal_ds(device, true, D3D11_COMPARISON_EQUAL)?;
 
-        let targets = create_ssr_targets(device, ctx, width, height)?;
+        let targets = create_ssr_targets(device, width, height)?;
 
         Ok(Self {
             cs_hiz,
@@ -200,22 +202,31 @@ impl SsrPipeline {
             ds_water_refl_mask,
             ds_water_refl_ray,
             targets,
+            water_targets: None,
         })
     }
 
-    pub fn resize(
-        &mut self,
-        device: &ID3D11Device,
-        ctx: &ID3D11DeviceContext,
-        width: u32,
-        height: u32,
-    ) -> Result<()> {
-        self.targets = create_ssr_targets(device, ctx, width, height)?;
+    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        self.water_targets = None;
+        self.targets = create_ssr_targets(device, width, height)?;
         Ok(())
     }
 
-    pub fn water_reflection_srv(&self) -> &ID3D11ShaderResourceView {
-        &self.targets.water_tmp_srv
+    /// Creates the water reflection chain before the first water SSR frame.
+    pub fn ensure_water_targets(&mut self, device: &ID3D11Device) -> Result<()> {
+        if self.water_targets.is_none() {
+            self.water_targets = Some(create_ssr_water_targets(
+                device,
+                self.targets.half_w,
+                self.targets.half_h,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Water reflection result; `None` (sample as zero) until water SSR has run.
+    pub fn water_reflection_srv(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.water_targets.as_ref().map(|t| &t.water_tmp_srv)
     }
 
     /// Generates half-res 4-mip min/max Hi-Z pyramid via `CreateHierarchicalZ.shcd` (`u1..u4`).

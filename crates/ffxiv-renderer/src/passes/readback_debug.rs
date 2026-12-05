@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 use super::Renderer;
-use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::d3d_helpers::{create_staging_readback, update_dynamic_buffer};
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::types::{PresentParam, RenderOptions};
 
@@ -91,21 +91,22 @@ impl Renderer {
         let w = width as usize;
         let h = height as usize;
         let mut rgba = vec![0u8; w * h * 4];
+        let staging = match self.gpu.targets.staging_readback.get() {
+            Some(staging) => staging,
+            None => {
+                let created = create_staging_readback(&self.gpu.device, width, height)?;
+                self.gpu.targets.staging_readback.get_or_init(|| created)
+            }
+        };
 
         // SAFETY: The staging and present textures have matching RGBA8 dimensions. A read mapping
         // provides at least width * 4 bytes per row, stepped by RowPitch and copied before Unmap.
         unsafe {
+            self.gpu.ctx.CopyResource(staging, &src_tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.gpu
                 .ctx
-                .CopyResource(&self.gpu.targets.staging_readback, &src_tex);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.gpu.ctx.Map(
-                &self.gpu.targets.staging_readback,
-                0,
-                D3D11_MAP_READ,
-                0,
-                Some(&mut mapped),
-            )?;
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let src_ptr = mapped.pData.cast::<u8>();
             let pitch = mapped.RowPitch as usize;
             for y in 0..h {
@@ -116,7 +117,7 @@ impl Renderer {
                     dst[x * 4 + 3] = 255;
                 }
             }
-            self.gpu.ctx.Unmap(&self.gpu.targets.staging_readback, 0);
+            self.gpu.ctx.Unmap(staging, 0);
         }
 
         Ok((width, height, rgba))

@@ -186,12 +186,15 @@ enum PrefetchedStageShader {
     Ps(String, u32, ID3D11PixelShader),
 }
 
-fn create_stage_shaders_batch(
-    device: &ID3D11Device,
+/// `(shpk path, is_vs, stage index, DXBC bytecode)` copied out of the shader cache.
+type StageShaderJob = (String, bool, u32, Vec<u8>);
+
+/// Copies the requested VS/PS bytecode out of loaded packages (main thread; needs the cache).
+fn collect_stage_shader_jobs(
     shaders: &ShaderCache,
     vs_jobs: Vec<(String, u32)>,
     ps_jobs: Vec<(String, u32)>,
-) -> Result<Vec<PrefetchedStageShader>> {
+) -> Result<Vec<StageShaderJob>> {
     let mut raw_jobs: Vec<(String, bool, u32, Vec<u8>)> =
         Vec::with_capacity(vs_jobs.len() + ps_jobs.len());
     for (shpk_path, vs_idx) in vs_jobs {
@@ -214,6 +217,14 @@ fn create_stage_shaders_batch(
             .ok_or_else(|| anyhow!("PS index {ps_idx} out of bounds in {shpk_path}"))?;
         raw_jobs.push((shpk_path, false, ps_idx, bc.to_vec()));
     }
+    Ok(raw_jobs)
+}
+
+/// Creates VS/PS objects on the worker pool; independent of the shader cache and textures.
+fn create_stage_shaders_batch(
+    device: &ID3D11Device,
+    raw_jobs: Vec<StageShaderJob>,
+) -> Result<Vec<PrefetchedStageShader>> {
     if raw_jobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -462,9 +473,19 @@ impl GpuCache {
         let ps_jobs: Vec<(String, u32)> = targets.ps.into_iter().collect();
         let tex_paths: Vec<String> = targets.texs.into_iter().collect();
 
-        let created_shaders = create_stage_shaders_batch(device, shaders, vs_jobs, ps_jobs)?;
+        let raw_shader_jobs = collect_stage_shader_jobs(shaders, vs_jobs, ps_jobs)?;
         timings.shaders_ms += clock.lap();
-        self.prefetch_textures(device, assets, &tex_paths)?;
+        // VS/PS creation does not depend on textures: overlap it with texture decode/upload.
+        let (created_shaders, textures) = std::thread::scope(|scope| {
+            let shader_task = scope.spawn(|| create_stage_shaders_batch(device, raw_shader_jobs));
+            let textures = self.prefetch_textures(device, assets, &tex_paths);
+            let created = shader_task
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (created, textures)
+        });
+        textures?;
+        let created_shaders = created_shaders?;
 
         for stage in created_shaders {
             match stage {

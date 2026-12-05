@@ -62,14 +62,14 @@ jobs:
           cargo test --locked --test logging_cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build isolated default release executable and audit PE
+      - name: Build isolated dist (fat LTO) executable and audit PE
         id: build
         shell: pwsh
         env:
           MIRAGE_PRISM_BUILD_ID: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $messages = @(cargo build --locked --release -p mirage-prism --bin mirage-prism --message-format=json-render-diagnostics)
+          $messages = @(cargo build --locked --profile dist -p mirage-prism --bin mirage-prism --message-format=json-render-diagnostics)
           if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)." }
           $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })
           $forbidden = @($parsed | Where-Object {

@@ -22,7 +22,8 @@ pub struct PreTonemapFrame<'a> {
     pub depth_copy_srv: &'a ID3D11ShaderResourceView,
     pub depth_prev_srv: &'a ID3D11ShaderResourceView,
     pub velocity_srv: &'a ID3D11ShaderResourceView,
-    pub dof_mask_srv: &'a ID3D11ShaderResourceView,
+    /// `None` until a DoF frame has created the mask.
+    pub dof_mask_srv: Option<&'a ID3D11ShaderResourceView>,
     pub linear_clamp: &'a ID3D11SamplerState,
     pub point_clamp: &'a ID3D11SamplerState,
     pub rs_cull_none: &'a ID3D11RasterizerState,

@@ -304,20 +304,13 @@ impl Renderer {
     }
 
     fn render_water_caustics_chain(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
-        let FrameInputs {
-            camera,
-            frustum,
-            use_hiz,
-            view,
-            w,
-            h,
-            options,
-            ..
-        } = *frame;
+        let FrameInputs { view, w, h, .. } = *frame;
+        self.water_caustics
+            .ensure_targets(&self.gpu.device, w as u32, h as u32)?;
+        self.ensure_water_visible(frame);
         self.bind_dummy_vbs();
         let batches = &self.scene_gpu.batches;
-        let hiz_occ = &self.scene_gpu.hiz;
-        let active_indices = &mut self.scratch.active_indices_scratch;
+        let visible = &self.scratch.water_visible;
         let caustics_draws = self.water_caustics.render(
             &self.gpu.ctx,
             CausticsFrame {
@@ -345,13 +338,8 @@ impl Renderer {
                     cb_inst,
                     cb_mat,
                     batches,
-                    hiz: hiz_occ,
-                    active_indices,
-                    frustum,
-                    cam_pos: camera.pos,
-                    use_hiz,
+                    visible,
                     view,
-                    show_furniture: options.scene.show_furniture,
                 })
             },
         )?;

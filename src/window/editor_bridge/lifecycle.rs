@@ -239,16 +239,19 @@ impl EditorRuntime {
                 .history
                 .confirmed_document_snapshot(&self.session.document)
             {
-                Ok(snap) => {
-                    let mut confirmed = snap.into_owned();
-                    self.library
-                        .repo
-                        .save_with_catalog(&mut confirmed, self.assets.catalog.as_deref(), now_unix)
-                        .map(|_| {
-                            self.session.document.meta = confirmed.meta;
-                            self.session.mark_saved();
-                        })
-                }
+                // Owned save: the snapshot is cloned once by `into_owned`, not again inside the repo.
+                Ok(snap) => self
+                    .library
+                    .repo
+                    .save_owned_with_catalog(
+                        snap.into_owned(),
+                        self.assets.catalog.as_deref(),
+                        now_unix,
+                    )
+                    .map(|(saved, _)| {
+                        self.session.document.meta = saved.meta;
+                        self.session.mark_saved();
+                    }),
                 Err(err) => Err(err),
             }
         } else {

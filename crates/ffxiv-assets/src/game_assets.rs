@@ -73,6 +73,7 @@ impl GameAssets {
             stain_linear_rgb: HashMap::new(),
             weather_names: BTreeMap::new(),
         };
+        spawn_index_preload(&assets.fast);
         assets.load_excel_tables()?;
         Ok(assets)
     }
@@ -341,5 +342,23 @@ impl GameAssets {
             .get(&stain_id)
             .copied()
             .unwrap_or([1.0, 1.0, 1.0])
+    }
+}
+
+/// Parses the scene-critical SqPack indexes on a background thread while Excel tables load.
+fn spawn_index_preload(fast: &Arc<FastSqPack>) {
+    let fast = Arc::clone(fast);
+    let spawned = std::thread::Builder::new()
+        .name("mirage-sqpack-index".to_owned())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let indexes = fast.preload_buckets(&crate::sqpack::SCENE_INDEX_CATEGORIES);
+            tracing::debug!(target: "mirage_prism::assets::sqpack",
+                operation = "sqpack_index_preload", indexes,
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "Preloaded scene indexes");
+        });
+    if let Err(error) = spawned {
+        tracing::debug!(target: "mirage_prism::assets::sqpack",
+            operation = "sqpack_index_preload", %error, "Index preload thread unavailable");
     }
 }

@@ -92,6 +92,8 @@ pub(super) struct EditorRuntime {
 }
 
 impl EditorRuntime {
+    /// Test-harness constructor; the app passes preloaded tables via [`Self::new_with_tables`].
+    #[cfg(test)]
     pub(super) fn new(
         assets: &GameAssets,
         repo: PresetRepository,
@@ -99,6 +101,25 @@ impl EditorRuntime {
         width: u32,
         height: u32,
         settings: &AppSettings,
+    ) -> Self {
+        Self::new_with_tables(
+            assets,
+            repo,
+            initial_preset,
+            (width, height),
+            settings,
+            None,
+        )
+    }
+
+    /// Like [`Self::new`], reusing housing tables already loaded for the initial scene.
+    pub(super) fn new_with_tables(
+        assets: &GameAssets,
+        repo: PresetRepository,
+        initial_preset: PresetDocument,
+        (width, height): (u32, u32),
+        settings: &AppSettings,
+        housing_tables: Option<HousingAssetTables>,
     ) -> Self {
         commands::cleanup_stale_teamcraft_redirect();
         let mut extra_sqpacks = Vec::new();
@@ -145,13 +166,15 @@ impl EditorRuntime {
         let designs = design_repo.list(Some(session.active_scope()));
         let mut autosave = AutosaveTracker::default();
         autosave.reset(session.history.current_revision());
-        let housing_assets = HousingAssetTables::load(assets).unwrap_or_else(|err| {
-            tracing::warn!(
-                target: "mirage_prism::catalog",
-                error_kind = crate::logging::error_kind(&err),
-                "Failed loading housing asset tables for editor runtime"
-            );
-            HousingAssetTables::default()
+        let housing_assets = housing_tables.unwrap_or_else(|| {
+            HousingAssetTables::load(assets).unwrap_or_else(|err| {
+                tracing::warn!(
+                    target: "mirage_prism::catalog",
+                    error_kind = crate::logging::error_kind(&err),
+                    "Failed loading housing asset tables for editor runtime"
+                );
+                HousingAssetTables::default()
+            })
         });
         let live = HousingLiveRuntime::from_tables_and_mounts(housing_assets, Vec::new());
         let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);

@@ -47,10 +47,18 @@ impl PostEffectPipeline {
             None => &self.targets.post_a_srv,
         };
 
-        // FXAALuma packs perceptual luma into alpha for FXAA. When TAA runs without FXAA,
+        // FXAALuma packs perceptual luma into alpha for FXAA. The TAA resolve already writes the
+        // same luma into `.a`, so with TAA + FXAA the history target feeds FXAA directly (FXAA
+        // writes `post_ldr`, leaving the history untouched). When TAA runs without FXAA,
         // Vignetting, or Pass15Overlay writing back into `slot_rtv(out_slot)`, later stages read
-        // `taa_srv[idx]` directly and skip the full-screen FXAALuma copy pass.
+        // `taa_srv[idx]` directly. With Vignetting or an overlay but no FXAA, the luma pass below
+        // stays as a protective copy so those writes never reach next frame's TAA history.
         let mut out_slot = if let Some(idx) = taa_idx
+            && frame.enable_fxaa
+        {
+            self.run_fxaa_apply(ctx, frame.linear_clamp, PostOutputSlot::Taa(idx))?;
+            PostOutputSlot::PostLdr
+        } else if let Some(idx) = taa_idx
             && !frame.enable_fxaa
             && !frame.enable_vignette
             && !frame.has_overlay_vfx

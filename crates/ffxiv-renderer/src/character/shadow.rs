@@ -210,6 +210,43 @@ void PSMainBlue(PsIn i) {
 }
 "#;
 
+/// Per-draw cache of the shadow input layout so the per-face loops skip the element-list clone and
+/// hashed `layouts` lookup.
+pub(in crate::character) enum ShadowLayoutSlot {
+    Unresolved,
+    /// The mesh lacks the position (or skin) elements the shadow VS needs.
+    Missing,
+    Ready {
+        layout: ID3D11InputLayout,
+        has_normal: bool,
+    },
+}
+
+/// Returns the draw's cached shadow layout and whether it has a normal stream, resolving it once.
+fn resolve_shadow_layout(
+    shadow: &mut CharaShadowShaders,
+    device: &ID3D11Device,
+    draw: &mut PreparedCharaMeshDraw,
+) -> Result<Option<(ID3D11InputLayout, bool)>> {
+    if matches!(draw.shadow_layout, ShadowLayoutSlot::Unresolved) {
+        draw.shadow_layout =
+            match shadow.get_or_create_layout(device, draw.skinned, &draw.mesh_elements)? {
+                Some(layout) => ShadowLayoutSlot::Ready {
+                    layout,
+                    has_normal: draw
+                        .mesh_elements
+                        .iter()
+                        .any(|el| el.vertex_usage == 3 && el.usage_index == 0),
+                },
+                None => ShadowLayoutSlot::Missing,
+            };
+    }
+    Ok(match &draw.shadow_layout {
+        ShadowLayoutSlot::Ready { layout, has_normal } => Some((layout.clone(), *has_normal)),
+        ShadowLayoutSlot::Unresolved | ShadowLayoutSlot::Missing => None,
+    })
+}
+
 /// Lazy-compiled character shadow shaders & input-layout cache owned by `CharaSystemResources`.
 pub(super) struct CharaShadowShaders {
     skinned_vs: ID3D11VertexShader,
@@ -549,6 +586,7 @@ impl CharacterGpuRuntime {
             DIR_MIN_NORMAL_OFFSET
         };
         let mut submitted = 0usize;
+        let mut bias_written: Option<f32> = None;
         for actor_idx in 0..self.actors.len() {
             let (visible, cast_shadows, world_aabb, scaled_world, draw_count) = {
                 let a = &self.actors[actor_idx];
@@ -574,11 +612,11 @@ impl CharacterGpuRuntime {
                     continue;
                 }
                 let skinned = self.actors[actor_idx].draws[draw_idx].skinned;
-                let elements = self.actors[actor_idx].draws[draw_idx].mesh_elements.clone();
-                let Some(layout) =
-                    self.res
-                        .shadow
-                        .get_or_create_layout(params.device, skinned, &elements)?
+                let Some((layout, has_normal)) = resolve_shadow_layout(
+                    &mut self.res.shadow,
+                    params.device,
+                    &mut self.actors[actor_idx].draws[draw_idx],
+                )?
                 else {
                     continue;
                 };
@@ -597,21 +635,21 @@ impl CharacterGpuRuntime {
                 }
 
                 let draw = &self.actors[actor_idx].draws[draw_idx];
-                let has_normal = draw
-                    .mesh_elements
-                    .iter()
-                    .any(|el| el.vertex_usage == 3 && el.usage_index == 0);
                 let normal_offset = if has_normal {
                     draw.mat.shadow_normal_offset.max(min_normal_offset)
                 } else {
                     0.0
                 };
-                let bias_data: [f32; 4] = [normal_offset, 0.0, 0.0, 0.0];
-                update_dynamic_buffer(
-                    params.ctx,
-                    &self.res.shadow.cb_bias,
-                    cast_slice(&bias_data),
-                )?;
+                // Most draws share the same bias; only re-map the CB when it changes.
+                if bias_written.is_none_or(|prev| prev.to_bits() != normal_offset.to_bits()) {
+                    let bias_data: [f32; 4] = [normal_offset, 0.0, 0.0, 0.0];
+                    update_dynamic_buffer(
+                        params.ctx,
+                        &self.res.shadow.cb_bias,
+                        cast_slice(&bias_data),
+                    )?;
+                    bias_written = Some(normal_offset);
+                }
 
                 bind_shadow_streams(params.ctx, &layout, draw);
                 let (rs_back, rs_none) = if params.is_local_shadow {
@@ -703,11 +741,11 @@ impl CharacterGpuRuntime {
 
             for draw_idx in 0..draw_count {
                 let skinned = self.actors[actor_idx].draws[draw_idx].skinned;
-                let elements = self.actors[actor_idx].draws[draw_idx].mesh_elements.clone();
-                let Some(layout) =
-                    self.res
-                        .shadow
-                        .get_or_create_layout(params.device, skinned, &elements)?
+                let Some((layout, _)) = resolve_shadow_layout(
+                    &mut self.res.shadow,
+                    params.device,
+                    &mut self.actors[actor_idx].draws[draw_idx],
+                )?
                 else {
                     continue;
                 };
