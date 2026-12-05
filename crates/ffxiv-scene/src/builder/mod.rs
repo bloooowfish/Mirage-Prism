@@ -1,11 +1,12 @@
 mod animation;
 mod context;
 pub mod hook;
+pub mod manifest;
 mod objects;
 pub mod prefetch;
 mod shared_group;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
@@ -319,55 +320,20 @@ impl<'a> SceneBuilder<'a> {
         };
         let scene_diag = (bounds_max - bounds_min).length();
         let weather_catalog = WeatherCatalog::from_env_and_names(&env, &self.assets.weather_names);
-        let mut unique_mdls = BTreeSet::new();
-        let mut batch_flags: BTreeMap<(String, String, usize), [bool; 3]> = BTreeMap::new();
-        for item in &self.draw_items {
-            if !self.procedural_models.contains_key(&item.mdl_path) {
-                unique_mdls.insert(item.mdl_path.clone());
-            }
-            let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
-                continue;
-            };
-            let meta = self.mdl_meta_cache.as_ref().get(&item.mdl_path);
-            let item_any_clip = item.clip_distance >= 1.0;
-            let item_bounded_dither = item_any_clip && {
-                let fade_band = (item.clip_distance * 0.15).clamp(0.5, 3.0);
-                item.clip_distance - fade_band <= scene_diag + 4.0
-            };
-            let item_movable = !item.anim_chain.is_empty();
-            for (mi, &mat_idx) in mesh_mats.iter().enumerate() {
-                let slot = usize::from(mat_idx);
-                let resolved = item
-                    .material_overrides
-                    .get(&slot)
-                    .or_else(|| meta.and_then(|m| m.material_paths.get(slot)));
-                let Some(mtrl_path) = resolved else {
-                    continue;
-                };
-                if mtrl_path.is_empty() {
-                    continue;
-                }
-                let entry = batch_flags
-                    .entry((mtrl_path.clone(), item.mdl_path.clone(), mi))
-                    .or_insert([false; 3]);
-                entry[0] |= item_any_clip;
-                entry[1] |= item_bounded_dither;
-                entry[2] |= item_movable;
-            }
-        }
-        let mut unique_mtrl_variants = BTreeSet::new();
-        for ((mtrl_path, _, _), [any_clip, bounded_dither, movable]) in batch_flags {
-            unique_mtrl_variants.insert(crate::SceneMtrlManifestEntry {
-                path: mtrl_path,
-                any_clip,
-                bounded_dither,
-                movable,
-            });
-        }
-        let prefetch_manifest = crate::ScenePrefetchManifest {
-            mdls: unique_mdls.into_iter().collect(),
-            mtrls: unique_mtrl_variants.into_iter().collect(),
-        };
+        let prefetch_manifest = manifest::build_prefetch_manifest(
+            self.draw_items.iter().map(|item| manifest::ManifestItem {
+                mdl_path: &item.mdl_path,
+                material_overrides: &item.material_overrides,
+                clip_distance: item.clip_distance,
+                movable: !item.anim_chain.is_empty(),
+            }),
+            manifest::ManifestSources {
+                mesh_materials: &self.mdl_mesh_materials,
+                meta: self.mdl_meta_cache.as_ref(),
+            },
+            |path| self.procedural_models.contains_key(path),
+            scene_diag,
+        );
         self.report_omissions();
         tracing::info!(target: "mirage_prism::scene",
             territory = territory_id, objects = self.owner_worlds.len(),
@@ -467,7 +433,7 @@ impl<'a> SceneBuilder<'a> {
         tag: &str,
     ) -> Result<()> {
         let mdl_path = normalize_path(mdl_path);
-        if self.ensure_mdl_meta(&mdl_path)?.is_none() {
+        if !self.ensure_mdl_meta(&mdl_path)? {
             return Ok(());
         }
         self.draw_items.push(DrawItem {
@@ -515,9 +481,19 @@ impl<'a> SceneBuilder<'a> {
         hook: &mut dyn SgbBuildHook,
     ) -> Result<()> {
         let chunk_layers: Vec<&[Layer]> = lgb.chunks.iter().map(|c| c.layers.as_slice()).collect();
-        self.prefetch_layer_trees(&chunk_layers);
-        let post_color_flags = extract_light_post_color_flags(lgb_bytes);
-        let sg_overrides = extract_shared_group_overrides(lgb_bytes);
+        // The two raw-byte scans only read `lgb_bytes`; run them beside the model prefetch.
+        let (post_color_flags, sg_overrides) = std::thread::scope(|scope| {
+            let scans = scope.spawn(|| {
+                (
+                    extract_light_post_color_flags(lgb_bytes),
+                    extract_shared_group_overrides(lgb_bytes),
+                )
+            });
+            self.prefetch_layer_trees(&chunk_layers);
+            scans
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
         let mut client_paths = ClientPathCollection::default();
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
@@ -785,13 +761,16 @@ impl<'a> SceneBuilder<'a> {
         pcb
     }
 
-    fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
-        if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
-            return Ok(Some(m.clone()));
+    /// Loads the model meta of `mdl_path` into the cache if needed; `false` when the model
+    /// cannot be read. Callers borrow the cached meta instead of cloning its material paths
+    /// for each of the tens of thousands of outdoor instances.
+    fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<bool> {
+        if self.mdl_meta_cache.as_ref().contains_key(mdl_path) {
+            return Ok(true);
         }
         // Outdoor layers reference a few absent models thousands of times; remember the misses.
         if self.missing_mdl_paths.contains(mdl_path) {
-            return Ok(None);
+            return Ok(false);
         }
         let started = Instant::now();
         let meta = self.load_mdl_meta_uncached(mdl_path);
@@ -799,7 +778,7 @@ impl<'a> SceneBuilder<'a> {
         if matches!(meta, Ok(None)) {
             self.missing_mdl_paths.insert(mdl_path.to_string());
         }
-        meta
+        meta.map(|m| m.is_some())
     }
 
     fn load_mdl_meta_uncached(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {

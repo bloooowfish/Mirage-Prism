@@ -12,7 +12,7 @@ use super::context::{InheritanceContext, LayerContext};
 use super::hook::{BgPartHookInput, SgbBuildHook};
 use crate::assets::normalize_path;
 use crate::scene::lighting::convert_light;
-use crate::scene::{DrawItem, OwnerTag, VfxInstance, eval_anim_chain};
+use crate::scene::{DrawItem, MdlQuickMeta, OwnerTag, VfxInstance, eval_anim_chain};
 
 impl SceneBuilder<'_> {
     fn checked_effect_root(&mut self, world: Mat4, root: Option<Mat4>) -> Option<Mat4> {
@@ -126,7 +126,11 @@ impl SceneBuilder<'_> {
             return Ok(());
         }
 
-        let Some(meta) = self.ensure_mdl_meta(&mdl_path)? else {
+        let loaded = self.ensure_mdl_meta(&mdl_path)?;
+        let Some(meta) = loaded
+            .then(|| self.mdl_meta_cache.as_ref().get(&mdl_path))
+            .flatten()
+        else {
             self.missing_models += 1;
             return Ok(());
         };
@@ -135,24 +139,31 @@ impl SceneBuilder<'_> {
             self.assets,
             &BgPartHookInput {
                 mdl_path: &mdl_path,
-                meta: &meta,
+                meta,
                 depth: ctx.inherited.depth,
                 inherited_owner: ctx.inherited.owner,
                 layer_bg_change_mtrl: ctx.layer_policy.bg_change_mtrl_override.as_deref(),
             },
         );
+        let &MdlQuickMeta {
+            mdl_flags1,
+            model_clip_distance,
+            bounds_min,
+            bounds_max,
+            ..
+        } = meta;
         if !is_furniture && ctx.inherited.collect_collision {
             self.collect_shell_pcb(bg, eval_world, item_owner);
         }
 
         let cast_dir_shadow =
-            bg.world_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x01) == 0;
+            bg.world_light_shadow_mode != ShadowMode::ForceOff && (mdl_flags1 & 0x01) == 0;
         let cast_omni_shadow =
-            bg.object_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x02) == 0;
+            bg.object_light_shadow_mode != ShadowMode::ForceOff && (mdl_flags1 & 0x02) == 0;
         let clip_distance = if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
             bg.fade_out_distance
-        } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0 {
-            meta.model_clip_distance
+        } else if model_clip_distance.is_finite() && model_clip_distance >= 1.0 {
+            model_clip_distance
         } else {
             0.0
         };
@@ -160,7 +171,7 @@ impl SceneBuilder<'_> {
         let measure_shell = !is_furniture
             && ctx.inherited.collect_collision
             && ctx.inherited.owner == OwnerTag::WORLD;
-        self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max, measure_shell);
+        self.expand_bounds(eval_world, bounds_min, bounds_max, measure_shell);
         let tag = if obj.name.value.is_empty() {
             tag_prefix.to_string()
         } else {

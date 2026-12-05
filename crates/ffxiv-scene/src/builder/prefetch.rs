@@ -43,17 +43,37 @@ pub fn collect_sgb_refs(sgb: &Sgb) -> SgbRefs {
     refs
 }
 
-/// Appends the normalized BG model and shared-group paths referenced by `layers` to `refs`.
+/// Appends the normalized BG model and shared-group paths referenced by `layers` to `refs`,
+/// skipping paths already listed and keeping first-seen order. A territory LGB references a few
+/// hundred unique paths from tens of thousands of objects, so repeats are filtered by raw path
+/// before normalizing and by a set rather than a scan of the list.
 pub fn collect_layer_refs(layers: &[Layer], refs: &mut SgbRefs) {
+    let mut raw_mdls: HashSet<&str> = HashSet::new();
+    let mut raw_sgbs: HashSet<&str> = HashSet::new();
+    let mut seen_mdls: HashSet<String> = refs.mdls.iter().cloned().collect();
+    let mut seen_sgbs: HashSet<String> = refs.child_sgbs.iter().cloned().collect();
     for layer in layers {
         for obj in &layer.objects {
-            let (raw, out) = match &obj.data {
-                LayerEntryData::BgPart(bg) => (&bg.asset_path.value, &mut refs.mdls),
-                LayerEntryData::SharedGroup(sg) => (&sg.asset_path.value, &mut refs.child_sgbs),
+            let (raw, raw_seen, out, seen) = match &obj.data {
+                LayerEntryData::BgPart(bg) => (
+                    bg.asset_path.value.as_str(),
+                    &mut raw_mdls,
+                    &mut refs.mdls,
+                    &mut seen_mdls,
+                ),
+                LayerEntryData::SharedGroup(sg) => (
+                    sg.asset_path.value.as_str(),
+                    &mut raw_sgbs,
+                    &mut refs.child_sgbs,
+                    &mut seen_sgbs,
+                ),
                 _ => continue,
             };
+            if !raw_seen.insert(raw) {
+                continue;
+            }
             let path = normalize_path(raw);
-            if !path.is_empty() && !out.contains(&path) {
+            if !path.is_empty() && seen.insert(path.clone()) {
                 out.push(path);
             }
         }
@@ -172,8 +192,9 @@ impl SceneBuilder<'_> {
             self.assets.cache_raw_bytes(&path, bytes);
         }
         let mut mdls = direct.mdls;
+        let mut seen: HashSet<String> = mdls.iter().cloned().collect();
         for mdl in nested {
-            if !mdls.contains(&mdl) {
+            if seen.insert(mdl.clone()) {
                 mdls.push(mdl);
             }
         }
