@@ -2,6 +2,7 @@ mod cb_ring_staging;
 mod cb_slots;
 mod character_prefetch;
 pub(crate) mod core_regressions;
+mod csm_layers;
 mod decal_budget_policy;
 mod dxbc;
 mod environment;

@@ -77,6 +77,10 @@ pub(super) struct PassFrameScratch {
     /// Ring for directional-shadow caster matrices, and the chunks waiting for its upload.
     pub(super) shadow_caster_ring: LazyCbRing,
     pub(super) shadow_caster_draws: Vec<lighting_passes::ShadowCasterDraw>,
+    /// Static-caster depth of each CSM cascade, created when the scene has animated casters.
+    pub(super) dir_shadow_static: Option<lighting_passes::DirShadowStaticDepth>,
+    /// Per-batch "has animated instances" mask for the dynamic CSM layer.
+    pub(super) animated_batch_mask: Vec<bool>,
     pub(super) visible_decal_batches: Vec<usize>,
     pub(super) visible_transparent_batches: Vec<usize>,
     pub(super) visible_lightshaft_batches: Vec<usize>,
@@ -219,6 +223,8 @@ impl PassFrameScratch {
             local_light_windows: Vec::with_capacity(64),
             shadow_caster_ring: LazyCbRing::default(),
             shadow_caster_draws: Vec::with_capacity(256),
+            dir_shadow_static: None,
+            animated_batch_mask: Vec::new(),
             visible_decal_batches: Vec::with_capacity(32),
             visible_transparent_batches: Vec::with_capacity(64),
             visible_lightshaft_batches: Vec::with_capacity(16),

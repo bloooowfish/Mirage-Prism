@@ -182,7 +182,7 @@ impl SceneGpuData {
 
         let lights_moved = self.update_animated_lights(t, eorzea_hour);
         if any_motion || lights_moved {
-            self.bump_motion_epoch(any_dir_shadow_motion);
+            self.bump_animation_epoch(any_dir_shadow_motion);
         }
     }
 

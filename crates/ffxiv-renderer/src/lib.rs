@@ -208,6 +208,8 @@ pub(crate) struct CachedDirShadowCascade {
     pub key_dir: Vec3,
     pub show_furniture: bool,
     pub anim_epoch: u64,
+    /// Static epoch the cascade's static layer was copied at (`None`: no static copy).
+    pub static_epoch: Option<u64>,
 }
 
 pub(crate) struct CachedDirShadow {
@@ -410,6 +412,7 @@ impl Renderer {
                 last_sgb_anim_eval: None,
                 anim_motion_epoch: 0,
                 dir_shadow_anim_epoch: 0,
+                dir_shadow_static_epoch: 0,
                 batches,
                 scene_lights: scene.point_lights.clone(),
                 light_alive,

@@ -35,10 +35,34 @@ pub(crate) struct ShadowCasterDraw {
     pub(crate) window: CbWindow,
 }
 
+/// Which casters a cascade pass draws. A cascade's depth is the per-texel minimum over every
+/// caster, so drawing the static layer and the animated layer separately gives the same map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CasterLayer {
+    /// Every caster.
+    All,
+    /// Casters outside the animated list (cached across animation-only changes).
+    Static,
+    /// Animated-list casters (chains or object behaviors), redrawn as they move.
+    Dynamic,
+}
+
+impl CasterLayer {
+    /// Whether this layer draws an instance that is (`animated`) or is not on the animated list.
+    pub(crate) fn includes(self, animated: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Static => !animated,
+            Self::Dynamic => animated,
+        }
+    }
+}
+
 pub(super) struct CascadeView<'a> {
     pub(super) shadow_view: Mat4,
     pub(super) frustum: &'a Frustum,
     pub(super) show_furniture: bool,
+    pub(super) layer: CasterLayer,
 }
 
 impl Renderer {
@@ -57,11 +81,17 @@ impl Renderer {
             .len();
         self.scratch.shadow_caster_draws.clear();
         self.scratch.shadow_caster_ring.staging_mut().clear();
+        if view.layer == CasterLayer::Dynamic {
+            self.rebuild_animated_batch_mask();
+        }
         for ci in 0..caster_count {
             let batch_idx = self
                 .scratch
                 .buckets(&self.scene_gpu.batches)
                 .dir_shadow_casters[ci];
+            if view.layer == CasterLayer::Dynamic && !self.scratch.animated_batch_mask[batch_idx] {
+                continue;
+            }
             let active_len = self.cull_dir_shadow_batch(batch_idx, view);
             let mut off = 0usize;
             while off < active_len {
@@ -89,6 +119,17 @@ impl Renderer {
         Ok(())
     }
 
+    fn rebuild_animated_batch_mask(&mut self) {
+        let mask = &mut self.scratch.animated_batch_mask;
+        mask.clear();
+        mask.resize(self.scene_gpu.batches.len(), false);
+        for &bi in &self.scene_gpu.animated_batches {
+            if let Some(slot) = mask.get_mut(bi) {
+                *slot = true;
+            }
+        }
+    }
+
     /// Fills `active_indices_scratch` with the batch's instances casting into this cascade.
     fn cull_dir_shadow_batch(&mut self, batch_idx: usize, view: &CascadeView<'_>) -> usize {
         self.scratch.active_indices_scratch.clear();
@@ -104,7 +145,8 @@ impl Renderer {
             return 0;
         }
         for (i, inst) in batch.instances.iter().enumerate() {
-            if inst.visible
+            if view.layer.includes(inst.anim_list_slot.is_some())
+                && inst.visible
                 && inst.cast_dir_shadow
                 && (view.show_furniture || !inst.is_furniture)
                 && (inst.always_visible

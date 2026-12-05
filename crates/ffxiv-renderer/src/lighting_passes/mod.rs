@@ -1,12 +1,19 @@
 mod bank1;
 mod csm_casters;
 mod csm_shadow;
+mod csm_static;
 mod directional;
 mod local_cull;
 mod local_submit;
 
 pub(crate) use csm_casters::{
     CASTER_RING_WINDOWS, CHUNK_INSTANCES, CHUNK_MAX_WINDOWS, INSTANCE_FLOATS, ShadowCasterDraw,
+};
+pub(crate) use csm_static::DirShadowStaticDepth;
+#[cfg(test)]
+pub(crate) use {
+    csm_casters::CasterLayer,
+    csm_static::{CascadeUpdate, plan_cascade_update},
 };
 
 use anyhow::Result;
