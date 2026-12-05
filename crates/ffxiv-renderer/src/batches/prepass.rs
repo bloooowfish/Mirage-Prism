@@ -1,6 +1,5 @@
 use anyhow::Result;
 use bytemuck::cast_slice;
-use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE};
 
 use windows::core::Interface;
@@ -15,11 +14,9 @@ use super::instance_pack::{
 };
 use super::transparent_sort::MAX_INSTANCES_PER_DRAW;
 use crate::renderer::Renderer;
-use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::gpu_cache::CbRole;
-use crate::renderer::scene_gpu::SceneGpuData;
 use crate::renderer::scratch::{
     INSTANCE_RING_MAX_CONSTANTS, PREV_INSTANCE_RING_MAX_CONSTANTS, PackedInstanceChunk,
 };
@@ -122,149 +119,7 @@ fn pack_spans_into_cpu(
     }
 }
 
-/// Whether an animated opaque instance moved inside the frustum this frame.
-fn has_moved_animated_opaque_in_frustum(
-    scene_gpu: &SceneGpuData,
-    frustum: &Frustum,
-    show_furniture: bool,
-) -> bool {
-    for &bi in &scene_gpu.animated_batches {
-        let batch = &scene_gpu.batches[bi];
-        if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
-            continue;
-        }
-        if !batch.any_always_visible
-            && !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
-        {
-            continue;
-        }
-        for inst in &batch.instances {
-            if !show_furniture && inst.is_furniture {
-                continue;
-            }
-            if !inst.world.abs_diff_eq(inst.prev_world, 1e-4)
-                && (inst.always_visible || frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 impl Renderer {
-    pub(crate) fn collect_visible_opaque_batches(
-        &mut self,
-        frustum: &Frustum,
-        cam_pos: Vec3,
-        use_hiz: bool,
-        show_furniture: bool,
-    ) {
-        self.scratch
-            .water_occ
-            .observe_hiz_generation(self.scene_gpu.hiz.generation());
-        // The animated-instance scan only runs when a cached "water hidden" result could go stale.
-        let scene_gpu = &self.scene_gpu;
-        self.scratch.water_occ.begin_frame(
-            &self.gpu.ctx,
-            cam_pos,
-            frustum,
-            show_furniture,
-            scene_gpu.anim_motion_epoch,
-            || has_moved_animated_opaque_in_frustum(scene_gpu, frustum, show_furniture),
-        );
-
-        self.scratch.visible_inst_pool.clear();
-        self.scratch.visible_prepass_spans.clear();
-        self.scratch.visible_discard_spans.clear();
-        self.scratch.opaque_ring_packed = false;
-        self.scratch.opaque_ring_valid = false;
-        self.scratch.prev_ring_packed = false;
-        self.scratch.prev_ring_valid = false;
-        self.scratch.visible_decal_cached = false;
-        self.scratch.visible_transparent_cached = false;
-        self.scratch.visible_lightshaft_cached = false;
-
-        let buckets = self.scratch.batch_buckets.get_or_init(|| {
-            crate::renderer::scene_gpu::BatchBuckets::from_batches(&self.scene_gpu.batches)
-        });
-        for &batch_idx in &buckets.opaque {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            if !batch.any_always_visible {
-                if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
-                    continue;
-                }
-                if use_hiz
-                    && self.scene_gpu.hiz.is_aabb_occluded(
-                        batch.batch_aabb_min,
-                        batch.batch_aabb_max,
-                        cam_pos,
-                    )
-                {
-                    continue;
-                }
-            }
-
-            let start = self.scratch.visible_inst_pool.len();
-            let mut min_dist_sq = f32::INFINITY;
-            for (ii, inst) in batch.instances.iter().enumerate() {
-                if !inst.visible || (!show_furniture && inst.is_furniture) {
-                    continue;
-                }
-                let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
-                if inst.clip_distance >= 1.0 && d2 > inst.clip_distance * inst.clip_distance {
-                    continue;
-                }
-                if !inst.always_visible {
-                    if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
-                        continue;
-                    }
-                    if use_hiz
-                        && !inst.is_animated
-                        && self.scene_gpu.hiz.is_aabb_occluded(
-                            inst.aabb_min,
-                            inst.aabb_max,
-                            cam_pos,
-                        )
-                    {
-                        continue;
-                    }
-                }
-                self.scratch.visible_inst_pool.push(ii);
-                if d2 < min_dist_sq {
-                    min_dist_sq = d2;
-                }
-            }
-            let len = self.scratch.visible_inst_pool.len() - start;
-            if len > 0 {
-                let span = VisibleBatchSpan {
-                    batch_idx,
-                    start,
-                    len,
-                    dist_sq: min_dist_sq,
-                    chunk_start: 0,
-                    chunk_count: 0,
-                };
-                if batch.uses_discard {
-                    self.scratch.visible_discard_spans.push(span);
-                } else {
-                    self.scratch.visible_prepass_spans.push(span);
-                }
-            }
-        }
-
-        self.scratch.visible_prepass_spans.sort_by(|a, b| {
-            a.dist_sq
-                .total_cmp(&b.dist_sq)
-                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
-        });
-        self.scratch.visible_discard_spans.sort_by(|a, b| {
-            a.dist_sq
-                .total_cmp(&b.dist_sq)
-                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
-        });
-    }
-
     fn ensure_opaque_chunks_packed(&mut self, pack_ctx: &InstancePackCtx) -> Result<()> {
         if self.scratch.opaque_ring_packed {
             return Ok(());

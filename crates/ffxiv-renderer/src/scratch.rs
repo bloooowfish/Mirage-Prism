@@ -57,6 +57,8 @@ pub(super) struct PassFrameScratch {
     pub(super) prev_instance_scratch: Vec<f32>,
     pub(super) active_indices_scratch: Vec<usize>,
     pub(super) visible_inst_pool: Vec<usize>,
+    /// Per-range outputs of the parallel opaque cull, kept for their allocations.
+    pub(super) opaque_cull_chunks: Vec<batches::OpaqueCullChunk>,
     pub(super) visible_prepass_spans: Vec<VisibleBatchSpan>,
     pub(super) visible_discard_spans: Vec<VisibleBatchSpan>,
     pub(super) packed_prepass_chunks: Vec<PackedInstanceChunk>,
@@ -81,6 +83,8 @@ pub(super) struct PassFrameScratch {
     pub(super) dir_shadow_static: Option<lighting_passes::DirShadowStaticDepth>,
     /// Per-batch "has animated instances" mask for the dynamic CSM layer.
     pub(super) animated_batch_mask: Vec<bool>,
+    /// Per-frame evaluation of the animated instances, kept for its allocation.
+    pub(super) anim_evals: Vec<crate::renderer::animation::InstanceAnimEval>,
     pub(super) visible_decal_batches: Vec<usize>,
     pub(super) visible_transparent_batches: Vec<usize>,
     pub(super) visible_lightshaft_batches: Vec<usize>,
@@ -206,6 +210,7 @@ impl PassFrameScratch {
             prev_instance_scratch: vec![0.0f32; 33 * 16],
             active_indices_scratch: Vec::with_capacity(128),
             visible_inst_pool: Vec::with_capacity(2048),
+            opaque_cull_chunks: Vec::new(),
             visible_prepass_spans: Vec::with_capacity(256),
             visible_discard_spans: Vec::with_capacity(128),
             packed_prepass_chunks: Vec::with_capacity(256),
@@ -225,6 +230,7 @@ impl PassFrameScratch {
             shadow_caster_draws: Vec::with_capacity(256),
             dir_shadow_static: None,
             animated_batch_mask: Vec::new(),
+            anim_evals: Vec::new(),
             visible_decal_batches: Vec::with_capacity(32),
             visible_transparent_batches: Vec::with_capacity(64),
             visible_lightshaft_batches: Vec::with_capacity(16),

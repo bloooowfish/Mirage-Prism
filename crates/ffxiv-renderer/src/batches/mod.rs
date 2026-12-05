@@ -3,6 +3,7 @@ mod cb_slots;
 pub(crate) mod compile;
 mod group;
 mod instance_pack;
+mod opaque_cull;
 mod opaque_forward;
 mod prepass;
 mod transparent_sort;
@@ -29,6 +30,7 @@ pub(crate) use cb_slots::{CbBindOp, next_cb_bind_op};
 pub(crate) use cb_slots::{CbSlotState, CbStageBindings};
 #[cfg(test)]
 pub(crate) use group::KeyGrouper;
+pub(super) use opaque_cull::OpaqueCullChunk;
 pub(super) use transparent_sort::TransparentScratch;
 pub(crate) use water_lightshaft::{
     WaterCausticsDrawArgs, WaterSsrDrawArgs, WaterVisibleSet, draw_water_caustics_geometry,

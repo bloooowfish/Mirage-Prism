@@ -163,6 +163,7 @@ pub(crate) fn compile_prepared_batch(
         batch_aabb_min: glam::Vec3::ZERO,
         batch_aabb_max: glam::Vec3::ZERO,
         any_always_visible: false,
+        any_unbounded: false,
         instances,
     };
     recompute_batch_bounds(&mut batch);

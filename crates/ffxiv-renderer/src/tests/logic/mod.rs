@@ -6,6 +6,7 @@ mod csm_layers;
 mod decal_budget_policy;
 mod dxbc;
 mod environment;
+mod frame_parallel;
 mod key_grouper;
 mod lighting;
 mod row_min;

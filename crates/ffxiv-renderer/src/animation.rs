@@ -1,4 +1,5 @@
 use super::*;
+use crate::renderer::frame_parallel::{frame_thread_count, par_map_into};
 use crate::renderer::types::BatchInstance;
 
 pub(crate) fn collect_animated_indices_and_tag(
@@ -32,6 +33,7 @@ pub(crate) fn collect_animated_indices_and_tag(
 }
 
 /// Fields of [`eval_anim_chain`]'s result that instance animation reads.
+#[derive(Clone, Copy, Default)]
 struct InstanceChainEval {
     world: Mat4,
     emissive: bool,
@@ -70,12 +72,38 @@ fn eval_instance_chain(inst: &BatchInstance, time_sec: f32, eorzea_hour: f32) ->
     }
 }
 
+/// Time-dependent state of one animated instance, evaluated off the instance alone.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InstanceAnimEval {
+    chain: InstanceChainEval,
+    behavior_visible: bool,
+    emissive_weight: f32,
+}
+
+fn eval_instance_anim(
+    inst: &BatchInstance,
+    time_sec: f32,
+    eorzea_hour: f32,
+    weather: u16,
+) -> InstanceAnimEval {
+    let (behavior_visible, emissive_weight) = inst
+        .object_behavior
+        .as_ref()
+        .map_or((true, 1.0), |b| b.evaluate(weather, eorzea_hour));
+    InstanceAnimEval {
+        chain: eval_instance_chain(inst, time_sec, eorzea_hour),
+        behavior_visible,
+        emissive_weight,
+    }
+}
+
 impl SceneGpuData {
     pub(crate) fn update_animated_instances(
         &mut self,
         anim_time_sec: f32,
         reset_vel: bool,
         options: RenderOptions,
+        anim_evals: &mut Vec<InstanceAnimEval>,
     ) {
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
@@ -108,14 +136,21 @@ impl SceneGpuData {
         let mut any_motion = false;
         let mut any_dir_shadow_motion = false;
 
-        for &(bi, ii) in &self.animated_batch_instances {
+        let batches = &self.batches;
+        par_map_into(
+            &self.animated_batch_instances,
+            anim_evals,
+            frame_thread_count(),
+            |&(bi, ii)| eval_instance_anim(&batches[bi].instances[ii], t, eorzea_hour, weather),
+        );
+        for (&(bi, ii), anim) in self.animated_batch_instances.iter().zip(anim_evals.iter()) {
             let is_lightshaft = self.batches[bi].is_lightshaft;
             let is_transparent = self.batches[bi].is_transparent;
             let inst = &mut self.batches[bi].instances[ii];
             let old_world = inst.world;
             let old_vis = inst.visible;
             let old_bounds = (inst.aabb_min, inst.aabb_max);
-            let ev = eval_instance_chain(inst, t, eorzea_hour);
+            let ev = anim.chain;
             inst.prev_world = if reset_vel || first_eval {
                 ev.world
             } else {
@@ -124,12 +159,8 @@ impl SceneGpuData {
             inst.world = ev.world;
             inst.emissive_enabled = ev.emissive;
             inst.emissive_override = ev.color_override.unwrap_or([0.0; 4]);
-            let (behavior_visible, emissive_weight) = inst
-                .object_behavior
-                .as_ref()
-                .map_or((true, 1.0), |b| b.evaluate(weather, eorzea_hour));
-            inst.obset_emissive_weight = emissive_weight;
-            inst.visible = ev.visible && behavior_visible && !inst.editor_hidden;
+            inst.obset_emissive_weight = anim.emissive_weight;
+            inst.visible = ev.visible && anim.behavior_visible && !inst.editor_hidden;
             let moved = old_vis != inst.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
             if moved {
                 any_motion = true;

@@ -34,10 +34,11 @@ impl Renderer {
         let bounds = &mut self.omni_shadows.light_cache.bank1_water;
         bounds.clear();
 
-        for batch in &self.scene_gpu.batches {
-            if !batch.is_water || batch.mesh_index_count == 0 || batch.water_g_semi.is_none() {
-                continue;
-            }
+        // Same batches, in the same order, as filtering every batch for drawable water with a
+        // G-semi pass.
+        let buckets = self.scratch.buckets(&self.scene_gpu.batches);
+        for &bi in &buckets.water_g_semi {
+            let batch = &self.scene_gpu.batches[bi];
             if !batch.any_always_visible {
                 if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
                     continue;

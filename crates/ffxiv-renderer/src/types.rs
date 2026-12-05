@@ -126,5 +126,9 @@ pub struct PreparedBatch {
     pub(crate) batch_aabb_min: Vec3,
     pub(crate) batch_aabb_max: Vec3,
     pub(crate) any_always_visible: bool,
+    /// Some instance is drawn regardless of its bounds (`always_visible`, or the bounds are not
+    /// finite). Without one, `batch_aabb_*` contains every instance's bounds, animated ones
+    /// included, so a frustum miss of the batch is a miss of every instance.
+    pub(crate) any_unbounded: bool,
     pub(crate) instances: Vec<BatchInstance>,
 }

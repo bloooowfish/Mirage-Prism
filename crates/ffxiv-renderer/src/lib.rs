@@ -32,6 +32,7 @@ pub mod character;
 pub mod culling;
 pub mod d3d_helpers;
 pub mod dynamic_scene;
+mod frame_parallel;
 pub mod gpu_cache;
 mod gpu_wait;
 pub mod gtao;
@@ -772,8 +773,12 @@ impl Renderer {
             self.history
                 .animation_time(elapsed_sec, cam_jumped, options);
         self.sync_active_weather(options.atmosphere.weather_id);
-        self.scene_gpu
-            .update_animated_instances(anim_t, anim_reset_vel, options);
+        self.scene_gpu.update_animated_instances(
+            anim_t,
+            anim_reset_vel,
+            options,
+            &mut self.scratch.anim_evals,
+        );
         if self.scene_gpu.characters.is_some() {
             self.evaluate_character_poses(anim_t, anim_reset_vel);
         }
