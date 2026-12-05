@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -10,6 +10,9 @@ use physis::repository::Category;
 use physis::sqpack::SqPackData;
 
 use crate::bytes::jamcrc_lower;
+
+mod cached_reader;
+pub(crate) use self::cached_reader::CachedReader;
 
 fn str_to_category(s: &str) -> Option<Category> {
     match s {
@@ -50,82 +53,6 @@ fn u8_to_category(id: u8) -> Option<Category> {
         0x12 => Some(Category::SqPackTest),
         0x13 => Some(Category::Debug),
         _ => None,
-    }
-}
-
-/// Seek-friendly buffered file reader that preserves its buffer across `SeekFrom::Start` calls
-/// inside the buffered window (avoiding tiny per-block `ReadFile` syscalls in `SqPackData`).
-struct CachedReader {
-    file: File,
-    buf: Vec<u8>,
-    buf_start: u64,
-    buf_len: usize,
-    pos: u64,
-}
-
-impl CachedReader {
-    const BUF_CAPACITY: usize = 256 * 1024;
-
-    fn new(file: File) -> Self {
-        Self {
-            file,
-            buf: vec![0u8; Self::BUF_CAPACITY],
-            buf_start: 0,
-            buf_len: 0,
-            pos: 0,
-        }
-    }
-}
-
-impl Read for CachedReader {
-    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        if dst.is_empty() {
-            return Ok(0);
-        }
-        let buf_end = self.buf_start.saturating_add(self.buf_len as u64);
-        if self.pos >= self.buf_start && self.pos < buf_end {
-            let off = (self.pos - self.buf_start) as usize;
-            let n = (self.buf_len - off).min(dst.len());
-            dst[..n].copy_from_slice(&self.buf[off..off + n]);
-            self.pos += n as u64;
-            return Ok(n);
-        }
-        self.file.seek(SeekFrom::Start(self.pos))?;
-        if dst.len() >= self.buf.len() {
-            let n = self.file.read(dst)?;
-            self.pos += n as u64;
-            return Ok(n);
-        }
-        let n = self.file.read(&mut self.buf)?;
-        self.buf_start = self.pos;
-        self.buf_len = n;
-        let copy = n.min(dst.len());
-        dst[..copy].copy_from_slice(&self.buf[..copy]);
-        self.pos += copy as u64;
-        Ok(copy)
-    }
-}
-
-impl Seek for CachedReader {
-    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
-        let next = match style {
-            SeekFrom::Start(p) => p,
-            SeekFrom::Current(delta) => self
-                .pos
-                .checked_add_signed(delta)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before 0"))?,
-            SeekFrom::End(delta) => {
-                let end = self.file.seek(SeekFrom::End(0))?;
-                end.checked_add_signed(delta)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before 0"))?
-            }
-        };
-        self.pos = next;
-        Ok(next)
-    }
-
-    fn stream_position(&mut self) -> io::Result<u64> {
-        Ok(self.pos)
     }
 }
 
