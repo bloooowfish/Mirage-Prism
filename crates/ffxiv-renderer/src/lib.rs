@@ -13,6 +13,8 @@ mod tests;
 
 use crate::renderer::frame_state::FrameInputs;
 pub(crate) mod gpu_context;
+pub use self::gpu_cache::SceneAssetPrefetch;
+pub use self::gpu_context::PreparedD3dDevice;
 use gpu_context::GpuDeviceAndTargets;
 pub(crate) mod states;
 use states::RenderPipelineStates;
@@ -23,15 +25,23 @@ use scene_gpu::SceneGpuData;
 mod scratch;
 use scratch::PassFrameScratch;
 mod animation;
+#[cfg(test)]
+pub(crate) mod batches;
+#[cfg(not(test))]
 mod batches;
 pub mod camera;
+mod cb_ring;
 pub mod character;
 pub mod culling;
 pub mod d3d_helpers;
 pub mod dynamic_scene;
+mod frame_parallel;
 pub mod gpu_cache;
 mod gpu_wait;
 pub mod gtao;
+#[cfg(test)]
+pub(crate) mod lighting_passes;
+#[cfg(not(test))]
 mod lighting_passes;
 pub(crate) mod lightshaft;
 pub(crate) mod native_passes;
@@ -42,6 +52,7 @@ mod passes;
 pub mod posteffect;
 mod precipitation;
 mod profiler;
+mod row_min;
 pub mod shaders;
 mod sky_pass;
 pub mod ssr;
@@ -79,7 +90,7 @@ pub use crate::renderer::vfx::native_apricot::{
     APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
 };
 #[cfg(test)]
-pub(crate) use d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
+pub(crate) use d3d_helpers::{dxbc_ps_discard_count, dxbc_ps_output_count, dxbc_ps_uses_discard};
 #[cfg(test)]
 pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
 #[cfg(test)]
@@ -151,7 +162,7 @@ use self::d3d_helpers::{
     create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
-pub use self::profiler::LoadProfile;
+pub use self::profiler::{BatchLoadBreakdown, LoadProfile, LoadReportRow};
 use self::profiler::{LoadTimer, PassProfiler, ProfilePass};
 use self::types::SHADOW_MAP_SIZE;
 use crate::assets::GameAssets;
@@ -204,6 +215,8 @@ pub(crate) struct CachedDirShadowCascade {
     pub key_dir: Vec3,
     pub show_furniture: bool,
     pub anim_epoch: u64,
+    /// Static epoch the cascade's static layer was copied at (`None`: no static copy).
+    pub static_epoch: Option<u64>,
 }
 
 pub(crate) struct CachedDirShadow {
@@ -215,6 +228,11 @@ pub struct RendererConfig<'a> {
     pub enable_dynamic_scene: bool,
     pub window_dpi: Option<u32>,
     pub diag: Option<&'a dyn crate::diag::CoreDiagSink>,
+    /// Device created ahead of time (see [`PreparedD3dDevice`]); `None` creates one inline.
+    pub prepared_device: Option<&'a PreparedD3dDevice>,
+    /// Scene decode started after `Scene::build` (see [`SceneAssetPrefetch`]); `None` reads
+    /// materials, shader packages and textures during the batch build.
+    pub scene_prefetch: Option<&'a SceneAssetPrefetch>,
 }
 
 fn build_initial_render_stats(
@@ -294,7 +312,7 @@ impl Renderer {
         let mut load_timer = LoadTimer::start();
 
         let gpu_targets = crate::diag::run_operation(diag, "device_create", || {
-            GpuDeviceAndTargets::new(hwnd, width, height, config.window_dpi, diag)
+            GpuDeviceAndTargets::from_config(hwnd, width, height, &config, diag)
         })?;
         load_timer.profile_mut().gpu_device_ms = load_timer.lap();
         let device = gpu_targets.device.clone();
@@ -325,32 +343,38 @@ impl Renderer {
         load_timer.profile_mut().cubemap_ms = load_timer.lap();
 
         let has_cubemap = reflection_mapping.has_cubemap();
-        let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
+        let ssr = SsrPipeline::new(&device, assets, width, height)?;
         load_timer.profile_mut().ssr_init_ms = load_timer.lap();
-        let water_caustics = WaterCausticsPipeline::new(&device, assets, width, height)?;
+        let water_caustics = WaterCausticsPipeline::new(&device, assets)?;
         load_timer.profile_mut().caustics_init_ms = load_timer.lap();
 
         let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let mut initial_meta = Vec::new();
-        let (mut batches, total_triangles) = self::batches::build_prepared_batches(
+        let mut build = self::batches::build_prepared_batches(
             &device,
             assets,
             &mut shaders,
             &mut gpu,
             scene,
-            (
-                &ssr.water_refl_vs_bytecode,
-                water_caustics.prism_vs_bytecode(),
-            ),
-            enable_dynamic_scene.then_some(&mut initial_meta),
+            self::batches::BatchBuildInputs {
+                water_vs: (
+                    &ssr.water_refl_vs_bytecode,
+                    water_caustics.prism_vs_bytecode(),
+                ),
+                scene_prefetch: config.scene_prefetch,
+                meta_out: enable_dynamic_scene.then_some(&mut initial_meta),
+            },
         )?;
         let (animated_batch_instances, animated_batches, animated_lights) =
-            collect_animated_indices_and_tag(&mut batches, &scene.point_lights);
+            collect_animated_indices_and_tag(&mut build.batches, &scene.point_lights);
         load_timer.profile_mut().batches_ms = load_timer.lap();
+        load_timer.profile_mut().batches = build.timings;
+        let (batches, total_triangles) = (build.batches, build.total_triangles);
 
         let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
         let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
         load_timer.profile_mut().light_gobos_ms = load_timer.lap();
+        gpu.adopt_prefetched_apricot(config.scene_prefetch);
         let mut vfx = VfxRenderer::new(
             &device,
             assets,
@@ -395,6 +419,7 @@ impl Renderer {
                 last_sgb_anim_eval: None,
                 anim_motion_epoch: 0,
                 dir_shadow_anim_epoch: 0,
+                dir_shadow_static_epoch: 0,
                 batches,
                 scene_lights: scene.point_lights.clone(),
                 light_alive,
@@ -446,8 +471,10 @@ impl Renderer {
         assets: &mut GameAssets,
         specs: &[crate::scene::character::CharacterSpawnSpec],
     ) -> Result<Self> {
+        let started = std::time::Instant::now();
         let mut renderer = self.spawn_initial_characters(assets, specs)?;
         renderer.sync_dynamic_scene_initial_characters();
+        renderer.load_profile.characters_init_ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(renderer)
     }
 
@@ -508,13 +535,12 @@ impl Renderer {
             return Ok(());
         }
         self.gpu.resize_targets(width, height)?;
+        self.scratch.depth_prev_swap_pending = false;
         self.gtao.resize(&self.gpu.device, width, height)?;
-        self.ssr
-            .resize(&self.gpu.device, &self.gpu.ctx, width, height)?;
-        self.water_caustics
-            .resize(&self.gpu.device, width, height)?;
+        self.ssr.resize(&self.gpu.device, width, height)?;
+        self.water_caustics.resize(width, height);
         self.post.resize(&self.gpu.device, width, height)?;
-        self.vfx.resize(&self.gpu.device, width, height)?;
+        self.vfx.resize(width, height);
         self.scene_gpu.hiz.invalidate();
         self.history.reset_view();
         Ok(())
@@ -657,6 +683,12 @@ impl Renderer {
                     batches: &self.scene_gpu.batches,
                     characters: self.scene_gpu.characters.as_mut(),
                     show_furniture: options.scene.show_furniture,
+                    animated_batches: &self.scene_gpu.animated_batches,
+                    dynamic_scene: self.scene_gpu.dynamic_scene.as_ref(),
+                    dynamic_casters: None,
+                    ring: &mut self.scratch.shadow_caster_ring,
+                    ring_draws: &mut self.scratch.shadow_caster_draws,
+                    casters: &mut self.scratch.omni_casters,
                 },
             )?;
         } else {
@@ -748,8 +780,12 @@ impl Renderer {
             self.history
                 .animation_time(elapsed_sec, cam_jumped, options);
         self.sync_active_weather(options.atmosphere.weather_id);
-        self.scene_gpu
-            .update_animated_instances(anim_t, anim_reset_vel, options);
+        self.scene_gpu.update_animated_instances(
+            anim_t,
+            anim_reset_vel,
+            options,
+            &mut self.scratch.anim,
+        );
         if self.scene_gpu.characters.is_some() {
             self.evaluate_character_poses(anim_t, anim_reset_vel);
         }
@@ -850,9 +886,11 @@ impl Renderer {
         self.update_local_shadows(camera, &eval_env, dt_sec, options)?;
         self.profile_end(ProfilePass::OmniShadow);
         self.profile_begin(ProfilePass::VfxSim);
-        let hdr_scale = self
-            .post
-            .begin_frame_hdr_scale(&self.gpu.ctx, options.postfx.enable_auto_exposure);
+        let hdr_scale = self.post.begin_frame_hdr_scale(
+            &self.gpu.ctx,
+            options.postfx.enable_auto_exposure,
+            self.history.synthetic_elapsed_sec.is_some(),
+        );
         let common_bytes = pack_common_parameter_scaled(
             w,
             h,
@@ -873,6 +911,7 @@ impl Renderer {
 
         let vp = self.gpu.bind_full_viewport();
         self.gpu.bank1_active = false;
+        self.scratch.water_visible.invalidate();
         let (level_scale, sky_vis) = resolve_scene_light_scales(
             is_indoor_housing,
             self.scene_gpu.territory_id,

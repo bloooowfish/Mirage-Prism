@@ -8,6 +8,7 @@ use crate::renderer::culling::light_volume::{
 };
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::params::{ScissorRect, compute_light_scissor};
+use crate::renderer::profiler::{LocalLightPath, LocalLightPathStats};
 use crate::scene::{SceneLight, SceneLightShape};
 
 fn classify_light_volume_and_scissor(
@@ -120,6 +121,24 @@ fn classify_light_volume_and_scissor(
             Some((mesh, side, vol_world, scissor))
         }
     }
+}
+
+/// Classifies prepared lights by draw path for the `--profile-passes` LocalLights detail line.
+pub(super) fn local_light_path_stats(items: &[PreparedLocalLight]) -> LocalLightPathStats {
+    let mut stats = LocalLightPathStats::default();
+    for item in items {
+        let path = match (item.vol_mesh, item.depth_mode) {
+            (VolMeshKind::Quad, _) => LocalLightPath::Quad,
+            (VolMeshKind::Sphere, DepthSideMode::Back) => LocalLightPath::SphereBack,
+            (VolMeshKind::Sphere, _) => LocalLightPath::SphereFront,
+            (VolMeshKind::Cone, _) => LocalLightPath::Cone,
+            (VolMeshKind::Box, _) => LocalLightPath::Box,
+        };
+        let sc = item.scissor;
+        let px = f64::from((sc.right - sc.left).max(0)) * f64::from((sc.bottom - sc.top).max(0));
+        stats.record(path, px);
+    }
+    stats
 }
 
 impl Renderer {

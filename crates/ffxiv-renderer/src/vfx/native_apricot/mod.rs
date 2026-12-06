@@ -18,7 +18,7 @@ pub use params::{
 };
 pub use scene_keys::*;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use super::shader::MAX_QUAD_VERTS;
+use crate::assets::shpk::ShpkPackage;
 use crate::assets::{FastSqPack, GameAssets};
 use crate::renderer::d3d_helpers::{create_dynamic_cb, create_rt_target};
 use crate::renderer::gpu_cache::create_immutable_buffer;
@@ -44,8 +45,9 @@ pub struct NativeApricotShaders {
     pub(crate) fast: Arc<FastSqPack>,
     pub(crate) slots: [Option<LoadedApricotPackage>; 6],
     pub(crate) runtime_failures: HashSet<(ApricotShpkKind, ApricotSceneRequest)>,
-    pub dof_mask_rtv: ID3D11RenderTargetView,
-    pub dof_mask_srv: ID3D11ShaderResourceView,
+    /// Frame-sized DoF mask, created the first time a DoF frame needs it.
+    dof_mask: Option<(ID3D11RenderTargetView, ID3D11ShaderResourceView)>,
+    dof_mask_size: (u32, u32),
     pub dof_lut_srv: ID3D11ShaderResourceView,
     pub model_layout: ID3D11InputLayout,
     pub powder_layout: ID3D11InputLayout,
@@ -80,15 +82,20 @@ impl NativeApricotShaders {
         height: u32,
         needed: ApricotNeededKinds,
     ) -> Result<Self> {
-        let fast = assets.fast_sqpack();
-        let slots = load_apricot_packages(device, &fast, needed)?;
+        Self::load_with_packages(device, assets, (width, height), needed, HashMap::new())
+    }
 
-        let (_, dof_mask_rtv, dof_mask_srv) = create_rt_target(
-            device,
-            width.max(1),
-            height.max(1),
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
+    /// [`Self::load`] reusing Apricot ShPks parsed ahead of time (keyed by package path).
+    pub(crate) fn load_with_packages(
+        device: &ID3D11Device,
+        assets: &GameAssets,
+        (width, height): (u32, u32),
+        needed: ApricotNeededKinds,
+        prefetched: HashMap<String, ShpkPackage>,
+    ) -> Result<Self> {
+        let fast = assets.fast_sqpack();
+        let slots = load_apricot_packages(device, &fast, needed, prefetched)?;
+
         let dof_lut_srv = create_identity_dof_lut(device)?;
 
         let model_layout = build_model_layout(device, slots[2].as_ref())?;
@@ -114,8 +121,8 @@ impl NativeApricotShaders {
             fast,
             slots,
             runtime_failures: HashSet::new(),
-            dof_mask_rtv,
-            dof_mask_srv,
+            dof_mask: None,
+            dof_mask_size: (width.max(1), height.max(1)),
             dof_lut_srv,
             model_layout,
             powder_layout,
@@ -233,15 +240,28 @@ impl NativeApricotShaders {
         }
     }
 
-    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
-        let (_, rtv, srv) = create_rt_target(
-            device,
-            width.max(1),
-            height.max(1),
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-        )?;
-        self.dof_mask_rtv = rtv;
-        self.dof_mask_srv = srv;
+    /// Drops the DoF mask; the next DoF frame recreates it at the new size.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.dof_mask = None;
+        self.dof_mask_size = (width.max(1), height.max(1));
+    }
+
+    /// Creates the DoF mask on the first frame that renders depth of field.
+    pub fn ensure_dof_mask(&mut self) -> Result<()> {
+        if self.dof_mask.is_none() {
+            let (width, height) = self.dof_mask_size;
+            let (_, rtv, srv) =
+                create_rt_target(&self.device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            self.dof_mask = Some((rtv, srv));
+        }
         Ok(())
+    }
+
+    pub fn dof_mask_rtv(&self) -> Option<&ID3D11RenderTargetView> {
+        self.dof_mask.as_ref().map(|(rtv, _)| rtv)
+    }
+
+    pub fn dof_mask_srv(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.dof_mask.as_ref().map(|(_, srv)| srv)
     }
 }

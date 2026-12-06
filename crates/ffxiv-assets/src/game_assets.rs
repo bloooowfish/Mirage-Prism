@@ -73,6 +73,7 @@ impl GameAssets {
             stain_linear_rgb: HashMap::new(),
             weather_names: BTreeMap::new(),
         };
+        spawn_index_preload(&assets.fast);
         assets.load_excel_tables()?;
         Ok(assets)
     }
@@ -103,6 +104,25 @@ impl GameAssets {
             self.mdl_staging.insert(norm, Arc::clone(&arc));
         }
         Some(arc)
+    }
+
+    /// True when `path` is already staged (see `read_and_stage_mdl`).
+    pub fn is_mdl_staged(&self, path: &str) -> bool {
+        self.mdl_staging.contains_key(&normalize_path(path))
+    }
+
+    /// Stages MDL bytes read elsewhere (e.g. on the worker pool) under the same byte budget as
+    /// `read_and_stage_mdl`. Returns false when the budget is full or the path is already staged.
+    pub fn stage_mdl_bytes(&mut self, path: &str, bytes: Arc<[u8]>) -> bool {
+        let norm = normalize_path(path);
+        if self.mdl_staging.contains_key(&norm)
+            || self.mdl_staging_bytes.saturating_add(bytes.len()) > MAX_MDL_STAGING_BYTES
+        {
+            return false;
+        }
+        self.mdl_staging_bytes += bytes.len();
+        self.mdl_staging.insert(norm, bytes);
+        true
     }
 
     pub fn take_staged_mdl(&mut self, path: &str) -> Option<Arc<[u8]>> {
@@ -220,6 +240,20 @@ impl GameAssets {
             return Some(cached.to_vec());
         }
         self.fast.read_with_pool(&norm, &mut self.reader_pool).ok()
+    }
+
+    /// Returns raw-cached bytes for `path` without touching SqPack.
+    pub fn raw_cached(&mut self, path: &str) -> Option<Arc<[u8]>> {
+        self.raw_cache_get(&normalize_path(path))
+    }
+
+    /// Inserts bytes read elsewhere into the raw cache, following the same policy as `read_bytes`
+    /// (textures, shaders, models and similar large assets are never raw-cached).
+    pub fn cache_raw_bytes(&mut self, path: &str, bytes: Arc<[u8]>) {
+        let norm = normalize_path(path);
+        if should_cache_raw(&norm) && !self.raw_cache.contains_key(&norm) {
+            self.raw_cache_insert(norm, bytes);
+        }
     }
 
     pub fn clear_raw_cache(&mut self) {
@@ -341,5 +375,23 @@ impl GameAssets {
             .get(&stain_id)
             .copied()
             .unwrap_or([1.0, 1.0, 1.0])
+    }
+}
+
+/// Parses the scene-critical SqPack indexes on a background thread while Excel tables load.
+fn spawn_index_preload(fast: &Arc<FastSqPack>) {
+    let fast = Arc::clone(fast);
+    let spawned = std::thread::Builder::new()
+        .name("mirage-sqpack-index".to_owned())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let indexes = fast.preload_buckets(&crate::sqpack::SCENE_INDEX_CATEGORIES);
+            tracing::debug!(target: "mirage_prism::assets::sqpack",
+                operation = "sqpack_index_preload", indexes,
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "Preloaded scene indexes");
+        });
+    if let Err(error) = spawned {
+        tracing::debug!(target: "mirage_prism::assets::sqpack",
+            operation = "sqpack_index_preload", %error, "Index preload thread unavailable");
     }
 }

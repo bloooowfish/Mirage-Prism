@@ -462,3 +462,20 @@ fn stage5_launch_render_and_preview_overrides_preserve_unedited_cli_flags() {
     assert_eq!(projected.interior.door_style, 6);
     assert_eq!(projected.objects[0].sgb_state, 2);
 }
+
+#[test]
+fn interactive_max_fps_follows_saved_display_setting_unless_cli_overrides() {
+    let mut prefs = AppSettings::default();
+    let omitted = args(&[]);
+    let mut opts = RenderOptions::default();
+    crate::apply_interactive_render_defaults(&mut opts, &omitted, &prefs, true);
+    assert_eq!(opts.scene.max_fps, 0);
+
+    prefs.display.max_fps = 120;
+    crate::apply_interactive_render_defaults(&mut opts, &omitted, &prefs, true);
+    assert_eq!(opts.scene.max_fps, 120);
+
+    let explicit = args(&["--max-fps", "144"]);
+    crate::apply_interactive_render_defaults(&mut opts, &explicit, &prefs, true);
+    assert_eq!(opts.scene.max_fps, 144);
+}

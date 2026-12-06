@@ -52,12 +52,13 @@ impl Renderer {
         }
 
         if options.postfx.enable_dof {
-            // SAFETY: The VFX pipeline retains the frame-sized DoF mask and the clear provides all four
-            // color components.
-            unsafe {
-                self.gpu
-                    .ctx
-                    .ClearRenderTargetView(self.vfx.dof_mask_rtv(), &[0.0; 4]);
+            self.vfx.ensure_dof_mask()?;
+            if let Some(dof_mask_rtv) = self.vfx.dof_mask_rtv() {
+                // SAFETY: The VFX pipeline retains the frame-sized DoF mask and the clear provides
+                // all four color components.
+                unsafe {
+                    self.gpu.ctx.ClearRenderTargetView(dof_mask_rtv, &[0.0; 4]);
+                }
             }
         }
 
@@ -322,16 +323,17 @@ impl Renderer {
             self.render_debug_present(frame, active_occlusion_srv)?;
         }
         unbind_ps_srvs(&self.gpu.ctx);
-        // SAFETY: The two distinct depth copy resources share layout and dimensions; detaching outputs
-        // and PS inputs precedes the history copy.
-        unsafe {
-            self.gpu.ctx.OMSetRenderTargets(None, None);
-            self.gpu.ctx.CopyResource(
-                &self.gpu.targets.depth_prev_tex,
-                &self.gpu.targets.depth_copy_tex,
-            );
+        // Previous-frame depth is only sampled by TAA-gated passes (TAA, glare and DoF history).
+        // Instead of a full-screen copy, the next frame swaps `depth_copy` into `depth_prev` right
+        // before overwriting it (`ensure_depth_copy_synced`); until then `depth_copy` keeps this
+        // frame's depth for between-frame readers such as marquee visibility filtering.
+        if frame.options.postfx.enable_taa {
+            self.scratch.depth_prev_swap_pending = true;
+            self.post.mark_depth_prev_valid();
+        } else {
+            self.scratch.depth_prev_swap_pending = false;
+            self.post.invalidate_depth_prev();
         }
-        self.post.mark_depth_prev_valid();
         self.profile_end(ProfilePass::ToneAdjust);
         Ok(())
     }

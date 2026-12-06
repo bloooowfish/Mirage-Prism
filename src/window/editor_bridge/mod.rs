@@ -53,6 +53,7 @@ use crate::editor::designs::DesignRepository;
 use crate::editor::document::PresetDocument;
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
+use crate::editor::selection_cache::SelectionSummaryCache;
 use crate::editor::transforms::{CoordSpace, SnapToggleMemory, selection_centroid};
 use crate::editor::validation::{ValidationReport, validate_preset};
 use crate::editor_overlay::EditorOverlayRenderer;
@@ -85,6 +86,9 @@ pub(super) struct EditorRuntime {
     pub view_flags: EditorViewFlags,
     pub(in crate::window) cached_validation: ValidationReport,
     cached_validation_key: Option<(u64, ZoneScope, bool, usize)>,
+    /// Selection slots for the gizmo origin and orbit pivot, reused until the selection or the
+    /// document revision changes (transforms are still read live).
+    selection_summary: std::cell::RefCell<SelectionSummaryCache>,
     pub frame_index: u64,
     start_instant: Instant,
     pub(in crate::window) toasts: crate::window::toasts::ToastQueue,
@@ -92,6 +96,8 @@ pub(super) struct EditorRuntime {
 }
 
 impl EditorRuntime {
+    /// Test-harness constructor; the app passes preloaded tables via [`Self::new_with_tables`].
+    #[cfg(test)]
     pub(super) fn new(
         assets: &GameAssets,
         repo: PresetRepository,
@@ -99,6 +105,25 @@ impl EditorRuntime {
         width: u32,
         height: u32,
         settings: &AppSettings,
+    ) -> Self {
+        Self::new_with_tables(
+            assets,
+            repo,
+            initial_preset,
+            (width, height),
+            settings,
+            None,
+        )
+    }
+
+    /// Like [`Self::new`], reusing housing tables already loaded for the initial scene.
+    pub(super) fn new_with_tables(
+        assets: &GameAssets,
+        repo: PresetRepository,
+        initial_preset: PresetDocument,
+        (width, height): (u32, u32),
+        settings: &AppSettings,
+        housing_tables: Option<HousingAssetTables>,
     ) -> Self {
         commands::cleanup_stale_teamcraft_redirect();
         let mut extra_sqpacks = Vec::new();
@@ -145,13 +170,15 @@ impl EditorRuntime {
         let designs = design_repo.list(Some(session.active_scope()));
         let mut autosave = AutosaveTracker::default();
         autosave.reset(session.history.current_revision());
-        let housing_assets = HousingAssetTables::load(assets).unwrap_or_else(|err| {
-            tracing::warn!(
-                target: "mirage_prism::catalog",
-                error_kind = crate::logging::error_kind(&err),
-                "Failed loading housing asset tables for editor runtime"
-            );
-            HousingAssetTables::default()
+        let housing_assets = housing_tables.unwrap_or_else(|| {
+            HousingAssetTables::load(assets).unwrap_or_else(|err| {
+                tracing::warn!(
+                    target: "mirage_prism::catalog",
+                    error_kind = crate::logging::error_kind(&err),
+                    "Failed loading housing asset tables for editor runtime"
+                );
+                HousingAssetTables::default()
+            })
         });
         let live = HousingLiveRuntime::from_tables_and_mounts(housing_assets, Vec::new());
         let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);
@@ -191,6 +218,7 @@ impl EditorRuntime {
             },
             cached_validation: ValidationReport::default(),
             cached_validation_key: None,
+            selection_summary: std::cell::RefCell::default(),
             frame_index: 0,
             start_instant: Instant::now(),
             toasts: crate::window::toasts::ToastQueue::default(),
@@ -198,6 +226,7 @@ impl EditorRuntime {
                 arbitrator,
                 placement_target: None,
                 last_mouse_px: [0.0, 0.0],
+                idle_hover_dirty: false,
                 hovered_owner: None,
                 hovered_gizmo_handle: None,
                 active_gizmo_drag: None,
@@ -290,6 +319,7 @@ impl EditorRuntime {
                 CatalogLoadState::Ready(_)
             )
             || self.library.pending_preset.is_some()
+            || self.library.autosave_worker.has_pending_manual_save()
             || self.viewport.active_gizmo_drag.is_some()
             || self.viewport.active_marquee.is_some()
             || self.active_ghost().is_some()
@@ -389,6 +419,9 @@ impl EditorRuntime {
             updated = true;
         }
         self.library.designs_tab_was_open = designs_open;
+        if self.poll_manual_save_result() {
+            updated = true;
+        }
         self.tick_autosave();
         updated
     }
@@ -459,11 +492,7 @@ impl EditorRuntime {
             return None;
         }
         let scope = self.session.active_scope();
-        let origin = selection_centroid(
-            &self.session.document,
-            scope,
-            self.session.selection.ordered_ids(),
-        )?;
+        let origin = self.selection_centroid_cached()?;
         let local_yaw = match self.view_flags.coord_space {
             CoordSpace::World => None,
             CoordSpace::Local => self.session.selection.primary().and_then(|pid| {
@@ -481,6 +510,21 @@ impl EditorRuntime {
             camera.pos,
             camera.fov_y_rad,
         ))
+    }
+
+    /// [`selection_centroid`] of the current selection through the per-selection slot cache.
+    pub(super) fn selection_centroid_cached(&self) -> Option<[f32; 3]> {
+        let scope = self.session.active_scope();
+        let objects = self.session.document.scope_objects(scope);
+        let mut cache = self.selection_summary.borrow_mut();
+        match cache.get(&self.session).centroid(objects) {
+            Some(centroid) => centroid,
+            None => selection_centroid(
+                &self.session.document,
+                scope,
+                self.session.selection.ordered_ids(),
+            ),
+        }
     }
 
     pub(in crate::window) fn refresh_validation(&mut self) {

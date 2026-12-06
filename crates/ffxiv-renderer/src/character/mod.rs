@@ -9,6 +9,7 @@ mod materials;
 mod overlay;
 mod passes;
 mod pose_runtime;
+pub(crate) mod prefetch;
 mod resources;
 mod shadow;
 
@@ -78,6 +79,8 @@ pub(in crate::character) struct PreparedCharaMeshDraw {
     pub(in crate::character) bone_table: Vec<u16>,
     pub(in crate::character) pbd_deform: Option<HashMap<String, Mat4>>,
     pub(in crate::character) mat: PreparedCharaMaterial,
+    /// Shadow/visibility input layout, resolved on the first shadow draw of this mesh.
+    pub(in crate::character) shadow_layout: shadow::ShadowLayoutSlot,
 }
 
 pub(in crate::character) struct LiveCharacterActor {
@@ -320,6 +323,7 @@ fn prepare_actor_parts(
                 bone_table,
                 pbd_deform: part_pbd_deform.clone(),
                 mat,
+                shadow_layout: shadow::ShadowLayoutSlot::Unresolved,
             });
         }
     }
@@ -362,6 +366,13 @@ impl Renderer {
                 &spec.appearance,
             )
             .context("Assembling character appearance")?;
+            prefetch::prefetch_actor_assets(
+                &self.gpu.device,
+                assets,
+                &mut self.shaders,
+                &mut rt.res,
+                &plan,
+            );
 
             let base_skel = rt.res.get_or_load_skeleton(assets, &plan.base_sklb_path)?;
             let mut rig = CharacterRig::new(base_skel);
@@ -418,6 +429,7 @@ impl Renderer {
             })
         })();
 
+        rt.res.clear_staged_textures();
         self.scene_gpu.characters = Some(rt);
         built
     }

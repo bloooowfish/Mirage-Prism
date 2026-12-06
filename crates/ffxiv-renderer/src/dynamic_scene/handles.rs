@@ -130,26 +130,31 @@ pub(crate) fn recompute_batch_bounds(batch: &mut PreparedBatch) {
         batch.batch_aabb_min = Vec3::ZERO;
         batch.batch_aabb_max = Vec3::ZERO;
         batch.any_always_visible = false;
+        batch.any_unbounded = false;
         return;
     }
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
     let mut any_always_visible = false;
+    let mut any_unbounded = false;
     for inst in &batch.instances {
         if inst.always_visible || !inst.anim_chain.is_empty() {
             any_always_visible = true;
         }
+        any_unbounded |= inst.always_visible;
         bmin = bmin.min(inst.aabb_min);
         bmax = bmax.max(inst.aabb_max);
     }
     if !bmin.is_finite() || !bmax.is_finite() {
         any_always_visible = true;
+        any_unbounded = true;
         bmin = Vec3::splat(-10000.0);
         bmax = Vec3::splat(10000.0);
     }
     batch.batch_aabb_min = bmin;
     batch.batch_aabb_max = bmax;
     batch.any_always_visible = any_always_visible;
+    batch.any_unbounded = any_unbounded;
 }
 
 pub fn recompute_handle_aabb(handle: &mut OwnerGpuHandle, batches: &[PreparedBatch]) {

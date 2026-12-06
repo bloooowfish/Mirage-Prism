@@ -4,12 +4,13 @@ use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{D3D11_CLEAR_DEPTH, D3D11_VIEWPORT};
 
+use super::csm_casters::{CascadeView, CasterLayer};
+use super::csm_static::{CascadeUpdate, StaticCopy, plan_cascade_update};
 use crate::renderer::culling::Frustum;
 use crate::renderer::d3d_helpers::{
     create_shadow_depth_target, unbind_ps_srvs, update_dynamic_buffer,
 };
 use crate::renderer::frame_state::FrameInputs;
-use crate::renderer::omni_shadow::ShadowBindCache;
 use crate::renderer::params::{
     DirShadowContext, compute_directional_shadow_plan, compute_shadow_matrices_from_focus,
     pack_csm_resolve_param, pack_directional_shadow_param,
@@ -122,6 +123,8 @@ impl Renderer {
         });
         let show_furniture = frame.options.scene.show_furniture;
         let anim_epoch = self.scene_gpu.dir_shadow_anim_epoch;
+        let static_epoch = self.scene_gpu.dir_shadow_static_epoch;
+        let layered = self.dir_shadow_uses_static_layer();
         let mut next_cascades = self
             .scene_gpu
             .cached_dir_shadow
@@ -142,34 +145,61 @@ impl Renderer {
 
         for ci in 0..plan.count {
             let spec = plan.cascades[ci];
-            let hit = next_cascades[ci].filter(|c| {
+            // Same view as the cached cascade: everything but the epochs still matches.
+            let same_view = next_cascades[ci].filter(|c| {
                 c.show_furniture == show_furniture
-                    && c.anim_epoch == anim_epoch
                     && c.key_dir.dot(key_dir) >= 0.99999
                     && c.focus.distance(spec.focus) <= spec.cache_tol_center
                     && (c.ext - spec.ext).abs() <= spec.cache_tol_ext
             });
-            let (sv, sp) = if let Some(c) = hit {
-                (c.shadow_view, c.shadow_proj)
-            } else {
-                let (sv, sp) = compute_shadow_matrices_from_focus(
-                    spec.focus,
-                    spec.ext,
-                    spec.eye_dist,
-                    spec.far_z,
-                    key_dir,
-                );
-                self.render_dir_shadow_cascade(ci, sv, sp, show_furniture)?;
-                next_cascades[ci] = Some(CachedDirShadowCascade {
-                    shadow_view: sv,
-                    shadow_proj: sp,
-                    focus: spec.focus,
-                    ext: spec.ext,
-                    key_dir,
-                    show_furniture,
-                    anim_epoch,
-                });
-                (sv, sp)
+            let update = plan_cascade_update(
+                same_view.map(|c| (c.anim_epoch, c.static_epoch)),
+                anim_epoch,
+                static_epoch,
+                layered,
+            );
+            let (sv, sp) = match (update, same_view) {
+                (CascadeUpdate::Reuse, Some(c)) => (c.shadow_view, c.shadow_proj),
+                (CascadeUpdate::AnimatedLayer, Some(mut c)) => {
+                    // Only animated casters moved: restore the static layer, redraw the rest.
+                    let pass = CascadePass {
+                        cascade_idx: ci,
+                        shadow_view: c.shadow_view,
+                        shadow_proj: c.shadow_proj,
+                        show_furniture,
+                    };
+                    self.render_dir_shadow_animated_layer(&pass)?;
+                    c.anim_epoch = anim_epoch;
+                    next_cascades[ci] = Some(c);
+                    (c.shadow_view, c.shadow_proj)
+                }
+                _ => {
+                    let (sv, sp) = compute_shadow_matrices_from_focus(
+                        spec.focus,
+                        spec.ext,
+                        spec.eye_dist,
+                        spec.far_z,
+                        key_dir,
+                    );
+                    let pass = CascadePass {
+                        cascade_idx: ci,
+                        shadow_view: sv,
+                        shadow_proj: sp,
+                        show_furniture,
+                    };
+                    self.render_dir_shadow_cascade(&pass, layered)?;
+                    next_cascades[ci] = Some(CachedDirShadowCascade {
+                        shadow_view: sv,
+                        shadow_proj: sp,
+                        focus: spec.focus,
+                        ext: spec.ext,
+                        key_dir,
+                        show_furniture,
+                        anim_epoch,
+                        static_epoch: layered.then_some(static_epoch),
+                    });
+                    (sv, sp)
+                }
             };
             shadow_from_view[ci] = tex_bias * sp * sv * inv_view;
         }
@@ -179,46 +209,66 @@ impl Renderer {
         Ok((shadow_from_view, plan.count, plan.fade_start, plan.fade_end))
     }
 
-    fn render_dir_shadow_cascade(
-        &mut self,
-        cascade_idx: usize,
-        shadow_view: Mat4,
-        shadow_proj: Mat4,
-        show_furniture: bool,
-    ) -> Result<()> {
-        let sp_t = shadow_proj.transpose();
+    /// Redraws every caster of one cascade. With `layered`, the static casters are drawn first
+    /// and saved as the cascade's static layer before the animated casters go on top.
+    fn render_dir_shadow_cascade(&mut self, pass: &CascadePass, layered: bool) -> Result<()> {
+        let shadow_frustum = self.begin_dir_shadow_cascade(pass, true)?;
+        let mut view = CascadeView {
+            shadow_view: pass.shadow_view,
+            frustum: &shadow_frustum,
+            show_furniture: pass.show_furniture,
+            layer: CasterLayer::All,
+        };
+        if layered {
+            view.layer = CasterLayer::Static;
+            self.submit_dir_shadow_casters(&view)?;
+            self.copy_static_cascade(pass.cascade_idx, StaticCopy::Save)?;
+            self.bind_dir_shadow_cascade_target(pass.cascade_idx);
+            view.layer = CasterLayer::Dynamic;
+        }
+        self.submit_dir_shadow_casters(&view)?;
+        let _ = self.draw_character_dir_shadow(pass.shadow_view, &shadow_frustum)?;
+        Ok(())
+    }
+
+    /// Restores the cascade's saved static layer and redraws its animated casters and
+    /// characters with the cached view.
+    fn render_dir_shadow_animated_layer(&mut self, pass: &CascadePass) -> Result<()> {
+        self.copy_static_cascade(pass.cascade_idx, StaticCopy::Restore)?;
+        let shadow_frustum = self.begin_dir_shadow_cascade(pass, false)?;
+        self.submit_dir_shadow_casters(&CascadeView {
+            shadow_view: pass.shadow_view,
+            frustum: &shadow_frustum,
+            show_furniture: pass.show_furniture,
+            layer: CasterLayer::Dynamic,
+        })?;
+        let _ = self.draw_character_dir_shadow(pass.shadow_view, &shadow_frustum)?;
+        Ok(())
+    }
+
+    /// Uploads the cascade projection, optionally clears its depth, and binds the depth-only
+    /// caster pipeline. Returns the cascade frustum.
+    fn begin_dir_shadow_cascade(&mut self, pass: &CascadePass, clear: bool) -> Result<Frustum> {
+        let sp_t = pass.shadow_proj.transpose();
         update_dynamic_buffer(
             &self.gpu.ctx,
             &self.scratch.cb_shadow_proj,
             cast_slice(&sp_t.to_cols_array()),
         )?;
-
-        let shadow_frustum = Frustum::from_view_proj(shadow_proj * shadow_view);
-        let map_size = self.scene_gpu.shadow_map_size as f32;
-        let shadow_vp = D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: map_size,
-            Height: map_size,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        // SAFETY: The cascade slice DSV is bound as a depth-only target at its own viewport size,
-        // with no pixel shader or color output.
+        if clear {
+            // SAFETY: The cascade slice DSV is a live view owned by `scene_gpu`.
+            unsafe {
+                self.gpu.ctx.ClearDepthStencilView(
+                    &self.scene_gpu.shadow_dsvs[pass.cascade_idx],
+                    D3D11_CLEAR_DEPTH.0,
+                    1.0,
+                    0,
+                );
+            }
+        }
+        self.bind_dir_shadow_cascade_target(pass.cascade_idx);
+        // SAFETY: The caster pipeline is depth-only: no pixel shader and no color output.
         unsafe {
-            self.gpu.ctx.ClearDepthStencilView(
-                &self.scene_gpu.shadow_dsvs[cascade_idx],
-                D3D11_CLEAR_DEPTH.0,
-                1.0,
-                0,
-            );
-            self.gpu.ctx.RSSetViewports(Some(&[shadow_vp]));
-            self.gpu
-                .ctx
-                .OMSetRenderTargets(None, Some(&self.scene_gpu.shadow_dsvs[cascade_idx]));
-            self.gpu
-                .ctx
-                .OMSetDepthStencilState(&self.states.ds_shadow_depth, 0);
             self.gpu
                 .ctx
                 .VSSetShader(&self.shaders.shadow_depth_vs, None);
@@ -234,117 +284,37 @@ impl Renderer {
                 .ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
-
-        let mut cache = ShadowBindCache::default();
-        let caster_count = self
-            .scratch
-            .buckets(&self.scene_gpu.batches)
-            .dir_shadow_casters
-            .len();
-        for ci in 0..caster_count {
-            let batch_idx = self
-                .scratch
-                .buckets(&self.scene_gpu.batches)
-                .dir_shadow_casters[ci];
-            self.submit_dir_shadow_batch(
-                batch_idx,
-                shadow_view,
-                &shadow_frustum,
-                show_furniture,
-                &mut cache,
-            )?;
-        }
-        cache.finish(&self.gpu.ctx, &self.shaders);
-        let _ = self.draw_character_dir_shadow(shadow_view, &shadow_frustum)?;
-        Ok(())
+        Ok(Frustum::from_view_proj(pass.shadow_proj * pass.shadow_view))
     }
 
-    fn submit_dir_shadow_batch(
-        &mut self,
-        batch_idx: usize,
-        shadow_view: Mat4,
-        shadow_frustum: &Frustum,
-        show_furniture: bool,
-        cache: &mut ShadowBindCache,
-    ) -> Result<()> {
-        self.scratch.active_indices_scratch.clear();
-        {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            if batch.mesh_index_count == 0 || batch.is_transparent {
-                return Ok(());
-            }
-            if !batch.any_always_visible
-                && !shadow_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
-            {
-                return Ok(());
-            }
-            for (i, inst) in batch.instances.iter().enumerate() {
-                if inst.visible
-                    && inst.cast_dir_shadow
-                    && (show_furniture || !inst.is_furniture)
-                    && (inst.always_visible
-                        || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-                {
-                    self.scratch.active_indices_scratch.push(i);
-                }
-            }
-        }
-        let active_len = self.scratch.active_indices_scratch.len();
-        if active_len == 0 {
-            return Ok(());
-        }
-        let (mesh_index_count, mesh_start_index) = {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            cache.bind_batch(
-                &self.gpu.ctx,
-                &self.shaders,
-                &self.states.raster.shadow_back,
-                &self.states.raster.shadow_none,
-                batch,
-                batch.two_sided,
-            );
-            (batch.mesh_index_count, batch.mesh_start_index)
+    /// Binds cascade `cascade_idx` as the depth-only target with its viewport and depth state.
+    fn bind_dir_shadow_cascade_target(&self, cascade_idx: usize) {
+        let map_size = self.scene_gpu.shadow_map_size as f32;
+        let shadow_vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: map_size,
+            Height: map_size,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
         };
-
-        let mut off = 0usize;
-        while off < active_len {
-            let count = (active_len - off).min(33);
-            {
-                let batch = &self.scene_gpu.batches[batch_idx];
-                for (ci, &inst_idx) in self.scratch.active_indices_scratch[off..off + count]
-                    .iter()
-                    .enumerate()
-                {
-                    let inst = &batch.instances[inst_idx];
-                    let mv_t = (shadow_view * inst.world).transpose();
-                    let s_off = ci * 24;
-                    self.scratch.instance_scratch[s_off..s_off + 4]
-                        .copy_from_slice(&mv_t.x_axis.to_array());
-                    self.scratch.instance_scratch[s_off + 4..s_off + 8]
-                        .copy_from_slice(&mv_t.y_axis.to_array());
-                    self.scratch.instance_scratch[s_off + 8..s_off + 12]
-                        .copy_from_slice(&mv_t.z_axis.to_array());
-                }
-            }
-            let used_floats = count * 24 - 12;
-            update_dynamic_buffer(
-                &self.gpu.ctx,
-                &self.scratch.cb_instancing,
-                cast_slice(&self.scratch.instance_scratch[..used_floats]),
-            )?;
-            // SAFETY: The shadow matrix buffer contains this chunk of up to 33 caster transforms
-            // and the draw references the selected mesh's bound indices.
-            unsafe {
-                self.gpu.ctx.DrawIndexedInstanced(
-                    mesh_index_count,
-                    count as u32,
-                    mesh_start_index,
-                    0,
-                    0,
-                );
-            }
-            off += count;
+        // SAFETY: The cascade slice DSV is bound as a depth-only target at its own viewport size.
+        unsafe {
+            self.gpu.ctx.RSSetViewports(Some(&[shadow_vp]));
+            self.gpu
+                .ctx
+                .OMSetRenderTargets(None, Some(&self.scene_gpu.shadow_dsvs[cascade_idx]));
+            self.gpu
+                .ctx
+                .OMSetDepthStencilState(&self.states.ds_shadow_depth, 0);
         }
-        Ok(())
     }
+}
+
+/// One cascade to draw and the view it is drawn with.
+struct CascadePass {
+    cascade_idx: usize,
+    shadow_view: Mat4,
+    shadow_proj: Mat4,
+    show_furniture: bool,
 }

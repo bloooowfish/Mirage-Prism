@@ -599,6 +599,8 @@ impl EditorRuntime {
             self.show_warning_toast(lang.t("cmd.restart_unsaved"));
             return;
         }
+        // Drain queued background writes first so none can overwrite this final snapshot.
+        let _ = crate::window::settings_worker::wait_idle();
         if let Err(err) = crate::settings::save_settings(self.library.repo.root(), env.settings) {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "settings_save_before_restart", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(lang.t("cmd.restart_save_settings_failed"));

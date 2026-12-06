@@ -117,6 +117,20 @@ fn open_game_assets(dir: &Path) -> Result<GameAssets> {
     Ok(assets)
 }
 
+/// Reads the UI system/custom font faces (~28 MiB) off the main thread while game assets, the scene,
+/// and the renderer initialize; `UiOverlay` then finds the `OnceLock` cache filled. Must run after
+/// `set_custom_fonts_dir`.
+fn spawn_font_preload() {
+    let spawned = std::thread::Builder::new()
+        .name("mirage-font-preload".to_owned())
+        .spawn(|| {
+            let _ = mirage_ui::ui_font_status();
+        });
+    if spawned.is_err() {
+        tracing::debug!(target: "mirage_prism::startup", operation = "font_preload_spawn", "Font preload thread unavailable; fonts load on first use");
+    }
+}
+
 fn run_main(args: CliArgs) -> Result<()> {
     let t_start = Instant::now();
     let app_paths = app_paths::resolve_app_paths(args.scene.presets_dir.as_deref());
@@ -127,10 +141,13 @@ fn run_main(args: CliArgs) -> Result<()> {
         let startup = settings::load_or_migrate_settings(&app_paths.presets_dir);
         logging::apply_saved_filter(startup.settings.interface.verbose_logging);
         let game_dir = headless::resolve_headless_game_dir(&args, &startup.settings);
+        let prepared_device = window::DevicePrefetch::spawn();
         let mut assets = open_game_assets(&game_dir)?;
         let t_assets = t_start.elapsed();
-        return headless::run_headless(&args, &mut assets, t_start, t_assets);
+        return headless::run_headless(&args, &mut assets, (t_start, t_assets), prepared_device);
     }
+    window::init_process_dpi_awareness();
+    spawn_font_preload();
 
     let repo = logging::operation("preset_repository_open", || {
         PresetRepository::open(app_paths.presets_dir.clone())
@@ -154,6 +171,8 @@ fn run_main(args: CliArgs) -> Result<()> {
         }
     };
 
+    // The device needs no window, so driver initialization overlaps asset and scene loading.
+    let prepared_device = window::DevicePrefetch::spawn();
     let assets = open_game_assets(&game_dir)?;
     let t_assets = t_start.elapsed();
     run_interactive_launch(
@@ -161,7 +180,7 @@ fn run_main(args: CliArgs) -> Result<()> {
         assets,
         repo,
         startup,
-        (game_dir, app_paths.captures_dir),
+        (game_dir, app_paths.captures_dir, prepared_device),
         (t_start, t_assets),
     )
 }
@@ -228,13 +247,20 @@ fn prepare_interactive_scene(
     assets: &mut GameAssets,
     app_settings: &settings::AppSettings,
     initial_preset: &PresetDocument,
-) -> Result<(Scene, RenderOptions, PreviewOverrides)> {
+) -> Result<InteractiveScene> {
     let preview = PreviewOverrides::from_cli(args, app_settings.graphics.enable_housing_ssao);
 
-    let scene = if args.scene.table_only {
-        headless::build_table_scene(args, assets)?
+    // Housing Excel tables are loaded once and handed on to the editor runtime.
+    let (scene, housing_tables) = if args.scene.table_only {
+        (headless::build_table_scene(args, assets)?, None)
     } else {
-        crate::housing_scene::build_from_input(assets, &preview.scene_input(initial_preset, true))?
+        let tables = crate::housing_assets::HousingAssetTables::load(assets)?;
+        let scene = crate::housing_scene::build_from_input_with_tables(
+            assets,
+            &tables,
+            &preview.scene_input(initial_preset, true),
+        )?;
+        (scene, Some(tables))
     };
     let mut options = build_interactive_render_options(args, &scene, app_settings);
     let authored = if args.scene.table_only {
@@ -252,7 +278,19 @@ fn prepare_interactive_scene(
         scene.env.active.weather_id,
         &mut options,
     );
-    Ok((scene, options, preview))
+    Ok(InteractiveScene {
+        scene,
+        options,
+        preview,
+        housing_tables,
+    })
+}
+
+struct InteractiveScene {
+    scene: Scene,
+    options: RenderOptions,
+    preview: PreviewOverrides,
+    housing_tables: Option<crate::housing_assets::HousingAssetTables>,
 }
 
 fn run_interactive_launch(
@@ -260,7 +298,7 @@ fn run_interactive_launch(
     mut assets: GameAssets,
     repo: PresetRepository,
     startup: settings::StartupSettings,
-    (active_game_dir, captures_dir): (PathBuf, PathBuf),
+    (active_game_dir, captures_dir, prepared_device): (PathBuf, PathBuf, window::DevicePrefetch),
     (t_start, t_assets): (Instant, std::time::Duration),
 ) -> Result<()> {
     let settings::StartupSettings {
@@ -277,7 +315,12 @@ fn run_interactive_launch(
             app_settings.interface.game_language,
         )
     })?;
-    let (scene, options, preview) = logging::operation("scene_build", || {
+    let InteractiveScene {
+        scene,
+        options,
+        preview,
+        housing_tables,
+    } = logging::operation("scene_build", || {
         prepare_interactive_scene(args, &mut assets, &app_settings, &initial_preset)
     })?;
     let t_scene = t_start.elapsed();
@@ -301,6 +344,7 @@ fn run_interactive_launch(
         active_game_dir,
         assets,
         scene,
+        housing_tables,
         repo,
         initial_preset,
         initial_camera: camera,
@@ -310,6 +354,7 @@ fn run_interactive_launch(
         settings: app_settings,
         migration_pending,
         screenshot_dir: captures_dir,
+        prepared_device,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
     })
@@ -329,13 +374,23 @@ fn interactive_camera(
     camera
 }
 
+pub(crate) fn apply_interactive_render_defaults(
+    opts: &mut RenderOptions,
+    args: &CliArgs,
+    app_settings: &settings::AppSettings,
+    default_enable_ssao: bool,
+) {
+    app_settings.graphics.apply_to_render_options(opts);
+    opts.scene.max_fps = app_settings.display.sanitized().max_fps;
+    LaunchRenderOverrides::from_cli(args).apply_to_options(opts, default_enable_ssao);
+}
+
 fn build_interactive_render_options(
     args: &CliArgs,
     scene: &Scene,
     app_settings: &settings::AppSettings,
 ) -> RenderOptions {
     let mut opts = headless::build_render_options(args, scene);
-    app_settings.graphics.apply_to_render_options(&mut opts);
-    LaunchRenderOverrides::from_cli(args).apply_to_options(&mut opts, scene.default_enable_ssao);
+    apply_interactive_render_defaults(&mut opts, args, app_settings, scene.default_enable_ssao);
     opts
 }

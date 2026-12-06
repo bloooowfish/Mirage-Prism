@@ -18,7 +18,7 @@ use super::instance_pack::{
 use super::transparent_sort::MAX_INSTANCES_PER_DRAW;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::Renderer;
-use crate::renderer::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb};
+use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::gpu_cache::{CbRole, SysTexRole, VsSrvRole};
@@ -26,19 +26,47 @@ use crate::renderer::params::pack_caustics_material_param;
 use crate::renderer::ssr::pack_water_instance_matrix;
 use crate::renderer::types::{PreparedBatch, RenderOptions};
 
+/// Per-frame culling result for water batches. The water surface, both Bank 1 subpasses, SSR
+/// reflection geometry and caustics geometry all read it instead of re-culling every water instance
+/// (up to six times per frame).
+#[derive(Default)]
+pub(crate) struct WaterVisibleSet {
+    /// `(batch_idx, start, len)` ranges into `pool`, ascending by batch, non-empty only.
+    spans: Vec<(usize, usize, usize)>,
+    pool: Vec<usize>,
+    /// Hi-Z generation the set was built against; `None` until built this frame.
+    hiz_generation: Option<u64>,
+}
+
+impl WaterVisibleSet {
+    pub(crate) fn invalidate(&mut self) {
+        self.hiz_generation = None;
+    }
+
+    fn instances(&self, batch_idx: usize) -> &[usize] {
+        self.spans
+            .binary_search_by_key(&batch_idx, |&(b, _, _)| b)
+            .map_or(&[], |i| {
+                let (_, start, len) = self.spans[i];
+                &self.pool[start..start + len]
+            })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &[usize])> + '_ {
+        self.spans
+            .iter()
+            .map(|&(batch_idx, start, len)| (batch_idx, &self.pool[start..start + len]))
+    }
+}
+
 pub(crate) struct WaterSsrDrawArgs<'a> {
     pub(crate) ctx: &'a ID3D11DeviceContext,
     pub(crate) cb_water_inst: &'a ID3D11Buffer,
     pub(crate) batches: &'a [PreparedBatch],
-    pub(crate) hiz: &'a HiZOcclusion,
-    pub(crate) active_indices: &'a mut Vec<usize>,
+    pub(crate) visible: &'a WaterVisibleSet,
     pub(crate) rs_cull_back: &'a ID3D11RasterizerState,
     pub(crate) rs_cull_none: &'a ID3D11RasterizerState,
-    pub(crate) frustum: &'a Frustum,
-    pub(crate) cam_pos: Vec3,
-    pub(crate) use_hiz: bool,
     pub(crate) view: Mat4,
-    pub(crate) show_furniture: bool,
 }
 
 fn draw_water_geom_instances(
@@ -64,25 +92,11 @@ fn draw_water_geom_instances(
 
 pub(crate) fn draw_water_ssr_geometry(args: &mut WaterSsrDrawArgs<'_>) -> Result<()> {
     let mut cb_bound = false;
-    for batch in args.batches {
+    for (batch_idx, active_indices) in args.visible.iter() {
+        let batch = &args.batches[batch_idx];
         let Some(layout) = batch.water_refl_layout.as_ref() else {
             continue;
         };
-        if !batch.is_water || batch.mesh_index_count == 0 {
-            continue;
-        }
-        collect_filtered_indices(
-            batch,
-            args.frustum,
-            args.hiz,
-            args.cam_pos,
-            args.use_hiz,
-            args.show_furniture,
-            args.active_indices,
-        );
-        if args.active_indices.is_empty() {
-            continue;
-        }
         let rs = if batch.two_sided {
             args.rs_cull_none
         } else {
@@ -109,7 +123,7 @@ pub(crate) fn draw_water_ssr_geometry(args: &mut WaterSsrDrawArgs<'_>) -> Result
             args.cb_water_inst,
             args.view,
             batch,
-            args.active_indices,
+            active_indices,
         )?;
     }
     Ok(())
@@ -120,36 +134,17 @@ pub(crate) struct WaterCausticsDrawArgs<'a> {
     pub(crate) cb_inst: &'a ID3D11Buffer,
     pub(crate) cb_mat: Option<&'a ID3D11Buffer>,
     pub(crate) batches: &'a [PreparedBatch],
-    pub(crate) hiz: &'a HiZOcclusion,
-    pub(crate) active_indices: &'a mut Vec<usize>,
-    pub(crate) frustum: &'a Frustum,
-    pub(crate) cam_pos: Vec3,
-    pub(crate) use_hiz: bool,
+    pub(crate) visible: &'a WaterVisibleSet,
     pub(crate) view: Mat4,
-    pub(crate) show_furniture: bool,
 }
 
 pub(crate) fn draw_water_caustics_geometry(args: &mut WaterCausticsDrawArgs<'_>) -> Result<usize> {
     let mut draws = 0usize;
-    for batch in args.batches {
+    for (batch_idx, active_indices) in args.visible.iter() {
+        let batch = &args.batches[batch_idx];
         let Some(layout) = batch.water_caustics_layout.as_ref() else {
             continue;
         };
-        if !batch.is_water || batch.mesh_index_count == 0 {
-            continue;
-        }
-        collect_filtered_indices(
-            batch,
-            args.frustum,
-            args.hiz,
-            args.cam_pos,
-            args.use_hiz,
-            args.show_furniture,
-            args.active_indices,
-        );
-        if args.active_indices.is_empty() {
-            continue;
-        }
         if let Some(mat_cb) = args.cb_mat {
             let mat_bytes =
                 pack_caustics_material_param(batch.caustics_refract_rgb, 0.0085, 0.0045);
@@ -162,13 +157,8 @@ pub(crate) fn draw_water_caustics_geometry(args: &mut WaterCausticsDrawArgs<'_>)
                 .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
         }
         bind_vertex_buffers_raw(args.ctx, &batch.vb, &batch.vb_strides, &batch.vb_offsets);
-        draws += draw_water_geom_instances(
-            args.ctx,
-            args.cb_inst,
-            args.view,
-            batch,
-            args.active_indices,
-        )?;
+        draws +=
+            draw_water_geom_instances(args.ctx, args.cb_inst, args.view, batch, active_indices)?;
     }
     Ok(draws)
 }
@@ -219,6 +209,51 @@ fn frame_pack_ctx(frame: &FrameInputs<'_>) -> InstancePackCtx {
 }
 
 impl Renderer {
+    /// Culls every water batch once per frame (rebuilt if the Hi-Z pyramid changes mid-frame).
+    pub(crate) fn ensure_water_visible(&mut self, frame: &FrameInputs<'_>) {
+        let generation = self.scene_gpu.hiz.generation();
+        if self.scratch.water_visible.hiz_generation == Some(generation) {
+            return;
+        }
+        let buckets = self.scratch.batch_buckets.get_or_init(|| {
+            crate::renderer::scene_gpu::BatchBuckets::from_batches(&self.scene_gpu.batches)
+        });
+        let set = &mut self.scratch.water_visible;
+        set.spans.clear();
+        set.pool.clear();
+        for &batch_idx in &buckets.water {
+            collect_filtered_indices(
+                &self.scene_gpu.batches[batch_idx],
+                frame.frustum,
+                &self.scene_gpu.hiz,
+                frame.camera.pos,
+                frame.use_hiz,
+                frame.options.scene.show_furniture,
+                &mut self.scratch.active_indices_scratch,
+            );
+            if self.scratch.active_indices_scratch.is_empty() {
+                continue;
+            }
+            let start = set.pool.len();
+            set.pool
+                .extend_from_slice(&self.scratch.active_indices_scratch);
+            set.spans
+                .push((batch_idx, start, self.scratch.active_indices_scratch.len()));
+        }
+        set.hiz_generation = Some(generation);
+    }
+
+    /// Loads a water batch's visible instances into `active_indices_scratch`.
+    fn load_water_active_indices(&mut self, batch_idx: usize, frame: &FrameInputs<'_>) -> usize {
+        self.ensure_water_visible(frame);
+        let scratch = &mut self.scratch;
+        scratch.active_indices_scratch.clear();
+        scratch
+            .active_indices_scratch
+            .extend_from_slice(scratch.water_visible.instances(batch_idx));
+        scratch.active_indices_scratch.len()
+    }
+
     fn collect_batch_active_indices(
         &mut self,
         batch_idx: usize,
@@ -393,8 +428,6 @@ impl Renderer {
     ) -> Result<usize> {
         let FrameInputs {
             camera,
-            frustum,
-            use_hiz,
             view,
             options,
             ..
@@ -425,13 +458,7 @@ impl Renderer {
         let draw_result: Result<()> = (|| {
             for oi in 0..order_len {
                 let batch_idx = self.scratch.water_order_scratch[oi].0;
-                let active_len = self.collect_batch_active_indices(
-                    batch_idx,
-                    frustum,
-                    cam_pos,
-                    use_hiz,
-                    options.scene.show_furniture,
-                );
+                let active_len = self.load_water_active_indices(batch_idx, frame);
                 if active_len == 0 {
                     continue;
                 }
@@ -483,7 +510,6 @@ impl Renderer {
         is_light_semi: bool,
         frame: &FrameInputs<'_>,
     ) -> Result<usize> {
-        let cam_pos = frame.camera.pos;
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
         let pack_ctx = frame_pack_ctx(frame);
@@ -504,13 +530,7 @@ impl Renderer {
                     buckets.water_g_semi[bi]
                 }
             };
-            let active_len = self.collect_batch_active_indices(
-                batch_idx,
-                frame.frustum,
-                cam_pos,
-                frame.use_hiz,
-                frame.options.scene.show_furniture,
-            );
+            let active_len = self.load_water_active_indices(batch_idx, frame);
             if active_len == 0 {
                 continue;
             }

@@ -69,8 +69,11 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
     let doc = crate::load_initial_interactive_preset(&args, &repo, None, &assets, None)?;
     assert_eq!(doc, source);
     assert!((crate::interactive_camera(&args, &prefs.camera).hfov_deg() - 105.0).abs() < 0.001);
-    let (interactive, options, _) =
-        crate::prepare_interactive_scene(&args, &mut assets, &prefs, &doc)?;
+    let crate::InteractiveScene {
+        scene: interactive,
+        options,
+        ..
+    } = crate::prepare_interactive_scene(&args, &mut assets, &prefs, &doc)?;
     assert!(
         interactive
             .owner_worlds

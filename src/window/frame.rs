@@ -188,6 +188,13 @@ pub(super) fn overlay(
     let mode = state.editor.viewport.arbitrator.mode();
     if mode == WorkspaceMode::Edit {
         state.editor.refresh_validation();
+        state.editor.refresh_idle_hover_if_dirty(
+            &state.camera,
+            renderer,
+            assets,
+            state.options.scene.show_furniture,
+            &state.ui,
+        );
         if state.editor.take_ghost_hover_dirty() {
             state.editor.refresh_ghost_hover_after_camera_move(
                 &state.camera,
@@ -529,16 +536,41 @@ pub(crate) fn is_idle_fps_active(
     limit_idle_fps && now.saturating_duration_since(last_activity) >= super::IDLE_FPS_TIMEOUT
 }
 
+/// Whether the short ambient cap applies: the idle limit is enabled, the user has been quiet for
+/// [`super::AMBIENT_FPS_COOLDOWN`], and the last frame was drawn only for ambient animation
+/// (water, VFX, scene animation, convergence) rather than input or editor work.
+pub(crate) fn is_ambient_fps_active(
+    limit_idle_fps: bool,
+    last_activity: Instant,
+    now: Instant,
+    ambient_only: bool,
+) -> bool {
+    limit_idle_fps
+        && ambient_only
+        && now.saturating_duration_since(last_activity) >= super::AMBIENT_FPS_COOLDOWN
+}
+
+/// Frame cap and whether pacing wakes on input. `idle` is the long no-input cap (15 fps),
+/// `ambient` the short ambient-only cap (30 fps); both wake on input.
 pub(crate) fn effective_target_fps(
     max_fps: u32,
     window_active: bool,
     limit_inactive_fps: bool,
-    idle_fps_active: bool,
+    idle: (bool, bool),
 ) -> (Option<u32>, bool) {
+    let (idle_fps_active, ambient_fps_active) = idle;
     let low_power = (!window_active && limit_inactive_fps) || idle_fps_active;
+    let capped = |limit: u32| {
+        if max_fps > 0 {
+            max_fps.min(limit)
+        } else {
+            limit
+        }
+    };
     if low_power {
-        let cap = if max_fps > 0 { max_fps.min(15) } else { 15 };
-        (Some(cap), true)
+        (Some(capped(15)), true)
+    } else if ambient_fps_active {
+        (Some(capped(30)), true)
     } else if max_fps > 0 {
         (Some(max_fps), false)
     } else {
@@ -580,7 +612,7 @@ impl FramePacer {
             state.options.scene.max_fps,
             state.window_active,
             state.limit_inactive_fps,
-            state.idle_fps_active,
+            (state.idle_fps_active, state.ambient_fps_active),
         );
         let Some(fps) = target_fps else {
             return;

@@ -19,6 +19,13 @@ impl Renderer {
         if !self.scratch.depth_copy_dirty {
             return;
         }
+        if std::mem::take(&mut self.scratch.depth_prev_swap_pending) {
+            // Last frame's depth becomes the TAA history; the old history texture is overwritten
+            // below. Both share one descriptor, and views are rebound from these fields per pass.
+            let targets = &mut self.gpu.targets;
+            std::mem::swap(&mut targets.depth_prev_tex, &mut targets.depth_copy_tex);
+            std::mem::swap(&mut targets.depth_prev_srv, &mut targets.depth_copy_srv);
+        }
         unbind_ps_srvs(&self.gpu.ctx);
         // SAFETY: The frame depth output is detached before copying to its distinct sampling texture
         // with the same size and typeless format.
@@ -432,30 +439,28 @@ impl Renderer {
             self.scene_gpu.reflection_mapping.physical(env_loc_idx),
         )?;
 
+        let bank1 = self.gpu.ensure_bank1()?.clone();
         let rtvs = [
-            Some(self.gpu.bank1.gbuf_rtv[0].clone()),
-            Some(self.gpu.bank1.gbuf_rtv[1].clone()),
-            Some(self.gpu.bank1.gbuf_rtv[2].clone()),
-            Some(self.gpu.bank1.gbuf_rtv[3].clone()),
+            Some(bank1.gbuf_rtv[0].clone()),
+            Some(bank1.gbuf_rtv[1].clone()),
+            Some(bank1.gbuf_rtv[2].clone()),
+            Some(bank1.gbuf_rtv[3].clone()),
         ];
         // SAFETY: Bank 1 depth and the frame depth have matching copy descriptors. The four water
         // G-buffer RTVs and Bank 1 DSV have the same sample count and extent.
         unsafe {
-            for rtv in &self.gpu.bank1.gbuf_rtv {
+            for rtv in &bank1.gbuf_rtv {
                 self.gpu.ctx.ClearRenderTargetView(rtv, &neutral);
             }
             self.gpu
                 .ctx
-                .CopyResource(&self.gpu.bank1.depth_tex, &self.gpu.targets.depth_tex);
-            self.gpu.ctx.ClearDepthStencilView(
-                &self.gpu.bank1.depth_dsv,
-                D3D11_CLEAR_STENCIL.0,
-                0.0,
-                0,
-            );
+                .CopyResource(&bank1.depth_tex, &self.gpu.targets.depth_tex);
             self.gpu
                 .ctx
-                .OMSetRenderTargets(Some(&rtvs), Some(&self.gpu.bank1.depth_dsv));
+                .ClearDepthStencilView(&bank1.depth_dsv, D3D11_CLEAR_STENCIL.0, 0.0, 0);
+            self.gpu
+                .ctx
+                .OMSetRenderTargets(Some(&rtvs), Some(&bank1.depth_dsv));
             self.gpu
                 .ctx
                 .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -469,25 +474,23 @@ impl Renderer {
         }
         self.bind_dummy_vbs();
         self.scratch.last_draw_calls += self.draw_water_subpass_batches(false, frame)?;
-        // SAFETY: Water depth writes are detached before copying to the matching Bank 1 sampling
-        // texture.
+        // The water subpass was the last Bank 1 depth writer. Lighting below samples Bank 1 depth
+        // through `depth_srv` while binding the read-only-depth DSV, so no sampling copy is made.
+        // SAFETY: Detaching the writable Bank 1 DSV only clears output-merger bindings.
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
-            self.gpu
-                .ctx
-                .CopyResource(&self.gpu.bank1.depth_copy_tex, &self.gpu.bank1.depth_tex);
         }
         unbind_ps_srvs(&self.gpu.ctx);
 
-        self.render_bank1_dir_lighting(frame)?;
-        self.render_bank1_local_lights(frame)?;
+        self.render_bank1_dir_lighting(frame, &bank1)?;
+        self.render_bank1_local_lights(frame, &bank1)?;
 
         // SAFETY: The water lighting subpass writes the Bank 1 diffuse surface and reads depth through
         // the Bank 1 DSV with depth writes disabled.
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(
-                Some(&[Some(self.gpu.bank1.light_diff_rtv.clone())]),
-                Some(&self.gpu.bank1.depth_dsv),
+                Some(&[Some(bank1.light_diff_rtv.clone())]),
+                Some(&bank1.depth_ro_dsv),
             );
             self.gpu
                 .ctx

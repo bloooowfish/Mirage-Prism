@@ -120,6 +120,7 @@ Mirage Prism은 아래 오픈소스 라이브러리를 기반으로 작성되었
 | [half](https://github.com/VoidStarKat/half-rs) | Kathryn Long | `MIT OR Apache-2.0` | IEEE 754 `f16` 변환 |
 | [sha2](https://github.com/RustCrypto/hashes) | RustCrypto contributors | `MIT OR Apache-2.0` | SHA-256 체크섬 검증 |
 | [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) | unicode-rs contributors | `(MIT OR Apache-2.0) AND Unicode-3.0` | 유니코드 텍스트 정규화 |
+| [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | Trifecta Tech Foundation | `Zlib` | SqPack 블록 병렬 압축 해제 |
 
 ### 감사의 글
 

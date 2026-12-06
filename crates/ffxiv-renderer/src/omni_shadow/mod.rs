@@ -8,16 +8,17 @@ mod submission;
 pub use bank::ShadowChanges;
 pub(super) use bank::{OmniShadowBank, ShadowScene};
 pub use depth_render::CasterFilter;
-pub(crate) use depth_render::ShadowBindCache;
+pub(crate) use depth_render::{CasterPrefilter, ShadowBindCache};
 use depth_render::{
-    ShadowFaceState, collect_light_candidate_batches, create_depth_target, render_depth_face,
+    ShadowFaceState, collect_light_candidate_batches, create_depth_target, dynamic_caster_batches,
+    prefilter_casters, render_depth_face,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) use math::plane_shadow_half_extent;
 pub use math::{
     BakedLocalShadow, BakedShadowKind, LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16, MAX_LOCAL_SHADOW_DISTANCE,
     MAX_OMNI_SHADOWS, SHADOW_FADE_DURATION_SEC, TETRA_FACES, TETRA_FOV_DEG, compute_plane_skew,
-    compute_shadow_near_far, local_shadow_depth_bias_d16, local_shadow_two_sided,
+    compute_shadow_near_far, frustum_reach, local_shadow_depth_bias_d16, local_shadow_two_sided,
     pack_omni_shadow_param, perspective_rh_d3d11, shadow_look_at_rh_dir,
     should_exclude_self_shadow,
 };

@@ -257,6 +257,7 @@ dependencies = [
  "half",
  "physis",
  "tracing",
+ "zlib-rs",
 ]
 
 [[package]]

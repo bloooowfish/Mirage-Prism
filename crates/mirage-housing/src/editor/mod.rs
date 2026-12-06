@@ -18,6 +18,7 @@ mod placement_snap;
 pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
+pub mod selection_cache;
 pub mod shell_collision;
 pub mod shopping;
 pub mod shopping_html;
@@ -60,7 +61,6 @@ pub enum BudgetPolicy {
 pub struct BudgetStatus {
     pub used: usize,
     pub limit: usize,
-    pub hidden_count: usize,
     pub near_limit: bool,
     pub over_limit: bool,
 }
@@ -142,10 +142,13 @@ impl EditorSession {
         self.history.mark_saved();
     }
 
+    pub fn mark_saved_at_revision(&mut self, revision: u64) {
+        self.history.mark_saved_at_revision(revision);
+    }
+
     pub fn budget_status(&self, scope: ZoneScope) -> BudgetStatus {
         let objects = self.document.scope_objects(scope);
         let used = objects.len();
-        let hidden_count = objects.iter().filter(|o| o.hidden).count();
         let limit = match scope {
             ZoneScope::Interior => self.document.shell.size.interior_slot_cap(),
             ZoneScope::Exterior => self.document.shell.size.exterior_slot_cap(),
@@ -155,7 +158,6 @@ impl EditorSession {
         BudgetStatus {
             used,
             limit,
-            hidden_count,
             near_limit,
             over_limit,
         }

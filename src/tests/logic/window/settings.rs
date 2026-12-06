@@ -44,6 +44,10 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
     let mut default_opts = RenderOptions::default();
     for preset in GraphicsPreset::ALL {
         preset.apply_to_render_options(&mut default_opts, false);
+        assert!(
+            !default_opts.postfx.enable_dof,
+            "{preset:?} should keep Depth of Field off by default"
+        );
         assert_eq!(
             GraphicsPreset::detect(&default_opts),
             Some(preset),
@@ -173,6 +177,10 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
 
     GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
     default_opts.postfx.enable_vignette = false;
+    assert_eq!(GraphicsPreset::detect(&default_opts), None);
+
+    GraphicsPreset::Maximum.apply_to_render_options(&mut default_opts, false);
+    default_opts.postfx.enable_dof = true;
     assert_eq!(GraphicsPreset::detect(&default_opts), None);
 
     // Non-blocking lock keeps housing_ssao untouched when requested.
@@ -574,4 +582,27 @@ fn launch_overrides_and_record_graphics_edit_handle_new_client_settings() {
     assert_eq!(settings.graphics.shadow_softness, ShadowSoftness::Weak);
     assert_eq!(settings.graphics.glare_quality, GlareQuality::Normal);
     assert!(settings.graphics.enable_bloom);
+}
+
+#[test]
+fn onboarding_default_preset_keeps_dof_disabled() {
+    use crate::settings::GraphicsPreset;
+    use mirage_ui::onboarding::OnboardingState;
+
+    let mut defaults = AppSettings::default();
+    assert!(!defaults.graphics.enable_dof);
+
+    let state = OnboardingState::from_settings(&defaults);
+    assert_eq!(state.preset, GraphicsPreset::Maximum);
+
+    state.preset.apply_to_settings(&mut defaults.graphics);
+    assert!(!defaults.graphics.enable_dof);
+    assert_eq!(
+        GraphicsPreset::detect_settings(&defaults.graphics),
+        Some(GraphicsPreset::Maximum)
+    );
+
+    let mut opts = RenderOptions::default();
+    defaults.graphics.apply_to_render_options(&mut opts);
+    assert!(!opts.postfx.enable_dof);
 }

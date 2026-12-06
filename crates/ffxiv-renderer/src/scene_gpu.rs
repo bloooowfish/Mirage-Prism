@@ -83,6 +83,8 @@ pub(super) struct SceneGpuData {
     pub(super) last_sgb_anim_eval: Option<(bool, f32, f32, u16)>,
     pub(super) anim_motion_epoch: u64,
     pub(super) dir_shadow_anim_epoch: u64,
+    /// Bumped by edits; the cached static CSM layer is valid only for the epoch it was drawn at.
+    pub(super) dir_shadow_static_epoch: u64,
     pub(super) batches: Vec<PreparedBatch>,
     pub(super) scene_lights: Vec<SceneLight>,
     pub(super) light_alive: Vec<bool>,
@@ -182,10 +184,21 @@ pub(crate) fn light_flicker_amplitudes(scene: &Scene) -> Vec<f32> {
 }
 
 impl SceneGpuData {
-    pub(crate) fn bump_motion_epoch(&mut self, affects_dir_shadow: bool) {
+    /// Records that per-frame animation (animated instances or character poses) moved
+    /// something. Only the dynamic layer of the directional shadow is redrawn for it.
+    pub(crate) fn bump_animation_epoch(&mut self, affects_dir_shadow: bool) {
         self.anim_motion_epoch = self.anim_motion_epoch.wrapping_add(1);
         if affects_dir_shadow {
             self.dir_shadow_anim_epoch = self.dir_shadow_anim_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Records an edit (transform, splice, visibility). It may touch casters outside the
+    /// animated set, so the cached static directional-shadow layer is invalidated as well.
+    pub(crate) fn bump_motion_epoch(&mut self, affects_dir_shadow: bool) {
+        self.bump_animation_epoch(affects_dir_shadow);
+        if affects_dir_shadow {
+            self.dir_shadow_static_epoch = self.dir_shadow_static_epoch.wrapping_add(1);
         }
     }
 }

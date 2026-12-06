@@ -250,7 +250,7 @@ OPTIONS:
   --gamma <f>            ToneAdjust gamma power (0.5..=2.0, default: 1.0)
   --soft-focus <f>       Native SoftFocus blend strength (0.0..=1.0, default: 0.0)
   --chromatic-aberration <f>  Native ChromaticAberration strength (0.0..=1.0, default: 0.0)
-  --max-fps <N>          Interactive FPS cap (default: 60, 0=unlimited)
+  --max-fps <N>          Interactive FPS cap (0=unlimited; overrides saved Display settings)
   --gtao-quality <mode>  XeGTAO quality: high (default), medium, or off
   --ssr-quality <mode>   Screen-space reflections: off, low, or high (default)
   --no-point-lights      Disable deferred SGB local lights

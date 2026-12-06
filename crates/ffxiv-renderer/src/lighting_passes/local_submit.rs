@@ -2,8 +2,8 @@ use anyhow::Result;
 use glam::Mat4;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11InputLayout, ID3D11PixelShader, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11VertexShader,
+    ID3D11Buffer, ID3D11InputLayout, ID3D11PixelShader, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 use windows::core::Interface;
@@ -13,7 +13,9 @@ use super::{
     VolMeshKind,
 };
 use crate::renderer::Renderer;
+use crate::renderer::batches::with_raw_com_slice;
 use crate::renderer::camera::pack_common_parameter_scaled;
+use crate::renderer::cb_ring::CbWindow;
 use crate::renderer::d3d_helpers::{scissor_to_rect, unbind_ps_srvs, update_dynamic_buffer};
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::omni_shadow::pack_omni_shadow_param;
@@ -22,6 +24,11 @@ use crate::renderer::params::{
 };
 use crate::renderer::types::ShadowSoftness;
 use crate::scene::{SceneLight, SceneLightShape};
+
+/// Ring size for per-light parameter blocks (128 KiB).
+const LOCAL_LIGHT_RING_WINDOWS: usize = 512;
+/// Windows one light takes at most: 400-byte light block + 672-byte omni-shadow block.
+const LOCAL_LIGHT_MAX_WINDOWS: usize = 5;
 
 struct LocalLightPipeline<'a> {
     vs: &'a ID3D11VertexShader,
@@ -498,6 +505,13 @@ impl Renderer {
             return Ok(());
         }
         self.collect_visible_local_lights(frame, use_bank1_filter);
+        if !use_bank1_filter
+            && let Some(profiler) = self.profiler.as_mut().filter(|p| p.is_recording())
+        {
+            profiler.note_local_lights(super::local_cull::local_light_path_stats(
+                &self.scratch.local_lights_scratch,
+            ));
+        }
         if self.scratch.local_lights_scratch.is_empty() {
             return Ok(());
         }
@@ -505,37 +519,10 @@ impl Renderer {
         let gobos = &self.scene_gpu.light_gobo_srvs;
         let omni = &self.omni_shadows;
         let omni_en = options.shadow.omni_enabled;
-        self.scratch
-            .local_lights_scratch
-            .sort_unstable_by_key(|item| {
-                let l = &lights[item.light_idx];
-                let shadow = if omni_en {
-                    omni.get_for_light(item.light_idx)
-                } else {
-                    None
-                };
-                let noao = shadow.is_some_and(|e| e.kind == BakedShadowKind::Spot);
-                let hard_spot = l.shape == SceneLightShape::Spot && l.spot_cone_falloff_deg <= 1.0;
-                let depth_key = match item.depth_mode {
-                    DepthSideMode::Front => 0u8,
-                    DepthSideMode::Back => 1,
-                    DepthSideMode::Quad => 2,
-                };
-                let has_gobo = gobos
-                    .get(item.light_idx)
-                    .and_then(|g| g.as_ref())
-                    .map_or(0usize, |s| s.as_raw() as usize);
-                (
-                    noao,
-                    shadow.is_some(),
-                    l.shape as u8,
-                    l.falloff_type as u8,
-                    hard_spot,
-                    depth_key,
-                    item.vol_mesh,
-                    has_gobo,
-                )
-            });
+        self.scratch.local_lights_scratch.sort_unstable_by(|a, b| {
+            local_light_entry_sort_key(a, lights, gobos, omni, omni_en)
+                .cmp(&local_light_entry_sort_key(b, lights, gobos, omni, omni_en))
+        });
 
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
@@ -562,65 +549,30 @@ impl Renderer {
             crate::assets::env::normalized_glare(eval_env.glare_inputs),
         );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_common, &common_light)?;
-        let inv_view = view.inverse();
-        let vp_mat = proj * view;
+        let cam = (view, view.inverse(), proj * view);
         let mut cache = LocalLightBindCache::default();
-
-        for idx in 0..self.scratch.local_lights_scratch.len() {
-            let item = self.scratch.local_lights_scratch[idx];
-            let l = &self.scene_gpu.scene_lights[item.light_idx];
-            let shadow_entry = if options.shadow.omni_enabled {
-                self.omni_shadows.get_for_light(item.light_idx)
+        let count = self.scratch.local_lights_scratch.len();
+        let mut next = 0;
+        while next < count {
+            let end = self.stage_local_light_chunk(frame, next, cam)?;
+            if end > next {
+                for idx in next..end {
+                    let windows = self.scratch.local_light_windows[idx - next];
+                    self.draw_local_light(frame, bank, idx, Some(windows), &mut cache);
+                }
+                next = end;
             } else {
-                None
-            };
-            let is_volume = item.vol_mesh != VolMeshKind::Quad;
-            let vol_wvp = if is_volume {
-                vp_mat * item.vol_world
-            } else {
-                Mat4::IDENTITY
-            };
-            let lp_bytes = pack_local_light_param_with_slot(
-                l,
-                eval_env,
-                &LocalLightPackCamera {
-                    view,
-                    inv_cam_view: inv_view,
-                    vol_wvp,
-                },
-                item.l_scale,
-                shadow_entry.map_or(0.0, |e| e.fade),
-                shadow_entry.and_then(|e| e.tier0_slot),
-            );
-            update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_bytes)?;
-            if let Some(entry) = shadow_entry {
-                let omni_bytes = pack_omni_shadow_param(entry, inv_view);
-                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_omni_shadow, &omni_bytes)?;
-            }
-
-            let gobo_srv = self
-                .scene_gpu
-                .light_gobo_srvs
-                .get(item.light_idx)
-                .and_then(|g| g.clone());
-            let pipe = self.resolve_local_light_pipeline(
-                l,
-                is_volume,
-                options.shadow.softness,
-                shadow_entry,
-                gobo_srv,
-            );
-            self.bind_local_light_state(bank, &item, pipe, &mut cache);
-
-            let idx_count = match item.vol_mesh {
-                VolMeshKind::Quad => 6,
-                VolMeshKind::Sphere => self.native.meshes.sphere_index_count,
-                VolMeshKind::Cone => self.native.meshes.cone_index_count,
-                VolMeshKind::Box => self.native.meshes.box_index_count,
-            };
-            // SAFETY: The matching volume VB, u16 IB, input layout, shaders, and CBs are bound.
-            unsafe {
-                self.gpu.ctx.DrawIndexed(idx_count, 0, 0);
+                let (lp_bytes, omni_bytes) = self.pack_local_light_blocks(frame, next, cam);
+                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_bytes)?;
+                if let Some(omni_bytes) = omni_bytes {
+                    update_dynamic_buffer(
+                        &self.gpu.ctx,
+                        &self.scratch.cb_omni_shadow,
+                        &omni_bytes,
+                    )?;
+                }
+                self.draw_local_light(frame, bank, next, None, &mut cache);
+                next += 1;
             }
         }
         // SAFETY: The renderer retains the back-face rasterizer state used to restore rasterization
@@ -630,4 +582,234 @@ impl Renderer {
         }
         Ok(())
     }
+    fn local_light_shadow(
+        &self,
+        frame: &FrameInputs<'_>,
+        light_idx: usize,
+    ) -> Option<&BakedLocalShadow> {
+        if frame.options.shadow.omni_enabled {
+            self.omni_shadows.get_for_light(light_idx)
+        } else {
+            None
+        }
+    }
+
+    /// Light parameter block (and omni-shadow block for shadowed lights) of one visible light.
+    fn pack_local_light_blocks(
+        &self,
+        frame: &FrameInputs<'_>,
+        idx: usize,
+        (view, inv_view, vp_mat): (Mat4, Mat4, Mat4),
+    ) -> ([u8; 400], Option<[u8; 672]>) {
+        let item = self.scratch.local_lights_scratch[idx];
+        let l = &self.scene_gpu.scene_lights[item.light_idx];
+        let shadow_entry = self.local_light_shadow(frame, item.light_idx);
+        let vol_wvp = if item.vol_mesh == VolMeshKind::Quad {
+            Mat4::IDENTITY
+        } else {
+            vp_mat * item.vol_world
+        };
+        let lp_bytes = pack_local_light_param_with_slot(
+            l,
+            frame.eval_env,
+            &LocalLightPackCamera {
+                view,
+                inv_cam_view: inv_view,
+                vol_wvp,
+            },
+            item.l_scale,
+            shadow_entry.map_or(0.0, |e| e.fade),
+            shadow_entry.and_then(|e| e.tier0_slot),
+        );
+        let omni_bytes = shadow_entry.map(|entry| pack_omni_shadow_param(entry, inv_view));
+        (lp_bytes, omni_bytes)
+    }
+
+    /// Packs the blocks of lights `start..` into the ring until it is full and uploads them
+    /// with one map. Returns the end of the chunk, or `start` when no ring is available.
+    fn stage_local_light_chunk(
+        &mut self,
+        frame: &FrameInputs<'_>,
+        start: usize,
+        cam: (Mat4, Mat4, Mat4),
+    ) -> Result<usize> {
+        if !self.scratch.local_light_ring.probe(
+            &self.gpu.device,
+            &self.gpu.ctx,
+            LOCAL_LIGHT_RING_WINDOWS,
+        ) {
+            return Ok(start);
+        }
+        let mut windows = std::mem::take(&mut self.scratch.local_light_windows);
+        windows.clear();
+        self.scratch.local_light_ring.staging_mut().clear();
+        let mut end = start;
+        while end < self.scratch.local_lights_scratch.len()
+            && self.scratch.local_light_ring.remaining_windows() >= LOCAL_LIGHT_MAX_WINDOWS
+        {
+            let (lp_bytes, omni_bytes) = self.pack_local_light_blocks(frame, end, cam);
+            let staging = self.scratch.local_light_ring.staging_mut();
+            let Some(dir) = staging.push(&lp_bytes) else {
+                break;
+            };
+            let omni = match omni_bytes {
+                Some(bytes) => match staging.push(&bytes) {
+                    Some(window) => Some(window),
+                    None => break,
+                },
+                None => None,
+            };
+            windows.push((dir, omni));
+            end += 1;
+        }
+        self.scratch.local_light_windows = windows;
+        self.scratch.local_light_ring.upload(&self.gpu.ctx)?;
+        Ok(end)
+    }
+
+    /// Binds and draws one visible light. `windows` locate its blocks in the uploaded ring;
+    /// `None` means they were just mapped into `cb_dir_light` / `cb_omni_shadow`.
+    fn draw_local_light(
+        &self,
+        frame: &FrameInputs<'_>,
+        bank: &LightBankTargets,
+        idx: usize,
+        windows: Option<(CbWindow, Option<CbWindow>)>,
+        cache: &mut LocalLightBindCache,
+    ) {
+        let item = self.scratch.local_lights_scratch[idx];
+        let l = &self.scene_gpu.scene_lights[item.light_idx];
+        let shadow_entry = self.local_light_shadow(frame, item.light_idx);
+        let is_volume = item.vol_mesh != VolMeshKind::Quad;
+        let gobo_srv = self
+            .scene_gpu
+            .light_gobo_srvs
+            .get(item.light_idx)
+            .and_then(|g| g.clone());
+        let pipe = self.resolve_local_light_pipeline(
+            l,
+            is_volume,
+            frame.options.shadow.softness,
+            shadow_entry,
+            gobo_srv,
+        );
+        let use_shadow_cbs = pipe.use_shadow_cbs;
+        self.bind_local_light_state(bank, &item, pipe, cache);
+        if let Some((dir, omni)) = windows {
+            self.bind_local_light_windows(is_volume, dir, omni.filter(|_| use_shadow_cbs));
+        }
+        let idx_count = match item.vol_mesh {
+            VolMeshKind::Quad => 6,
+            VolMeshKind::Sphere => self.native.meshes.sphere_index_count,
+            VolMeshKind::Cone => self.native.meshes.cone_index_count,
+            VolMeshKind::Box => self.native.meshes.box_index_count,
+        };
+        // SAFETY: The matching volume VB, u16 IB, input layout, shaders, and CBs are bound.
+        unsafe {
+            self.gpu.ctx.DrawIndexed(idx_count, 0, 0);
+        }
+    }
+
+    /// Points the light-parameter slots (PS b2, VS b0 for volumes) and the omni-shadow slot
+    /// (PS b5) at this light's ring windows, over the whole-buffer bindings of
+    /// `bind_local_light_state`.
+    fn bind_local_light_windows(&self, is_volume: bool, dir: CbWindow, omni: Option<CbWindow>) {
+        let Some(ring) = self.scratch.local_light_ring.ring() else {
+            return;
+        };
+        let raws = [ring.buffer().as_raw()];
+        let ctx1 = ring.ctx1();
+        // SAFETY: The ring buffer is owned by `self.scratch` and outlives these calls; every
+        // window is 16-constant aligned and lies inside the uploaded ring allocation.
+        unsafe {
+            with_raw_com_slice::<ID3D11Buffer>(&raws, |bufs| {
+                ctx1.PSSetConstantBuffers1(
+                    2,
+                    1,
+                    Some(bufs.as_ptr()),
+                    Some(&dir.first),
+                    Some(&dir.count),
+                );
+                if is_volume {
+                    ctx1.VSSetConstantBuffers1(
+                        0,
+                        1,
+                        Some(bufs.as_ptr()),
+                        Some(&dir.first),
+                        Some(&dir.count),
+                    );
+                }
+                if let Some(omni) = omni {
+                    ctx1.PSSetConstantBuffers1(
+                        5,
+                        1,
+                        Some(bufs.as_ptr()),
+                        Some(&omni.first),
+                        Some(&omni.count),
+                    );
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn local_light_sort_key<'a>(
+    item: &PreparedLocalLight,
+    light: &'a SceneLight,
+    has_shadow: bool,
+    has_gobo: bool,
+) -> (
+    bool,
+    bool,
+    u8,
+    u8,
+    bool,
+    u8,
+    VolMeshKind,
+    Option<&'a str>,
+    usize,
+) {
+    // Same rule as `resolve_shadowed_light_pipeline`, so lights sharing an SRV layout sort together.
+    let noao = has_shadow && !light.ssao_omnishadows;
+    let hard_spot = light.shape == SceneLightShape::Spot && light.spot_cone_falloff_deg <= 1.0;
+    let depth_key = match item.depth_mode {
+        DepthSideMode::Front => 0u8,
+        DepthSideMode::Back => 1,
+        DepthSideMode::Quad => 2,
+    };
+    let gobo_key = has_gobo.then(|| light.texture_path.as_deref().unwrap_or(""));
+    (
+        noao,
+        has_shadow,
+        light.shape as u8,
+        light.falloff_type as u8,
+        hard_spot,
+        depth_key,
+        item.vol_mesh,
+        gobo_key,
+        item.light_idx,
+    )
+}
+
+fn local_light_entry_sort_key<'a>(
+    item: &PreparedLocalLight,
+    lights: &'a [SceneLight],
+    gobos: &[Option<ID3D11ShaderResourceView>],
+    omni: &crate::omni_shadow::OmniShadowBank,
+    omni_en: bool,
+) -> (
+    bool,
+    bool,
+    u8,
+    u8,
+    bool,
+    u8,
+    VolMeshKind,
+    Option<&'a str>,
+    usize,
+) {
+    let light = &lights[item.light_idx];
+    let has_shadow = omni_en && omni.get_for_light(item.light_idx).is_some();
+    let has_gobo = gobos.get(item.light_idx).is_some_and(Option::is_some);
+    local_light_sort_key(item, light, has_shadow, has_gobo)
 }

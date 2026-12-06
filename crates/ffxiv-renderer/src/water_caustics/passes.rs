@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 use crate::renderer::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 
+use super::targets::CausticsTargets;
 use super::{CausticsFrame, WaterCausticsPipeline};
 
 const COMP_STRIDE: u32 = 16;
@@ -22,8 +23,11 @@ impl WaterCausticsPipeline {
     where
         F: FnMut(&ID3D11DeviceContext, &ID3D11Buffer, Option<&ID3D11Buffer>) -> Result<usize>,
     {
-        let hw = self.targets.half_w as f32;
-        let hh = self.targets.half_h as f32;
+        let Some(t) = self.targets.as_ref() else {
+            return Ok(0);
+        };
+        let hw = t.half_w as f32;
+        let hh = t.half_h as f32;
         let inv_hw = 1.0 / hw;
         let inv_hh = 1.0 / hh;
         let refl_param = [inv_hw, inv_hh, 0.5 * inv_hw, 0.5 * inv_hh];
@@ -47,17 +51,18 @@ impl WaterCausticsPipeline {
         };
 
         let mut total_draws = 0usize;
-        total_draws += self.downsample_half_depth(ctx, &frame, &half_vp);
-        total_draws += self.draw_caustic_volume(ctx, &frame, draw_prism_geometry)?;
-        total_draws += self.project_caustics(ctx, &frame);
-        total_draws += self.run_blur_passes(ctx, &frame);
-        total_draws += self.run_composite_pass(ctx, &frame, &full_vp);
+        total_draws += self.downsample_half_depth(ctx, t, &frame, &half_vp);
+        total_draws += self.draw_caustic_volume(ctx, t, &frame, draw_prism_geometry)?;
+        total_draws += self.project_caustics(ctx, t, &frame);
+        total_draws += self.run_blur_passes(ctx, t, &frame);
+        total_draws += self.run_composite_pass(ctx, t, &frame, &full_vp);
         Ok(total_draws)
     }
 
     fn downsample_half_depth(
         &self,
         ctx: &ID3D11DeviceContext,
+        t: &CausticsTargets,
         frame: &CausticsFrame<'_>,
         half_vp: &D3D11_VIEWPORT,
     ) -> usize {
@@ -66,20 +71,20 @@ impl WaterCausticsPipeline {
         // SAFETY: Clears half-res targets and binds valid full-screen composite VB/layout, shaders, CB, and depth SRV for the draw.
         unsafe {
             ctx.ClearDepthStencilView(
-                &self.targets.depth_dsv,
+                &t.depth_dsv,
                 D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0,
                 0.0,
                 0,
             );
-            ctx.ClearRenderTargetView(&self.targets.result_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.pos_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.work_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&t.result_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&t.pos_rtv, &[0.0; 4]);
+            ctx.ClearRenderTargetView(&t.work_rtv, &[0.0; 4]);
 
             ctx.RSSetViewports(Some(&[*half_vp]));
             ctx.RSSetState(frame.rs_cull_back);
             ctx.OMSetBlendState(frame.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
             ctx.OMSetDepthStencilState(&self.ds_depth_write_always, 0);
-            ctx.OMSetRenderTargets(None, Some(&self.targets.depth_dsv));
+            ctx.OMSetRenderTargets(None, Some(&t.depth_dsv));
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.IASetInputLayout(frame.comp_layout);
             ctx.IASetVertexBuffers(
@@ -103,6 +108,7 @@ impl WaterCausticsPipeline {
     fn draw_caustic_volume<F>(
         &self,
         ctx: &ID3D11DeviceContext,
+        t: &CausticsTargets,
         frame: &CausticsFrame<'_>,
         mut draw_prism_geometry: F,
     ) -> Result<usize>
@@ -117,7 +123,7 @@ impl WaterCausticsPipeline {
         unsafe {
             ctx.RSSetState(frame.rs_cull_none);
             ctx.OMSetDepthStencilState(&self.ds_stencil_prism, 0);
-            ctx.OMSetRenderTargets(None, Some(&self.targets.depth_dsv));
+            ctx.OMSetRenderTargets(None, Some(&t.depth_dsv));
             ctx.VSSetShader(&self.vs_prism, None);
             ctx.GSSetShader(&self.gs_stencil, None);
             ctx.PSSetShader(&self.ps_stencil, None);
@@ -131,13 +137,10 @@ impl WaterCausticsPipeline {
         // Pass 1b: Extruded water prism height & refractive tint into half-res MRT
         // SAFETY: Binds half-res MRT RTVs and DSV (PS SRVs remain unbound) with valid prism shaders and constant buffers for the draw callback.
         unsafe {
-            let rtvs = [
-                Some(self.targets.result_rtv.clone()),
-                Some(self.targets.pos_rtv.clone()),
-            ];
+            let rtvs = [Some(t.result_rtv.clone()), Some(t.pos_rtv.clone())];
             ctx.RSSetState(&self.rs_cw_cull_front);
             ctx.OMSetDepthStencilState(&self.ds_stencil_test, 0);
-            ctx.OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+            ctx.OMSetRenderTargets(Some(&rtvs), Some(&t.depth_dsv));
             ctx.VSSetShader(&self.vs_prism, None);
             ctx.GSSetShader(&self.gs_height, None);
             ctx.PSSetShader(&self.ps_height, None);
@@ -159,16 +162,18 @@ impl WaterCausticsPipeline {
         Ok(draws)
     }
 
-    fn project_caustics(&self, ctx: &ID3D11DeviceContext, frame: &CausticsFrame<'_>) -> usize {
+    fn project_caustics(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        t: &CausticsTargets,
+        frame: &CausticsFrame<'_>,
+    ) -> usize {
         // Pass 2: Project 3D caustics texture within stenciled prism pixels
         // SAFETY: `result_srv` and `pos_srv` are detached from OM (`work_rtv` is bound instead) and `depth_dsv` is read-only under `ds_stencil_test`.
         unsafe {
             ctx.RSSetState(frame.rs_cull_back);
             ctx.OMSetDepthStencilState(&self.ds_stencil_test, 0);
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.work_rtv.clone())]),
-                Some(&self.targets.depth_dsv),
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(t.work_rtv.clone())]), Some(&t.depth_dsv));
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.IASetInputLayout(frame.comp_layout);
             ctx.IASetVertexBuffers(
@@ -188,8 +193,8 @@ impl WaterCausticsPipeline {
                 Some(frame.caustics_3d_srv.clone()),
                 Some(frame.view_pos_srv.clone()),
                 Some(frame.gbuf0_srv.clone()),
-                Some(self.targets.result_srv.clone()),
-                Some(self.targets.pos_srv.clone()),
+                Some(t.result_srv.clone()),
+                Some(t.pos_srv.clone()),
             ];
             let samps = [
                 Some(frame.linear_wrap.clone()),
@@ -205,13 +210,18 @@ impl WaterCausticsPipeline {
         1
     }
 
-    fn run_blur_passes(&self, ctx: &ID3D11DeviceContext, frame: &CausticsFrame<'_>) -> usize {
+    fn run_blur_passes(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        t: &CausticsTargets,
+        frame: &CausticsFrame<'_>,
+    ) -> usize {
         // Pass 3: 5-tap half-res caustics blur
         unbind_ps_srvs(ctx);
         // SAFETY: `work_srv` is detached from OM (`blur_rtv` is bound instead) and `ds_disabled` disables depth/stencil access.
         unsafe {
             ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.blur_rtv.clone())]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(t.blur_rtv.clone())]), None);
             ctx.VSSetShader(&self.vs_render, None);
             ctx.PSSetShader(&self.ps_blur, None);
             ctx.PSSetConstantBuffers(
@@ -221,7 +231,7 @@ impl WaterCausticsPipeline {
                     Some(self.cb_refl_param.clone()),
                 ]),
             );
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.work_srv.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(t.work_srv.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(frame.linear_clamp.clone())]));
             ctx.Draw(3, 0);
         }
@@ -231,6 +241,7 @@ impl WaterCausticsPipeline {
     fn run_composite_pass(
         &self,
         ctx: &ID3D11DeviceContext,
+        t: &CausticsTargets,
         frame: &CausticsFrame<'_>,
         full_vp: &D3D11_VIEWPORT,
     ) -> usize {
@@ -246,7 +257,7 @@ impl WaterCausticsPipeline {
             ctx.PSSetShader(&self.ps_add, None);
             ctx.VSSetConstantBuffers(1, Some(&[Some(self.cb_refl_param.clone())]));
             ctx.PSSetConstantBuffers(1, Some(&[Some(frame.cb_water.clone())]));
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.blur_srv.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(t.blur_srv.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(frame.linear_clamp.clone())]));
             ctx.Draw(3, 0);
 

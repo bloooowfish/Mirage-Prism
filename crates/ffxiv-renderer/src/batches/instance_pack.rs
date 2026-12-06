@@ -4,14 +4,23 @@ use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb};
 use crate::renderer::types::{BatchInstance, PreparedBatch, encode_instance_sky_vis};
 
-pub(super) fn instance_dither_alpha(cam_pos: Vec3, inst: &BatchInstance) -> f32 {
-    if inst.clip_distance >= 1.0 {
-        let dist = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max).sqrt();
-        let fade_band = (inst.clip_distance * 0.15).clamp(0.5, 3.0);
-        ((inst.clip_distance - dist) / fade_band).clamp(0.01, 1.0)
+pub(crate) fn instance_dither_alpha_from_d2(d2: f32, clip_distance: f32) -> f32 {
+    if clip_distance >= 1.0 {
+        let dist = d2.sqrt();
+        let fade_band = (clip_distance * 0.15).clamp(0.5, 3.0);
+        ((clip_distance - dist) / fade_band).clamp(0.01, 1.0)
     } else {
         1.0
     }
+}
+
+pub(super) fn instance_dither_alpha(cam_pos: Vec3, inst: &BatchInstance) -> f32 {
+    let d2 = if inst.clip_distance >= 1.0 {
+        dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max)
+    } else {
+        0.0
+    };
+    instance_dither_alpha_from_d2(d2, inst.clip_distance)
 }
 
 #[derive(Clone, Copy)]

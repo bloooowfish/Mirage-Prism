@@ -1,10 +1,12 @@
 mod animation;
 mod context;
 pub mod hook;
+pub mod manifest;
 mod objects;
+pub mod prefetch;
 mod shared_group;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
@@ -25,6 +27,7 @@ use crate::assets::env::{WeatherCatalog, ZoneEnvironment};
 use crate::assets::light_clip::LightClipTable;
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path};
+use crate::scene::build_profile::{SceneBuildProfile, SceneLeafTimings};
 use crate::scene::character::spec::CharacterSpawnSpec;
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::lighting::extract_light_post_color_flags;
@@ -116,6 +119,8 @@ pub struct SceneBuilder<'a> {
     missing_placeholder_bounds: HashMap<OwnerTag, (Vec3, Vec3)>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: MetaCacheRef<'a>,
+    /// Model paths whose read failed in this build (`ensure_mdl_meta` negative cache).
+    missing_mdl_paths: HashSet<String>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
     procedural_models: HashMap<String, RawMdl>,
     sgb_cache: HashMap<(String, u8, Option<u32>, bool), CachedSgb>,
@@ -124,12 +129,17 @@ pub struct SceneBuilder<'a> {
     pub shell_collision: ShellCollisionData,
     invisible_bg_parts: usize,
     pub light_clips: LightClipsRef<'a>,
+    /// Stages recorded by the caller (estate/input builders); `finish` appends its own stage.
+    pub build_profile: SceneBuildProfile,
+    leaf_timings: SceneLeafTimings,
 }
 
 impl<'a> SceneBuilder<'a> {
     pub fn new(assets: &'a mut GameAssets) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -147,6 +157,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -164,6 +175,8 @@ impl<'a> SceneBuilder<'a> {
     ) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -181,6 +194,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -199,6 +213,8 @@ impl<'a> SceneBuilder<'a> {
     ) -> Self {
         Self {
             started: Instant::now(),
+            build_profile: SceneBuildProfile::default(),
+            leaf_timings: SceneLeafTimings::default(),
             skipped_groups: 0,
             missing_models: 0,
             missing_items: 0,
@@ -216,6 +232,7 @@ impl<'a> SceneBuilder<'a> {
             missing_placeholder_bounds: HashMap::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            missing_mdl_paths: HashSet::new(),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
@@ -295,6 +312,7 @@ impl<'a> SceneBuilder<'a> {
         env: ZoneEnvironment,
         summary: String,
     ) -> Scene {
+        let finish_started = Instant::now();
         let (bounds_min, bounds_max) = if self.bounds_min.x.is_finite() {
             (self.bounds_min, self.bounds_max)
         } else {
@@ -302,55 +320,20 @@ impl<'a> SceneBuilder<'a> {
         };
         let scene_diag = (bounds_max - bounds_min).length();
         let weather_catalog = WeatherCatalog::from_env_and_names(&env, &self.assets.weather_names);
-        let mut unique_mdls = BTreeSet::new();
-        let mut batch_flags: BTreeMap<(String, String, usize), [bool; 3]> = BTreeMap::new();
-        for item in &self.draw_items {
-            if !self.procedural_models.contains_key(&item.mdl_path) {
-                unique_mdls.insert(item.mdl_path.clone());
-            }
-            let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
-                continue;
-            };
-            let meta = self.mdl_meta_cache.as_ref().get(&item.mdl_path);
-            let item_any_clip = item.clip_distance >= 1.0;
-            let item_bounded_dither = item_any_clip && {
-                let fade_band = (item.clip_distance * 0.15).clamp(0.5, 3.0);
-                item.clip_distance - fade_band <= scene_diag + 4.0
-            };
-            let item_movable = !item.anim_chain.is_empty();
-            for (mi, &mat_idx) in mesh_mats.iter().enumerate() {
-                let slot = usize::from(mat_idx);
-                let resolved = item
-                    .material_overrides
-                    .get(&slot)
-                    .or_else(|| meta.and_then(|m| m.material_paths.get(slot)));
-                let Some(mtrl_path) = resolved else {
-                    continue;
-                };
-                if mtrl_path.is_empty() {
-                    continue;
-                }
-                let entry = batch_flags
-                    .entry((mtrl_path.clone(), item.mdl_path.clone(), mi))
-                    .or_insert([false; 3]);
-                entry[0] |= item_any_clip;
-                entry[1] |= item_bounded_dither;
-                entry[2] |= item_movable;
-            }
-        }
-        let mut unique_mtrl_variants = BTreeSet::new();
-        for ((mtrl_path, _, _), [any_clip, bounded_dither, movable]) in batch_flags {
-            unique_mtrl_variants.insert(crate::SceneMtrlManifestEntry {
-                path: mtrl_path,
-                any_clip,
-                bounded_dither,
-                movable,
-            });
-        }
-        let prefetch_manifest = crate::ScenePrefetchManifest {
-            mdls: unique_mdls.into_iter().collect(),
-            mtrls: unique_mtrl_variants.into_iter().collect(),
-        };
+        let prefetch_manifest = manifest::build_prefetch_manifest(
+            self.draw_items.iter().map(|item| manifest::ManifestItem {
+                mdl_path: &item.mdl_path,
+                material_overrides: &item.material_overrides,
+                clip_distance: item.clip_distance,
+                movable: !item.anim_chain.is_empty(),
+            }),
+            manifest::ManifestSources {
+                mesh_materials: &self.mdl_mesh_materials,
+                meta: self.mdl_meta_cache.as_ref(),
+            },
+            |path| self.procedural_models.contains_key(path),
+            scene_diag,
+        );
         self.report_omissions();
         tracing::info!(target: "mirage_prism::scene",
             territory = territory_id, objects = self.owner_worlds.len(),
@@ -359,6 +342,11 @@ impl<'a> SceneBuilder<'a> {
             "Scene build completed");
         let mut shell_collision = self.shell_collision;
         shell_collision.refresh_bounds();
+        let mut build_profile = self.build_profile;
+        build_profile.push(
+            "finish (manifest+collision)",
+            finish_started.elapsed().as_secs_f64() * 1000.0,
+        );
         Scene {
             draw_items: self.draw_items,
             characters: self.characters,
@@ -384,6 +372,7 @@ impl<'a> SceneBuilder<'a> {
             mdl_meta_cache: self.mdl_meta_cache.into_owned(),
             procedural_models: self.procedural_models,
             prefetch_manifest,
+            build_profile,
         }
     }
 
@@ -444,7 +433,7 @@ impl<'a> SceneBuilder<'a> {
         tag: &str,
     ) -> Result<()> {
         let mdl_path = normalize_path(mdl_path);
-        if self.ensure_mdl_meta(&mdl_path)?.is_none() {
+        if !self.ensure_mdl_meta(&mdl_path)? {
             return Ok(());
         }
         self.draw_items.push(DrawItem {
@@ -491,8 +480,20 @@ impl<'a> SceneBuilder<'a> {
         effect_layout: crate::scene::capture_room::EffectLayout,
         hook: &mut dyn SgbBuildHook,
     ) -> Result<()> {
-        let post_color_flags = extract_light_post_color_flags(lgb_bytes);
-        let sg_overrides = extract_shared_group_overrides(lgb_bytes);
+        let chunk_layers: Vec<&[Layer]> = lgb.chunks.iter().map(|c| c.layers.as_slice()).collect();
+        // The two raw-byte scans only read `lgb_bytes`; run them beside the model prefetch.
+        let (post_color_flags, sg_overrides) = std::thread::scope(|scope| {
+            let scans = scope.spawn(|| {
+                (
+                    extract_light_post_color_flags(lgb_bytes),
+                    extract_shared_group_overrides(lgb_bytes),
+                )
+            });
+            self.prefetch_layer_trees(&chunk_layers);
+            scans
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
         let mut client_paths = ClientPathCollection::default();
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
@@ -637,6 +638,7 @@ impl<'a> SceneBuilder<'a> {
             placed_root,
         );
         if !self.sgb_cache.contains_key(&cache_key) {
+            let sgb_started = Instant::now();
             let bytes = self
                 .assets
                 .read_bytes(&sgb_path)
@@ -666,6 +668,7 @@ impl<'a> SceneBuilder<'a> {
                     member_overrides,
                 },
             );
+            self.leaf_timings.sgb.add_since(sgb_started);
         }
 
         // Remove briefly to satisfy borrow checker while recursing
@@ -742,10 +745,43 @@ impl<'a> SceneBuilder<'a> {
         res
     }
 
-    fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
-        if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
-            return Ok(Some(m.clone()));
+    /// Cumulative leaf asset-load timings (snapshot before/after a stage and `delta` them).
+    #[must_use]
+    pub fn leaf_timings(&self) -> SceneLeafTimings {
+        self.leaf_timings
+    }
+
+    fn load_pcb_timed(
+        &mut self,
+        path: &str,
+    ) -> Option<std::sync::Arc<crate::assets::pcb::PcbMesh>> {
+        let started = Instant::now();
+        let pcb = self.assets.load_pcb(path);
+        self.leaf_timings.pcb.add_since(started);
+        pcb
+    }
+
+    /// Loads the model meta of `mdl_path` into the cache if needed; `false` when the model
+    /// cannot be read. Callers borrow the cached meta instead of cloning its material paths
+    /// for each of the tens of thousands of outdoor instances.
+    fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<bool> {
+        if self.mdl_meta_cache.as_ref().contains_key(mdl_path) {
+            return Ok(true);
         }
+        // Outdoor layers reference a few absent models thousands of times; remember the misses.
+        if self.missing_mdl_paths.contains(mdl_path) {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        let meta = self.load_mdl_meta_uncached(mdl_path);
+        self.leaf_timings.mdl_meta.add_since(started);
+        if matches!(meta, Ok(None)) {
+            self.missing_mdl_paths.insert(mdl_path.to_string());
+        }
+        meta.map(|m| m.is_some())
+    }
+
+    fn load_mdl_meta_uncached(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
         let Some(bytes) = self.assets.read_and_stage_mdl(mdl_path) else {
             return Ok(None);
         };

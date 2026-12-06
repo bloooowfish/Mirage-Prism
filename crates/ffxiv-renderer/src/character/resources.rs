@@ -33,7 +33,6 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 
-use crate::assets::GameAssets;
 use crate::assets::anim::pap::PapFile;
 use crate::assets::anim::plt::{PAPLOADTABLE_PATH, PapLoadTable};
 use crate::assets::anim::sklb::SkeletonAsset;
@@ -44,6 +43,7 @@ use crate::assets::chara::stm::StmFile;
 use crate::assets::mdl::{RawMdl, RawMesh, RawSubmesh};
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};
 use crate::assets::tex::RawTex;
+use crate::assets::{FastSqPack, GameAssets, SqPackReaderPool, global_worker_pool};
 use crate::renderer::character::shadow::CharaShadowShaders;
 use crate::renderer::d3d_helpers::create_dynamic_cb;
 use crate::renderer::gpu_cache::{
@@ -114,6 +114,9 @@ pub(super) struct CharaSystemResources {
     pub(super) models: HashMap<String, CharaGpuModel>,
     paps: HashMap<String, Option<Arc<PapFile>>>,
     textures: HashMap<String, ID3D11ShaderResourceView>,
+    /// Texture bytes read ahead by `prefetch_actor_assets`, keyed like `textures` and consumed by
+    /// `get_or_load_texture`; cleared once the actor is built.
+    staged_textures: HashMap<String, Vec<u8>>,
     aniso_samplers: HashMap<(u8, u8), ID3D11SamplerState>,
     point_samplers: HashMap<(u8, u8), ID3D11SamplerState>,
 }
@@ -215,6 +218,19 @@ fn create_2d_array_tex_from_bytes(
         )?;
     }
     srv.context("CreateShaderResourceView (chara array) returned null")
+}
+
+/// Cache/read keys for a material texture, in the order `get_or_load_texture` resolves them:
+/// the DX11 `--` variant (texture flag `0x8000`) first, then the path as written.
+pub(super) fn texture_resolution_order(tex_path: &str, tex_flags: u16) -> Vec<String> {
+    let mut keys = Vec::with_capacity(2);
+    if let Some(prefixed) = dx11_prefixed_texture_path(tex_path, tex_flags) {
+        keys.push(prefixed);
+    }
+    if keys.first().is_none_or(|k| k != tex_path) {
+        keys.push(tex_path.to_string());
+    }
+    keys
 }
 
 fn create_2d_tex_srv_from_bytes(
@@ -504,12 +520,12 @@ fn create_point_sampler(
 
 fn load_array_or_fallback(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
+    bytes: Option<&[u8]>,
     path: &str,
     fallback_bgra: [u8; 4],
 ) -> Result<ID3D11ShaderResourceView> {
-    if let Some(bytes) = assets.try_read_uncached(path)
-        && let Ok(srv) = create_2d_array_tex_from_bytes(device, path, &bytes)
+    if let Some(bytes) = bytes
+        && let Ok(srv) = create_2d_array_tex_from_bytes(device, path, bytes)
     {
         return Ok(srv);
     }
@@ -555,19 +571,98 @@ fn load_array_or_fallback(
     srv.context("fallback array srv null")
 }
 
+const SYSTEM_TEXTURE_PATHS: [&str; 4] = [
+    TILE_ORB_ARRAY_PATH,
+    TILE_NORM_ARRAY_PATH,
+    SPHERE_D_ARRAY_PATH,
+    TRANSPARENT_TEX_PATH,
+];
+
+/// Reads the shared character texture arrays and `transparent.tex` in parallel.
+fn read_system_textures(fast: &Arc<FastSqPack>) -> [Option<Vec<u8>>; 4] {
+    let tasks: Vec<_> = SYSTEM_TEXTURE_PATHS
+        .iter()
+        .map(|&path| {
+            let fast = Arc::clone(fast);
+            move |pool: &mut SqPackReaderPool| fast.read_with_pool(path, pool).ok()
+        })
+        .collect();
+    let mut out = global_worker_pool().run_all(tasks).into_iter();
+    std::array::from_fn(|_| out.next().flatten())
+}
+
+/// Parsed character lookup tables read through the (raw-cached) `GameAssets` path.
+struct CharaTables {
+    cmp: Option<HumanCmp>,
+    stm_gud: Option<StmFile>,
+    stm_legacy: Option<StmFile>,
+    plt: Option<PapLoadTable>,
+    est_tables: CharaAssemblyTables,
+}
+
+impl CharaTables {
+    fn load(assets: &mut GameAssets) -> Self {
+        Self {
+            cmp: assets
+                .try_read_bytes(HUMAN_CMP_PATH)
+                .and_then(|b| HumanCmp::parse(&b).ok()),
+            stm_gud: assets
+                .try_read_bytes(STM_GUD_PATH)
+                .and_then(|b| StmFile::parse(&b).ok()),
+            stm_legacy: assets
+                .try_read_bytes(STM_LEGACY_PATH)
+                .and_then(|b| StmFile::parse(&b).ok()),
+            plt: assets
+                .try_read_bytes(PAPLOADTABLE_PATH)
+                .and_then(|b| PapLoadTable::parse(&b).ok()),
+            est_tables: CharaAssemblyTables::load(assets),
+        }
+    }
+}
+
 impl CharaSystemResources {
     pub(super) fn new(device: &ID3D11Device, assets: &mut GameAssets) -> Result<Self> {
-        let tile_orb_array =
-            load_array_or_fallback(device, assets, TILE_ORB_ARRAY_PATH, [255, 128, 255, 255])?;
-        let tile_norm_array =
-            load_array_or_fallback(device, assets, TILE_NORM_ARRAY_PATH, [255, 128, 128, 255])?;
-        let sphere_d_array =
-            load_array_or_fallback(device, assets, SPHERE_D_ARRAY_PATH, [0, 0, 0, 255])?;
-        let transparent_tex = assets
-            .try_read_uncached(TRANSPARENT_TEX_PATH)
+        // The four system textures are read on the worker pool while this thread reads the
+        // raw-cached tables (`human.cmp`, staining templates, `paploadtable`) and EST/EQDP data.
+        let fast = assets.fast_sqpack();
+        let (system_tex, tables) = std::thread::scope(|scope| {
+            let textures = scope.spawn(|| read_system_textures(&fast));
+            let tables = CharaTables::load(assets);
+            let textures = textures
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (textures, tables)
+        });
+        let [orb_bytes, norm_bytes, sphere_bytes, transparent_bytes] = system_tex;
+        let tile_orb_array = load_array_or_fallback(
+            device,
+            orb_bytes.as_deref(),
+            TILE_ORB_ARRAY_PATH,
+            [255, 128, 255, 255],
+        )?;
+        let tile_norm_array = load_array_or_fallback(
+            device,
+            norm_bytes.as_deref(),
+            TILE_NORM_ARRAY_PATH,
+            [255, 128, 128, 255],
+        )?;
+        let sphere_d_array = load_array_or_fallback(
+            device,
+            sphere_bytes.as_deref(),
+            SPHERE_D_ARRAY_PATH,
+            [0, 0, 0, 255],
+        )?;
+        let transparent_tex = transparent_bytes
             .and_then(|b| create_2d_tex_srv_from_bytes(device, TRANSPARENT_TEX_PATH, &b).ok())
             .flatten()
             .unwrap_or(create_1x1_bgra_srv(device, [0, 0, 0, 0])?);
+        let CharaTables {
+            cmp,
+            stm_gud,
+            stm_legacy,
+            plt,
+            est_tables,
+        } = tables;
 
         let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
         let black_2d_srv = create_1x1_bgra_srv(device, [0, 0, 0, 255])?;
@@ -578,20 +673,6 @@ impl CharaSystemResources {
 
         let (joint_buf_curr, joint_srv_curr) = create_dynamic_joint_buffer(device)?;
         let (joint_buf_prev, joint_srv_prev) = create_dynamic_joint_buffer(device)?;
-
-        let cmp = assets
-            .try_read_bytes(HUMAN_CMP_PATH)
-            .and_then(|b| HumanCmp::parse(&b).ok());
-        let stm_gud = assets
-            .try_read_bytes(STM_GUD_PATH)
-            .and_then(|b| StmFile::parse(&b).ok());
-        let stm_legacy = assets
-            .try_read_bytes(STM_LEGACY_PATH)
-            .and_then(|b| StmFile::parse(&b).ok());
-        let plt = assets
-            .try_read_bytes(PAPLOADTABLE_PATH)
-            .and_then(|b| PapLoadTable::parse(&b).ok());
-        let est_tables = CharaAssemblyTables::load(assets);
 
         let cb_bind = windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER.0 as u32;
         let sphere_unrotate_ident: [[f32; 4]; 3] = [
@@ -643,6 +724,7 @@ impl CharaSystemResources {
             models: HashMap::new(),
             paps: HashMap::new(),
             textures: HashMap::new(),
+            staged_textures: HashMap::new(),
             aniso_samplers: HashMap::new(),
             point_samplers: HashMap::new(),
         })
@@ -703,22 +785,37 @@ impl CharaSystemResources {
         if tex_path.is_empty() {
             return Ok(None);
         }
-        let resolved_key = dx11_prefixed_texture_path(tex_path, tex_flags)
-            .filter(|prefixed| {
-                self.textures.contains_key(prefixed) || assets.try_read_uncached(prefixed).is_some()
-            })
-            .unwrap_or_else(|| tex_path.to_string());
-        if let Some(srv) = self.textures.get(&resolved_key) {
-            return Ok(Some((resolved_key, srv.clone())));
+        // The DX11 `--` variant wins when it is cached or readable; otherwise the plain path.
+        for key in texture_resolution_order(tex_path, tex_flags) {
+            if let Some(srv) = self.textures.get(&key) {
+                return Ok(Some((key, srv.clone())));
+            }
+            let bytes = match self.staged_textures.remove(&key) {
+                Some(bytes) => bytes,
+                None => match assets.try_read_uncached(&key) {
+                    Some(bytes) => bytes,
+                    None => continue,
+                },
+            };
+            let Some(srv) = create_2d_tex_srv_from_bytes(device, &key, &bytes)? else {
+                return Ok(None);
+            };
+            self.textures.insert(key.clone(), srv.clone());
+            return Ok(Some((key, srv)));
         }
-        let Some(bytes) = assets.try_read_uncached(&resolved_key) else {
-            return Ok(None);
-        };
-        let Some(srv) = create_2d_tex_srv_from_bytes(device, &resolved_key, &bytes)? else {
-            return Ok(None);
-        };
-        self.textures.insert(resolved_key.clone(), srv.clone());
-        Ok(Some((resolved_key, srv)))
+        Ok(None)
+    }
+
+    pub(super) fn has_texture(&self, key: &str) -> bool {
+        self.textures.contains_key(key)
+    }
+
+    pub(super) fn stage_texture(&mut self, key: String, bytes: Vec<u8>) {
+        self.staged_textures.entry(key).or_insert(bytes);
+    }
+
+    pub(super) fn clear_staged_textures(&mut self) {
+        self.staged_textures.clear();
     }
 
     pub(super) fn get_aniso_sampler(

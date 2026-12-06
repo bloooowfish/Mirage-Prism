@@ -9,7 +9,9 @@ use mirage_housing::editor::modes::EditTool;
 use mirage_housing::editor::transforms::{CoordSpace, SnapSettings};
 
 use super::icons::IconKind;
-use super::theme::{self, dropdown_label_button, dropdown_title_button, icon_button};
+use super::theme::{
+    self, attach_tip_lazy, dropdown_label_button, dropdown_title_button, icon_button,
+};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_AMBER, GLASS_BORDER, GLASS_DANGER,
     GLASS_MUTED, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, PresetCmd, SettingsCmd,
@@ -506,45 +508,56 @@ fn draw_history_buttons(
     let lang = state.prefs.ui_lang;
     let kb = &state.prefs.keybinds;
     let hist = &data.session.history;
-    let undo_prefix = lang.t("topbar.history.undo");
-    let undo_empty = kb.hint_suffix(ShortcutAction::Undo, lang.t("topbar.history.undo_empty"));
-    let redo_prefix = lang.t("topbar.history.redo");
-    let redo_empty = kb.hint_suffix(ShortcutAction::Redo, lang.t("topbar.history.redo_empty"));
-    let undo_tip = hist
-        .undo_label()
-        .map(|l| {
-            let localized = crate::i18n::localize_history_label(lang, l);
-            kb.hint_suffix(ShortcutAction::Undo, &format!("{undo_prefix}: {localized}"))
-        })
-        .unwrap_or(undo_empty);
-    let redo_tip = hist
-        .redo_label()
-        .map(|l| {
-            let localized = crate::i18n::localize_history_label(lang, l);
-            kb.hint_suffix(ShortcutAction::Redo, &format!("{redo_prefix}: {localized}"))
-        })
-        .unwrap_or(redo_empty);
+    // Tooltips are only built while hovered.
+    let undo_tip = || {
+        hist.undo_label().map_or_else(
+            || kb.hint_suffix(ShortcutAction::Undo, lang.t("topbar.history.undo_empty")),
+            |l| {
+                let localized = crate::i18n::localize_history_label(lang, l);
+                let prefix = lang.t("topbar.history.undo");
+                kb.hint_suffix(ShortcutAction::Undo, &format!("{prefix}: {localized}"))
+            },
+        )
+    };
+    let redo_tip = || {
+        hist.redo_label().map_or_else(
+            || kb.hint_suffix(ShortcutAction::Redo, lang.t("topbar.history.redo_empty")),
+            |l| {
+                let localized = crate::i18n::localize_history_label(lang, l);
+                let prefix = lang.t("topbar.history.redo");
+                kb.hint_suffix(ShortcutAction::Redo, &format!("{prefix}: {localized}"))
+            },
+        )
+    };
     let btn_h = (font_size_px + 6.0).round().clamp(22.0, 28.0);
     let btn_size = Vec2::new((btn_h + 2.0).clamp(24.0, 30.0), btn_h);
 
-    let undo_resp = icon_button(
-        ui,
-        IconKind::Undo,
-        btn_size,
-        GLASS_TEXT,
+    let undo_resp = attach_tip_lazy(
+        icon_button(
+            ui,
+            IconKind::Undo,
+            btn_size,
+            GLASS_TEXT,
+            hist.can_undo(),
+            "",
+        ),
         hist.can_undo(),
-        &undo_tip,
+        undo_tip,
     );
     if undo_resp.clicked() {
         commands.push(WorkspaceCmd::Undo.into());
     }
-    let redo_resp = icon_button(
-        ui,
-        IconKind::Redo,
-        btn_size,
-        GLASS_TEXT,
+    let redo_resp = attach_tip_lazy(
+        icon_button(
+            ui,
+            IconKind::Redo,
+            btn_size,
+            GLASS_TEXT,
+            hist.can_redo(),
+            "",
+        ),
         hist.can_redo(),
-        &redo_tip,
+        redo_tip,
     );
     if redo_resp.clicked() {
         commands.push(WorkspaceCmd::Redo.into());
@@ -917,31 +930,39 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
         GLASS_TEXT
     };
     let text = format!("{} / {}", status.used, status.limit);
-    let size_name = house_size_label(lang, data.session.document.shell.size);
-    let limit_str = status.limit.to_string();
-    let used_str = status.used.to_string();
-    let limit_key = match scope {
-        ZoneScope::Interior => "topbar.slots.interior_tip",
-        ZoneScope::Exterior => "topbar.slots.exterior_tip",
+    let scope_objects = data.session.document.scope_objects(scope);
+    let tip = || {
+        let size_name = house_size_label(lang, data.session.document.shell.size);
+        let limit_str = status.limit.to_string();
+        let used_str = status.used.to_string();
+        let limit_key = match scope {
+            ZoneScope::Interior => "topbar.slots.interior_tip",
+            ZoneScope::Exterior => "topbar.slots.exterior_tip",
+        };
+        let mut tip = lang.tf(
+            limit_key,
+            &[
+                ("size", size_name),
+                ("limit", &limit_str),
+                ("used", &used_str),
+            ],
+        );
+        if status.over_limit {
+            let over = status.used.saturating_sub(status.limit).to_string();
+            tip.push('\n');
+            tip.push_str(&lang.tf("topbar.slots.over_limit_warning", &[("over", &over)]));
+        }
+        let hidden_count = scope_objects.iter().filter(|o| o.hidden).count();
+        if hidden_count > 0 {
+            let hidden = hidden_count.to_string();
+            tip.push('\n');
+            tip.push_str(&lang.tf("topbar.slots.hidden_count", &[("count", &hidden)]));
+        }
+        tip
     };
-    let mut tip = lang.tf(
-        limit_key,
-        &[
-            ("size", size_name),
-            ("limit", &limit_str),
-            ("used", &used_str),
-        ],
+    attach_tip_lazy(
+        ui.label(RichText::new(text).small().strong().color(color)),
+        true,
+        tip,
     );
-    if status.over_limit {
-        let over = status.used.saturating_sub(status.limit).to_string();
-        tip.push('\n');
-        tip.push_str(&lang.tf("topbar.slots.over_limit_warning", &[("over", &over)]));
-    }
-    if status.hidden_count > 0 {
-        let hidden = status.hidden_count.to_string();
-        tip.push('\n');
-        tip.push_str(&lang.tf("topbar.slots.hidden_count", &[("count", &hidden)]));
-    }
-    ui.label(RichText::new(text).small().strong().color(color))
-        .on_hover_text(tip);
 }

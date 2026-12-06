@@ -9,6 +9,8 @@ pub mod native_apricot;
 mod prepare;
 mod shader;
 mod shapes;
+#[cfg(test)]
+pub(crate) use shapes::DescUv;
 pub mod sim;
 mod submit_legacy;
 mod submit_native;
@@ -26,7 +28,7 @@ pub(crate) use shapes::windmill_quadrants;
 use crate::assets::avfx::{ApricotRenderBucket, AvfxParticleDesc, ParsedAvfx};
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::vfx::eval::NativeModelDraw;
-use crate::renderer::vfx::material::eval_uv_point;
+use crate::renderer::vfx::material::UvSetEval;
 use crate::renderer::vfx::motion::to_int4_scaled;
 use crate::renderer::vfx::native_apricot::{
     ApricotPowderVertex, ApricotShapeVertex, NativeApricotShaders,
@@ -39,7 +41,7 @@ use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashMap;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11InputLayout, ID3D11PixelShader,
+    ID3D11Buffer, ID3D11DepthStencilState, ID3D11InputLayout, ID3D11PixelShader,
     ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 
@@ -242,7 +244,10 @@ struct VfxScratchBuffers {
     morph_vb: Option<(ID3D11Buffer, usize)>,
     morph_scratch: Vec<u8>,
     cb_cache: submit_native::VfxCbCache,
+    planned_draws: Vec<submit_native::PlannedDraw>,
     prepared_lights: Vec<submit_native::PreparedVfxLight>,
+    /// `prepared_lights` holds this frame's lights (reset by `prepare_decal_frame`).
+    lights_prepared: bool,
 }
 
 impl Default for VfxScratchBuffers {
@@ -260,7 +265,9 @@ impl Default for VfxScratchBuffers {
             morph_vb: None,
             morph_scratch: Vec::new(),
             cb_cache: submit_native::VfxCbCache::default(),
+            planned_draws: Vec::with_capacity(128),
             prepared_lights: Vec::with_capacity(32),
+            lights_prepared: false,
         }
     }
 }
@@ -281,16 +288,20 @@ pub struct VfxRenderer {
 }
 
 impl VfxRenderer {
-    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
-        self.native_apricot.resize(device, width, height)
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.native_apricot.resize(width, height);
     }
 
-    pub fn dof_mask_rtv(&self) -> &ID3D11RenderTargetView {
-        &self.native_apricot.dof_mask_rtv
+    pub fn ensure_dof_mask(&mut self) -> Result<()> {
+        self.native_apricot.ensure_dof_mask()
     }
 
-    pub fn dof_mask_srv(&self) -> &ID3D11ShaderResourceView {
-        &self.native_apricot.dof_mask_srv
+    pub fn dof_mask_rtv(&self) -> Option<&ID3D11RenderTargetView> {
+        self.native_apricot.dof_mask_rtv()
+    }
+
+    pub fn dof_mask_srv(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.native_apricot.dof_mask_srv()
     }
 
     pub fn update_animated_transforms(
@@ -397,6 +408,10 @@ impl VfxRenderer {
             }
             return;
         }
+        // Sleep flags are only read while stepping, so frames without a tick skip the scan.
+        if ticks == 0 {
+            return;
+        }
         let max_d2 = 72.0 * 72.0;
         let check_sleep = |visible: bool, origin: Vec3, from_fur: bool, is_chan: bool| {
             !visible
@@ -426,9 +441,6 @@ impl VfxRenderer {
                 && (!dd.is_chandelier || level_scale > 0.001)
                 && decal_particle::in_simulation_range(dd, elapsed_sec, camera_pos);
             dd.pool.set_sleeping(!awake);
-        }
-        if ticks == 0 {
-            return;
         }
         for _ in 0..ticks {
             for md in &mut self.scene_state.model_draws {

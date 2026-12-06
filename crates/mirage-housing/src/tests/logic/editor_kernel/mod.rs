@@ -4,6 +4,7 @@ mod helpers;
 mod history_atomic;
 mod ops_and_history;
 mod selection_and_groups;
+mod selection_cache;
 mod shell_and_export;
 mod transforms_and_snapping;
 

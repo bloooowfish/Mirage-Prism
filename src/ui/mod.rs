@@ -93,8 +93,13 @@ pub struct UiOverlay {
 
 impl UiOverlay {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
+        Self::new_for_lang(device, UiLanguage::Ko)
+    }
+
+    /// Builds the font atlas for `initial_lang` up front, so frame 0 does not rebuild it when the
+    /// saved UI language differs from the default.
+    pub fn new_for_lang(device: &ID3D11Device, initial_lang: UiLanguage) -> Result<Self> {
         let ctx = EguiContext::default();
-        let initial_lang = UiLanguage::Ko;
 
         configure_fonts_for_lang(&ctx, initial_lang);
         apply_editor_visuals(&ctx);

@@ -666,7 +666,7 @@
   "options.display.gamma_reset": "50 (표준)",
   "options.display.gamma_tip": "화면 밝기 감마 곡선 보정 (0~100, 표준값 50 = 1.00)",
   "options.display.limit_idle_fps": "1분간 조작이 없을 때 프레임 제한 (15 FPS)",
-  "options.display.limit_idle_fps_tip": "1분 동안 마우스·키보드 조작이 없으면 프레임을 15 FPS로 제한하고, 조작 시 즉시 복구합니다.",
+  "options.display.limit_idle_fps_tip": "1분 동안 마우스·키보드 조작이 없으면 프레임을 15 FPS로 제한합니다. 물·이펙트·움직이는 오브젝트 같은 배경 애니메이션만 재생 중이면 조작이 2초간 없을 때 30 FPS로 낮춥니다. 조작 시 즉시 복구합니다.",
   "options.display.limit_inactive_fps": "클라이언트 비활성 시 프레임 속도 제한 (15 FPS)",
   "options.display.limit_inactive_fps_tip": "다른 창을 조작할 때 프레임 속도를 15 FPS로 제한하여 부하를 줄입니다.",
   "options.display.resolution_presets": "해상도 선택 (창 모드)",

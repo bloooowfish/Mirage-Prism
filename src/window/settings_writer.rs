@@ -29,6 +29,13 @@ impl SettingsWriter {
         self.dirty_since.is_some()
     }
 
+    /// A background write of the last flushed snapshot failed: forget it and retry after 2 s.
+    pub(super) fn mark_write_failed(&mut self, now: Instant) {
+        self.saved = None;
+        self.dirty_since.get_or_insert(now);
+        self.retry_after = Some(now + Duration::from_secs(2));
+    }
+
     pub(crate) fn flush(
         &mut self,
         settings: &AppSettings,

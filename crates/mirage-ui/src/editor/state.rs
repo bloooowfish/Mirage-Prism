@@ -549,6 +549,8 @@ pub struct EditorUiState {
     pub fixtures: FixturesDrawerState,
     pub inspector: InspectorPanelState,
     pub ward_plots_cache: HashMap<HousingDistrict, Vec<WardPlotMeta>>,
+    /// Selection-derived data shared by the outliner rows and the multi-selection inspector.
+    pub selection_summary: mirage_housing::editor::selection_cache::SelectionSummaryCache,
 }
 
 impl Default for EditorUiState {
@@ -592,6 +594,7 @@ impl EditorUiState {
             fixtures: FixturesDrawerState::default(),
             inspector: InspectorPanelState::default(),
             ward_plots_cache: HashMap::new(),
+            selection_summary: Default::default(),
         }
     }
 

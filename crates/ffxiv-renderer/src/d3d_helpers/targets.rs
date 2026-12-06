@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_CPU_ACCESS_READ, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D,
-    D3D11_DSV_DIMENSION_TEXTURE2DARRAY, D3D11_RESOURCE_MISC_TEXTURECUBE,
+    D3D11_DSV_DIMENSION_TEXTURE2DARRAY, D3D11_DSV_READ_ONLY_DEPTH, D3D11_RESOURCE_MISC_TEXTURECUBE,
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING, ID3D11DepthStencilView,
     ID3D11Device, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
@@ -46,16 +46,22 @@ pub(crate) struct FrameTargets {
     pub hdr_copy_srv: ID3D11ShaderResourceView,
     pub present_tex: Option<ID3D11Texture2D>,
     pub present_rtv: ID3D11RenderTargetView,
-    pub staging_readback: ID3D11Texture2D,
+    /// CPU-readable copy of the present target, created by the first screenshot readback.
+    pub staging_readback: std::cell::OnceCell<ID3D11Texture2D>,
 }
 
+/// Water (Bank 1) G-buffer and lighting surfaces; cloning only adds COM references.
+#[derive(Clone)]
 pub(crate) struct Bank1Targets {
     pub gbuf_rtv: [ID3D11RenderTargetView; 4],
     pub gbuf_srv: [ID3D11ShaderResourceView; 4],
     pub depth_tex: ID3D11Texture2D,
     pub depth_dsv: ID3D11DepthStencilView,
-    pub depth_copy_tex: ID3D11Texture2D,
-    pub depth_copy_srv: ID3D11ShaderResourceView,
+    /// Read-only-depth view of `depth_tex` (stencil stays writable), bound while `depth_srv`
+    /// samples the same texture after the water G-buffer subpass.
+    pub depth_ro_dsv: ID3D11DepthStencilView,
+    /// Depth plane of `depth_tex` (`R24_UNORM_X8_TYPELESS`); no separate sampling copy is kept.
+    pub depth_srv: ID3D11ShaderResourceView,
     pub light_diff_rtv: ID3D11RenderTargetView,
     pub light_diff_srv: ID3D11ShaderResourceView,
     pub light_spec_rtv: ID3D11RenderTargetView,
@@ -292,6 +298,57 @@ fn create_depth_srv_copy(
     }
 }
 
+/// Depth texture usable both as a depth target and as a shader input.
+struct SampledDepth {
+    tex: ID3D11Texture2D,
+    dsv: ID3D11DepthStencilView,
+    ro_dsv: ID3D11DepthStencilView,
+    srv: ID3D11ShaderResourceView,
+}
+
+/// Create a `R24G8_TYPELESS` depth texture with a writable DSV, a read-only-depth DSV
+/// (`D3D11_DSV_READ_ONLY_DEPTH`) and a depth-plane SRV. Binding the read-only DSV together with
+/// the SRV is legal, which removes the full-texture copy a sampled depth otherwise needs.
+fn create_sampled_depth(device: &ID3D11Device, width: u32, height: u32) -> Result<SampledDepth> {
+    let desc = depth_texture_desc(
+        width,
+        height,
+        (D3D11_BIND_DEPTH_STENCIL.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+    );
+    let mut tex = None;
+    let mut dsv = None;
+    let mut ro_dsv = None;
+    let mut srv = None;
+    // SAFETY: The device borrows the local descriptors and initializes each output slot; every
+    // view targets the texture created first, whose typeless format admits both view formats.
+    unsafe {
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        let t = tex.ok_or_else(|| anyhow!("CreateTexture2D returned no depth texture"))?;
+        let mut dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
+            ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        dsv_desc.Anonymous.Texture2D.MipSlice = 0;
+        device.CreateDepthStencilView(&t, Some(&dsv_desc), Some(&mut dsv))?;
+        dsv_desc.Flags = D3D11_DSV_READ_ONLY_DEPTH.0 as u32;
+        device.CreateDepthStencilView(&t, Some(&dsv_desc), Some(&mut ro_dsv))?;
+        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        srv_desc.Anonymous.Texture2D.MipLevels = 1;
+        device.CreateShaderResourceView(&t, Some(&srv_desc), Some(&mut srv))?;
+        Ok(SampledDepth {
+            tex: t,
+            dsv: dsv.ok_or_else(|| anyhow!("CreateDepthStencilView returned no view"))?,
+            ro_dsv: ro_dsv.ok_or_else(|| anyhow!("CreateDepthStencilView returned no view"))?,
+            srv: srv.ok_or_else(|| anyhow!("CreateShaderResourceView returned no view"))?,
+        })
+    }
+}
+
 pub(crate) fn create_frame_targets(
     device: &ID3D11Device,
     swap_chain: Option<&IDXGISwapChain>,
@@ -364,27 +421,6 @@ pub(crate) fn create_frame_targets(
         (Some(pt), pr)
     };
 
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let mut staging_readback = None;
-    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before returning.
-    unsafe {
-        device.CreateTexture2D(&staging_desc, None, Some(&mut staging_readback))?;
-    }
-
     Ok(FrameTargets {
         width,
         height,
@@ -412,8 +448,38 @@ pub(crate) fn create_frame_targets(
         hdr_copy_srv: hdr_copy_srv.unwrap(),
         present_tex,
         present_rtv,
-        staging_readback: staging_readback.unwrap(),
+        staging_readback: std::cell::OnceCell::new(),
     })
+}
+
+/// Creates the RGBA8 staging texture used to read back a `width`×`height` present target.
+pub(crate) fn create_staging_readback(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D> {
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging_readback = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before returning.
+    unsafe {
+        device.CreateTexture2D(&staging_desc, None, Some(&mut staging_readback))?;
+    }
+
+    staging_readback.ok_or_else(|| anyhow!("CreateTexture2D returned no staging texture"))
 }
 
 pub(crate) fn create_bank1_targets(
@@ -426,8 +492,7 @@ pub(crate) fn create_bank1_targets(
     let (_, g2_r, g2_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
     let (_, g4_r, g4_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
 
-    let (depth_tex, depth_dsv) = create_depth_dsv(device, width, height)?;
-    let (depth_copy_tex, depth_copy_srv) = create_depth_srv_copy(device, width, height)?;
+    let depth = create_sampled_depth(device, width, height)?;
 
     let (_, light_diff_rtv, light_diff_srv) =
         create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
@@ -437,10 +502,10 @@ pub(crate) fn create_bank1_targets(
     Ok(Bank1Targets {
         gbuf_rtv: [g0_r, g1_r, g2_r, g4_r],
         gbuf_srv: [g0_s, g1_s, g2_s, g4_s],
-        depth_tex,
-        depth_dsv,
-        depth_copy_tex,
-        depth_copy_srv,
+        depth_tex: depth.tex,
+        depth_dsv: depth.dsv,
+        depth_ro_dsv: depth.ro_dsv,
+        depth_srv: depth.srv,
         light_diff_rtv,
         light_diff_srv,
         light_spec_rtv,

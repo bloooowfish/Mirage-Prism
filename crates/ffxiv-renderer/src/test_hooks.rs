@@ -44,7 +44,7 @@ impl Renderer {
 
     pub fn step_animated_effects_for_test(&mut self, time: f32, options: RenderOptions) {
         self.scene_gpu
-            .update_animated_instances(time, false, options);
+            .update_animated_instances(time, false, options, &mut self.scratch.anim);
         self.vfx.update_animated_transforms(time, 12.0, true);
     }
 

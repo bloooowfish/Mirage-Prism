@@ -70,16 +70,12 @@ pub struct WaterCausticsPipeline {
     rs_cw_cull_front: ID3D11RasterizerState,
     bs_add_rgb: ID3D11BlendState,
 
-    targets: CausticsTargets,
+    /// Half-resolution work targets, created on the first frame that draws water caustics.
+    targets: Option<CausticsTargets>,
 }
 
 impl WaterCausticsPipeline {
-    pub fn new(
-        device: &ID3D11Device,
-        assets: &mut GameAssets,
-        width: u32,
-        height: u32,
-    ) -> Result<Self> {
+    pub fn new(device: &ID3D11Device, assets: &mut GameAssets) -> Result<Self> {
         let shpk_bytes = assets
             .read_bytes("shader/sm5/shpk/watercaustics.shpk")
             .context("Reading watercaustics.shpk")?;
@@ -164,8 +160,6 @@ impl WaterCausticsPipeline {
             },
         )?;
 
-        let targets = CausticsTargets::new(device, width, height)?;
-
         Ok(Self {
             prism_vs_bc,
             vs_prism,
@@ -188,7 +182,7 @@ impl WaterCausticsPipeline {
             ds_disabled,
             rs_cw_cull_front,
             bs_add_rgb,
-            targets,
+            targets: None,
         })
     }
 
@@ -196,14 +190,33 @@ impl WaterCausticsPipeline {
         &self.prism_vs_bc
     }
 
-    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+    /// Creates (or resizes) the half-resolution targets before a caustics frame.
+    pub fn ensure_targets(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
         let hw = (width / 2).max(1);
         let hh = (height / 2).max(1);
-        if self.targets.half_w == hw && self.targets.half_h == hh {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.half_w == hw && t.half_h == hh)
+        {
             return Ok(());
         }
-        self.targets = CausticsTargets::new(device, width, height)?;
+        self.targets = None;
+        self.targets = Some(CausticsTargets::new(device, width, height)?);
         Ok(())
+    }
+
+    /// Drops stale targets; the next caustics frame recreates them at the new size.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let hw = (width / 2).max(1);
+        let hh = (height / 2).max(1);
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.half_w != hw || t.half_h != hh)
+        {
+            self.targets = None;
+        }
     }
 }
 

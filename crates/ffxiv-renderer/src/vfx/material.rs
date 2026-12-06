@@ -141,26 +141,38 @@ pub(super) fn eval_fx_params(
     }
 }
 
-pub(super) fn eval_uv_point(
-    uv_sets: &[AvfxUvSet],
-    idx: usize,
-    frame: f32,
-    du: f32,
-    dv: f32,
-) -> [f32; 2] {
-    let Some(uv) = uv_sets.get(idx) else {
-        return [du + 0.5, dv + 0.5];
-    };
-    let sx = uv.scale_x.eval(frame, 1.0);
-    let sy = uv.scale_y.eval(frame, 1.0);
-    let ox = uv.scroll_x.eval(frame, 0.0);
-    let oy = uv.scroll_y.eval(frame, 0.0);
-    let rot = uv.rot.eval(frame, 0.0);
-    let (sin_r, cos_r) = rot.sin_cos();
-    let x = du * sx;
-    let y = dv * sy;
-    [
-        cos_r * x - sin_r * y + 0.5 + ox,
-        sin_r * x + cos_r * y + 0.5 + oy,
-    ]
+/// Curve values of one UV set at one frame. Quads evaluate them once and map every corner
+/// offset with [`UvSetEval::apply`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct UvSetEval {
+    /// `(scale_x, scale_y, scroll_x, scroll_y, sin, cos)`; `None` when the set is missing.
+    params: Option<[f32; 6]>,
+}
+
+impl UvSetEval {
+    pub(super) fn new(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> Self {
+        let params = uv_sets.get(idx).map(|uv| {
+            let sx = uv.scale_x.eval(frame, 1.0);
+            let sy = uv.scale_y.eval(frame, 1.0);
+            let ox = uv.scroll_x.eval(frame, 0.0);
+            let oy = uv.scroll_y.eval(frame, 0.0);
+            let rot = uv.rot.eval(frame, 0.0);
+            let (sin_r, cos_r) = rot.sin_cos();
+            [sx, sy, ox, oy, sin_r, cos_r]
+        });
+        Self { params }
+    }
+
+    /// UV of the corner offset `(du, dv)` (each in `-0.5..=0.5`).
+    pub(super) fn apply(&self, du: f32, dv: f32) -> [f32; 2] {
+        let Some([sx, sy, ox, oy, sin_r, cos_r]) = self.params else {
+            return [du + 0.5, dv + 0.5];
+        };
+        let x = du * sx;
+        let y = dv * sy;
+        [
+            cos_r * x - sin_r * y + 0.5 + ox,
+            sin_r * x + cos_r * y + 0.5 + oy,
+        ]
+    }
 }

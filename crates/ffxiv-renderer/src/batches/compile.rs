@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use anyhow::Result;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
-use crate::renderer::d3d_helpers::dxbc_ps_uses_discard;
+use crate::renderer::d3d_helpers::dxbc_ps_discard_count;
 use crate::renderer::dynamic_scene::handles::recompute_batch_bounds;
-use crate::renderer::gpu_cache::{CbRole, GpuMaterial, GpuModel, MaterialPassBinding};
+use crate::renderer::gpu_cache::{CbRole, GpuMaterial, GpuModel, MaterialPassBinding, SysTexRole};
 use crate::renderer::omni_shadow::local_shadow_two_sided;
 use crate::renderer::shaders::ShaderCache;
-use crate::renderer::types::{BatchInstance, PreparedBatch, PreparedSubPass};
+use crate::renderer::types::{BatchInstance, DiscardMode, PreparedBatch, PreparedSubPass};
 
 pub(crate) struct PreparedBatchCompileSpec<'a> {
     pub(crate) device: &'a ID3D11Device,
@@ -46,10 +46,52 @@ pub(crate) fn build_prepared_subpass(
     })
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+pub(crate) fn classify_discard_mode(
+    ps_discard_count: Option<u32>,
+    has_dither_sys_tex: bool,
+    non_dither_discard_count: Option<Option<u32>>,
+) -> DiscardMode {
+    match ps_discard_count {
+        Some(0) => DiscardMode::None,
+        Some(1) if has_dither_sys_tex && non_dither_discard_count == Some(Some(0)) => {
+            DiscardMode::DitherOnly
+        }
+        _ => DiscardMode::Always,
+    }
+}
+
+fn cached_ps_discard_count(
+    shaders: &mut ShaderCache,
+    cache: &mut Option<&mut HashMap<(String, u32), Option<u32>>>,
+    shpk_path: &str,
+    ps_index: u32,
+) -> Option<u32> {
+    let lookup = |s: &mut ShaderCache| {
+        s.get_shpk(shpk_path)
+            .and_then(|pkg| pkg.pixel_shaders.bytecode(ps_index as usize))
+            .and_then(dxbc_ps_discard_count)
+    };
+    if let Some(map) = cache.as_deref_mut() {
+        *map.entry((shpk_path.to_owned(), ps_index))
+            .or_insert_with(|| lookup(shaders))
+    } else {
+        lookup(shaders)
+    }
+}
+
 pub(crate) fn compile_prepared_batch(
     spec: PreparedBatchCompileSpec<'_>,
     instances: Vec<BatchInstance>,
-    ps_discard_cache: Option<&mut HashMap<(String, u32), bool>>,
+    mut ps_discard_cache: Option<&mut HashMap<(String, u32), Option<u32>>>,
 ) -> Result<PreparedBatch> {
     let PreparedBatchCompileSpec {
         device,
@@ -64,19 +106,36 @@ pub(crate) fn compile_prepared_batch(
     let layout =
         shaders.get_or_create_input_layout(device, &mat.shpk_path, mat.vs_index, &mesh.elements)?;
     let shadow_layout = shaders.get_or_create_shadow_input_layout(device, &mesh.elements)?;
-    let lookup_discard = |cache: &mut ShaderCache| -> bool {
-        cache
-            .get_shpk(&mat.shpk_path)
-            .and_then(|pkg| pkg.pixel_shaders.bytecode(mat.ps_index as usize))
-            .is_none_or(dxbc_ps_uses_discard)
-    };
-    let uses_discard = if let Some(cache) = ps_discard_cache {
-        *cache
-            .entry((mat.shpk_path.clone(), mat.ps_index))
-            .or_insert_with(|| lookup_discard(shaders))
+    let ps_discard_count =
+        cached_ps_discard_count(shaders, &mut ps_discard_cache, &mat.shpk_path, mat.ps_index);
+    let has_dither_sys_tex = mat
+        .sys_tex_slots
+        .iter()
+        .any(|&(_, role)| role == SysTexRole::Dither);
+    let non_dither_discard_count = if ps_discard_count == Some(1) && has_dither_sys_tex {
+        mat.non_dither_ps_index.map(|nd_ps| {
+            cached_ps_discard_count(shaders, &mut ps_discard_cache, &mat.shpk_path, nd_ps)
+        })
     } else {
-        lookup_discard(shaders)
+        None
     };
+    let discard_mode = classify_discard_mode(
+        ps_discard_count,
+        has_dither_sys_tex,
+        non_dither_discard_count,
+    );
+    let uses_discard = discard_mode != DiscardMode::None;
+    let pipeline_sort_key = (
+        fnv1a_64(mat.shpk_path.as_bytes()),
+        mat.vs_index,
+        mat.ps_index,
+        fnv1a_64(
+            mat.texture_paths
+                .first()
+                .map_or("", String::as_str)
+                .as_bytes(),
+        ),
+    );
     let shadow_cutout_layout = if uses_discard && mat.cutout_srv.is_some() {
         shaders.get_or_create_shadow_cutout_input_layout(device, &mesh.elements)?
     } else {
@@ -134,7 +193,9 @@ pub(crate) fn compile_prepared_batch(
             mat.two_sided,
             mat.shadow_material_selector,
         ),
+        discard_mode,
         uses_discard,
+        pipeline_sort_key,
         is_transparent: mat.is_transparent,
         is_water: mat.is_water,
         is_lightshaft: mat.is_lightshaft,
@@ -163,6 +224,7 @@ pub(crate) fn compile_prepared_batch(
         batch_aabb_min: glam::Vec3::ZERO,
         batch_aabb_max: glam::Vec3::ZERO,
         any_always_visible: false,
+        any_unbounded: false,
         instances,
     };
     recompute_batch_bounds(&mut batch);

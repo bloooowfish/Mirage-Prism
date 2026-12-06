@@ -4,6 +4,8 @@ pub(crate) mod autosave;
 #[cfg(test)]
 mod capture_tests;
 pub(crate) mod clipboard;
+pub use self::device_prefetch::DevicePrefetch;
+mod device_prefetch;
 mod device_recovery;
 mod drag;
 mod editor_bridge;
@@ -15,6 +17,7 @@ mod native;
 pub(crate) use native::detect_win32_ui_lang_id;
 pub(crate) mod onboarding;
 pub(crate) mod recovery_state;
+pub(crate) mod settings_worker;
 pub(crate) mod settings_writer;
 mod timing;
 mod title;
@@ -52,17 +55,21 @@ pub(crate) use self::editor_bridge::{
     step_fly_speed, trash_emptied_toast,
 };
 #[cfg(test)]
-pub(crate) use self::frame::{effective_target_fps, is_idle_fps_active};
+pub(crate) use self::frame::{effective_target_fps, is_ambient_fps_active, is_idle_fps_active};
 #[cfg(test)]
 pub(crate) use self::title::format_clean_title;
 #[cfg(all(test, any(debug_assertions, feature = "debug-compare")))]
 pub(crate) use self::title::{TitleTelemetry, format_debug_title};
+#[cfg(test)]
+pub(crate) use self::wndproc::{InputEvent, coalesce_input_events};
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 
 use settings_writer::SettingsWriter;
 
 pub(crate) const IDLE_FPS_TIMEOUT: Duration = Duration::from_secs(60);
+/// Quiet time after which frames drawn only for ambient animation drop to the ambient cap.
+pub(crate) const AMBIENT_FPS_COOLDOWN: Duration = Duration::from_secs(2);
 
 pub struct InteractiveLaunch {
     pub width: u32,
@@ -71,6 +78,8 @@ pub struct InteractiveLaunch {
     pub active_game_dir: PathBuf,
     pub assets: GameAssets,
     pub scene: Scene,
+    /// Tables already loaded for the initial scene (`None` reloads them for the editor).
+    pub housing_tables: Option<crate::housing_assets::HousingAssetTables>,
     pub repo: PresetRepository,
     pub initial_preset: PresetDocument,
     pub initial_camera: Camera,
@@ -80,6 +89,8 @@ pub struct InteractiveLaunch {
     pub settings: AppSettings,
     pub migration_pending: bool,
     pub screenshot_dir: PathBuf,
+    /// D3D11 device creation started in the background once the game directory was known.
+    pub prepared_device: DevicePrefetch,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub debug_init: DebugCompareInit,
 }
@@ -91,6 +102,9 @@ struct WindowState {
     limit_idle_fps: bool,
     last_user_activity: Instant,
     idle_fps_active: bool,
+    /// The frame being paced was drawn only because the renderer animates on its own.
+    ambient_only_frame: bool,
+    ambient_fps_active: bool,
     size_explicit: bool,
     camera: Camera,
     sprint: SprintState,
@@ -190,13 +204,32 @@ fn maybe_persist_settings(
     update_window_settings_with_bounds(state, window, force || state.settings_save_now);
     let immediate = std::mem::take(&mut state.settings_save_now);
     let retrying = state.settings_writer.retry_pending();
-    let result = state.settings_writer.flush(
-        &state.settings,
-        Instant::now(),
-        immediate,
-        force,
-        |settings| save_settings(state.editor.library.repo.root(), settings),
-    );
+    let now = Instant::now();
+    // Frame-driven saves go to the background writer; closing drains it and writes inline so no
+    // queued snapshot can land after the final one.
+    let background_failure = if force {
+        settings_worker::wait_idle().err()
+    } else {
+        settings_worker::take_failure()
+    };
+    if background_failure.is_some() {
+        state.settings_writer.mark_write_failed(now);
+    }
+    let root = state.editor.library.repo.root();
+    let result = state
+        .settings_writer
+        .flush(&state.settings, now, immediate, force, |settings| {
+            if force {
+                save_settings(root, settings)
+            } else {
+                settings_worker::enqueue(root, settings.clone());
+                Ok(())
+            }
+        });
+    let result = match background_failure {
+        Some(error) if !force => Err(error),
+        _ => result,
+    };
     if let Err(err) = &result {
         if !retrying {
             tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(err), "Settings save failed");
@@ -239,30 +272,44 @@ impl InteractiveLaunch {
     }
 }
 
+/// Opts the process into per-monitor DPI v2 before any window or device work starts.
+pub(crate) fn init_process_dpi_awareness() {
+    native::ensure_per_monitor_dpi_aware();
+}
+
 fn create_interactive_renderer(
     window: &NativeWindow,
     assets: &mut GameAssets,
     scene: &Scene,
+    (prepared_device, scene_prefetch): (DevicePrefetch, &crate::renderer::SceneAssetPrefetch),
 ) -> Result<Renderer> {
     let (init_w, init_h) = window.client_size();
+    let joined = prepared_device.join();
     let config = crate::renderer::RendererConfig {
         enable_dynamic_scene: true,
         window_dpi: Some(window.dpi()),
         diag: Some(&crate::logging::AppDiagSink),
+        prepared_device: joined.device.as_ref(),
+        scene_prefetch: Some(scene_prefetch),
     };
-    crate::logging::operation("renderer_create", || {
+    let mut renderer = crate::logging::operation("renderer_create", || {
         Renderer::new_with_config(Some(window.hwnd), init_w, init_h, assets, scene, config)
             .context("Failed creating windowed D3D11 Renderer")
-    })
+    })?;
+    joined.record(&mut renderer.load_profile);
+    Ok(renderer)
 }
 
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
+    // Scene asset decode overlaps window creation and the device join.
+    let scene_prefetch = crate::renderer::SceneAssetPrefetch::spawn(&launch.assets, &launch.scene);
     let mut window = crate::logging::operation("window_create", || launch.create_window())?;
     let InteractiveLaunch {
         size_explicit,
         active_game_dir,
         mut assets,
         scene,
+        housing_tables,
         repo,
         initial_preset,
         initial_camera,
@@ -272,26 +319,40 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         settings,
         migration_pending,
         screenshot_dir,
+        prepared_device,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
         ..
     } = launch;
     let start_borderless = window.is_borderless();
     let (init_w, init_h) = window.client_size();
-    let mut renderer = create_interactive_renderer(&window, &mut assets, &scene)?;
+    let mut renderer = create_interactive_renderer(
+        &window,
+        &mut assets,
+        &scene,
+        (prepared_device, &scene_prefetch),
+    )?;
+    drop(scene_prefetch);
     let initial_mounts = crate::housing_scene::fixture_mounts(&scene);
     let initial_shell_collision = scene.shell_collision.clone();
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
     let ui_device = renderer.present_ui_targets().0.clone();
-    let mut ui = UiOverlay::new(&ui_device)?;
+    let mut ui = UiOverlay::new_for_lang(&ui_device, settings.resolved_ui_language())?;
     ui.set_ui_scale_override(settings.interface.ui_scale_override);
     ui.set_pixels_per_point(init_w, init_h, window.dpi_scale());
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
-    let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
+    let mut editor = EditorRuntime::new_with_tables(
+        &assets,
+        repo,
+        initial_preset,
+        (init_w, init_h),
+        &settings,
+        housing_tables,
+    );
     editor.live.set_fixture_mounts(initial_mounts);
     editor.live.set_shell_collision(initial_shell_collision);
     editor.ui_state.infra.active_game_dir = active_game_dir;
@@ -319,6 +380,8 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         limit_idle_fps,
         last_user_activity: Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit,
         camera: initial_camera,
         sprint: SprintState::default(),
@@ -434,6 +497,12 @@ fn run_event_loop(
             continue;
         }
 
+        state.ambient_fps_active = frame::is_ambient_fps_active(
+            state.limit_idle_fps,
+            state.last_user_activity,
+            frame_start,
+            state.ambient_only_frame,
+        );
         renderer.wait_for_frame_latency();
         if !crate::logging::operation("frame_draw", || {
             let result = frame::draw(
@@ -495,14 +564,16 @@ fn should_redraw_frame(
     let compare_active = state.pair_capture_requested || state.debug_compare.is_sync_enabled();
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let compare_active = false;
-    input_or_scene_activity
+    let interactive = input_or_scene_activity
         || forced
         || toast_changed
         || state.screenshot_requested
         || compare_active
         || state.editor.has_pending_async_work()
-        || renderer.needs_continuous_redraw(&state.options)
-        || state.ui.repaint_delay() <= Duration::from_millis(16)
+        || state.ui.repaint_delay() <= Duration::from_millis(16);
+    let ambient = renderer.needs_continuous_redraw(&state.options);
+    state.ambient_only_frame = ambient && !interactive;
+    interactive || ambient
 }
 
 fn compute_idle_wait(state: &WindowState) -> (u32, bool) {
@@ -535,7 +606,7 @@ fn dispatch_input(
     window.pump();
     let (w, h) = window.client_size();
     state.ui.set_pixels_per_point(w, h, window.dpi_scale());
-    let events = window.messages.take();
+    let events = wndproc::coalesce_input_events(window.messages.take());
     let had_events = !events.is_empty();
     let now = Instant::now();
     for event in events {

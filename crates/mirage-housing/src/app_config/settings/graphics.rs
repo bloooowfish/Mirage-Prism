@@ -189,7 +189,9 @@ impl GraphicsPreset {
         lang.t("settings.graphics_preset.custom_desc")
     }
 
-    /// Exact retail `SystemGraphicPreset` Row 2 (`ClientPlatform == 3` Windows DX11) mapping.
+    /// Exact retail `SystemGraphicPreset` Row 2 (`ClientPlatform == 3` Windows DX11) mapping,
+    /// except `dof` stays off across presets because Mirage Prism renders live editor viewports
+    /// rather than retail cutscene/gpose-only DoF.
     ///
     /// Note: Presets intentionally leave `gamma`, `output_lut_mode`, and `output_lut_strength`
     /// untouched, matching the retail client's preset apply behavior.
@@ -214,7 +216,7 @@ impl GraphicsPreset {
                 housing_ssao: true,
                 wet_surfaces: true,
                 vignette: true,
-                dof: true,
+                dof: false,
                 godrays: true,
                 lightshafts: true,
                 vfx: true,
@@ -239,7 +241,7 @@ impl GraphicsPreset {
                 housing_ssao: true,
                 wet_surfaces: true,
                 vignette: true,
-                dof: true,
+                dof: false,
                 godrays: true,
                 lightshafts: true,
                 vfx: true,
@@ -264,7 +266,7 @@ impl GraphicsPreset {
                 housing_ssao: true,
                 wet_surfaces: true,
                 vignette: true,
-                dof: true,
+                dof: false,
                 godrays: true,
                 lightshafts: false,
                 vfx: true,

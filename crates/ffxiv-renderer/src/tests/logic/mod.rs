@@ -1,6 +1,16 @@
+mod cb_ring_staging;
+mod cb_slots;
+mod character_prefetch;
 pub(crate) mod core_regressions;
+mod csm_layers;
 mod decal_budget_policy;
+mod dither_prepass_and_sort;
 mod dxbc;
 mod environment;
+mod frame_parallel;
+mod group_fill;
+mod key_grouper;
 mod lighting;
+mod omni_reach;
+mod row_min;
 mod vfx;

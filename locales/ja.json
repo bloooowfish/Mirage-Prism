@@ -666,7 +666,7 @@
   "options.display.gamma_reset": "50 (標準)",
   "options.display.gamma_tip": "画面のガンマ補正値を調整します（0〜100、標準値 50 = 1.00）。",
   "options.display.limit_idle_fps": "1分間操作がない場合にフレームレートを制限する (15 FPS)",
-  "options.display.limit_idle_fps_tip": "1分間マウスやキーボード操作がない場合にフレームレートを 15 FPS に制限し、操作すると即座に復帰します。",
+  "options.display.limit_idle_fps_tip": "1分間操作がないとフレームレートを15 FPSに制限します。水面・エフェクト・動くオブジェクトなどの背景アニメーションだけが動いている場合は、2秒間操作がないと30 FPSに下げます。操作するとすぐに元に戻ります。",
   "options.display.limit_inactive_fps": "アプリケーションが非アクティブ時にfps設定を制限する (15 FPS)",
   "options.display.limit_inactive_fps_tip": "非アクティブ時にフレームレートを15 FPSに制限して処理負荷を軽減します。",
   "options.display.resolution_presets": "画面解像度プリセット (ウィンドウモード)",

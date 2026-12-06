@@ -94,7 +94,7 @@ impl WaterOcclusionTracker {
         frustum: &Frustum,
         show_furniture: bool,
         anim_epoch: u64,
-        anim_occluder_in_frustum: bool,
+        anim_occluder_in_frustum: impl FnOnce() -> bool,
     ) {
         let same_view = self.active_view.is_some_and(|(p, f, sf)| {
             Self::views_match(p, &f, sf, cam_pos, frustum, show_furniture)
@@ -111,7 +111,7 @@ impl WaterOcclusionTracker {
         if let Some(res) = self.cached
             && !res.visible
             && res.anim_epoch != anim_epoch
-            && anim_occluder_in_frustum
+            && anim_occluder_in_frustum()
         {
             self.cached = None;
         }

@@ -44,7 +44,8 @@ pub(crate) struct GpuDeviceAndTargets {
     allow_tearing: bool,
     latency_waitable: Option<WaitableLatencyHandle>,
     pub(super) targets: FrameTargets,
-    pub(super) bank1: Bank1Targets,
+    /// Created on the first water frame (`ensure_bank1`) and dropped on resize.
+    pub(super) bank1: Option<Bank1Targets>,
     pub(super) bank1_active: bool,
     pub(super) frame_query: ID3D11Query,
 }
@@ -215,38 +216,82 @@ fn log_device_created(
         width, height, dpi, "D3D11 device created");
 }
 
+/// A D3D11 device and immediate context created before the renderer, typically on a background
+/// thread while game assets and the scene load. Hand it to the renderer via
+/// [`crate::RendererConfig::prepared_device`].
+pub struct PreparedD3dDevice {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+}
+
+impl PreparedD3dDevice {
+    /// Creates a hardware feature-level 11.0 device (the slow driver-initialization step of
+    /// renderer startup). Safe to call from any thread.
+    pub fn create() -> Result<Self> {
+        let (device, ctx) = create_d3d11_device()?;
+        Ok(Self { device, ctx })
+    }
+}
+
+fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let mut device = None;
+    let mut ctx = None;
+    let levels = [D3D_FEATURE_LEVEL_11_0];
+    // SAFETY: The feature-level slice and writable COM out parameters remain live until device creation returns.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut ctx),
+        )
+        .context("D3D11CreateDevice failed")?;
+    }
+    let device = device.ok_or_else(|| {
+        crate::diag::CoreError::new("missing_d3d_device", "D3D11 device was null")
+    })?;
+    let ctx = ctx.ok_or_else(|| {
+        crate::diag::CoreError::new("missing_d3d_context", "D3D11 immediate context was null")
+    })?;
+    Ok((device, ctx))
+}
+
 impl GpuDeviceAndTargets {
+    /// Creates the device (or adopts `config.prepared_device`), swap chain and frame targets.
+    pub(crate) fn from_config(
+        hwnd: Option<HWND>,
+        width: u32,
+        height: u32,
+        config: &crate::RendererConfig<'_>,
+        diag: &dyn crate::diag::CoreDiagSink,
+    ) -> Result<Self> {
+        Self::new(
+            hwnd,
+            width,
+            height,
+            config.window_dpi,
+            diag,
+            config.prepared_device,
+        )
+    }
+
     pub(crate) fn new(
         hwnd: Option<HWND>,
         width: u32,
         height: u32,
         window_dpi: Option<u32>,
         diag: &dyn crate::diag::CoreDiagSink,
+        prepared: Option<&PreparedD3dDevice>,
     ) -> Result<Self> {
-        let mut device = None;
-        let mut ctx = None;
-        let levels = [D3D_FEATURE_LEVEL_11_0];
-        // SAFETY: The feature-level slice and writable COM out parameters remain live until device creation returns.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut ctx),
-            )
-            .context("D3D11CreateDevice failed")?;
-        }
-        let device = device.ok_or_else(|| {
-            crate::diag::CoreError::new("missing_d3d_device", "D3D11 device was null")
-        })?;
-        let ctx = ctx.ok_or_else(|| {
-            crate::diag::CoreError::new("missing_d3d_context", "D3D11 immediate context was null")
-        })?;
+        let (device, ctx) = match prepared {
+            Some(prepared) => (prepared.device.clone(), prepared.ctx.clone()),
+            None => create_d3d11_device()?,
+        };
         log_device_created(&device, window_dpi, width, height, diag);
 
         let (swap_chain, is_flip_model, allow_tearing, latency_waitable) = if let Some(hwnd) = hwnd
@@ -264,7 +309,6 @@ impl GpuDeviceAndTargets {
 
         let targets = create_frame_targets(&device, swap_chain.as_ref(), width, height)?;
 
-        let bank1 = create_bank1_targets(&device, width, height)?;
         let mut frame_query = None;
         // SAFETY: The EVENT descriptor is initialized and the query output points to live local storage.
         unsafe {
@@ -285,7 +329,7 @@ impl GpuDeviceAndTargets {
             allow_tearing,
             latency_waitable,
             targets,
-            bank1,
+            bank1: None,
             bank1_active: false,
             frame_query: frame_query.context("CreateQuery returned no event")?,
         })
@@ -324,8 +368,23 @@ impl GpuDeviceAndTargets {
             }
         }
         self.targets = create_frame_targets(&self.device, self.swap_chain.as_ref(), width, height)?;
-        self.bank1 = create_bank1_targets(&self.device, width, height)?;
+        self.bank1 = None;
+        self.bank1_active = false;
         Ok(())
+    }
+
+    /// Returns the water (Bank 1) targets, creating them at the current size on first use.
+    pub(super) fn ensure_bank1(&mut self) -> Result<&Bank1Targets> {
+        let bank1 = match self.bank1.take() {
+            Some(bank1) => bank1,
+            None => create_bank1_targets(&self.device, self.targets.width, self.targets.height)?,
+        };
+        Ok(self.bank1.insert(bank1))
+    }
+
+    /// Bank 1 targets when this frame's water pass has written them.
+    pub(super) fn active_bank1(&self) -> Option<&Bank1Targets> {
+        self.bank1.as_ref().filter(|_| self.bank1_active)
     }
     pub(super) fn present(&self, vsync: bool) -> Result<()> {
         if let Some(sc) = &self.swap_chain {

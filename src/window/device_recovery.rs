@@ -131,6 +131,8 @@ fn replace_device(
             enable_dynamic_scene: true,
             window_dpi: Some(window.dpi()),
             diag: Some(&crate::logging::AppDiagSink),
+            prepared_device: None,
+            scene_prefetch: None,
         },
     )?;
     let device = next.present_ui_targets().0;
@@ -172,7 +174,7 @@ pub(super) fn input(state: &mut WindowState, window: &NativeWindow, event: Input
                 )
             };
             if choice == IDYES {
-                state.editor.save_active_preset();
+                state.editor.save_active_preset_sync();
                 state.quit = !state.editor.session.is_dirty();
             } else if choice == windows::Win32::UI::WindowsAndMessaging::IDNO {
                 state.quit = true;
@@ -189,7 +191,7 @@ pub(super) fn input(state: &mut WindowState, window: &NativeWindow, event: Input
             down: true,
             modifiers: [_, true, false],
             ..
-        } if vk == u16::from(b'S') => state.editor.save_active_preset(),
+        } if vk == u16::from(b'S') => state.editor.save_active_preset_sync(),
         _ => {}
     }
 }

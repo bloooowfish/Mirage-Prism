@@ -1,8 +1,21 @@
 mod bank1;
+mod csm_casters;
 mod csm_shadow;
+mod csm_static;
 mod directional;
 mod local_cull;
 mod local_submit;
+
+pub(crate) use csm_casters::{
+    CASTER_RING_WINDOWS, CHUNK_INSTANCES, CHUNK_MAX_WINDOWS, INSTANCE_FLOATS, ShadowCasterDraw,
+};
+pub(crate) use csm_static::DirShadowStaticDepth;
+#[cfg(test)]
+pub(crate) use {
+    csm_casters::CasterLayer,
+    csm_static::{CascadeUpdate, plan_cascade_update},
+    local_submit::local_light_sort_key,
+};
 
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
@@ -35,7 +48,7 @@ struct LightBankTargets {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::renderer) enum VolMeshKind {
+pub(crate) enum VolMeshKind {
     Quad,
     Sphere,
     Cone,
@@ -43,11 +56,11 @@ pub(in crate::renderer) enum VolMeshKind {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::renderer) struct PreparedLocalLight {
-    pub(super) light_idx: usize,
-    pub(super) l_scale: f32,
-    pub(super) vol_mesh: VolMeshKind,
-    pub(super) depth_mode: DepthSideMode,
-    pub(super) vol_world: Mat4,
-    pub(super) scissor: ScissorRect,
+pub(crate) struct PreparedLocalLight {
+    pub(crate) light_idx: usize,
+    pub(crate) l_scale: f32,
+    pub(crate) vol_mesh: VolMeshKind,
+    pub(crate) depth_mode: DepthSideMode,
+    pub(crate) vol_world: Mat4,
+    pub(crate) scissor: ScissorRect,
 }

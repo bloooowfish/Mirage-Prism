@@ -1,5 +1,6 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
+use crate::renderer::profiler::{VfxCpuStage, note_vfx_cpu_stage};
 use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
 use crate::renderer::vfx::submit_native::bindings::{
@@ -9,6 +10,7 @@ use crate::renderer::vfx::{VfxCullCtx, VfxCullItem, VfxRenderer, is_vfx_visible}
 use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
@@ -16,8 +18,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 mod bindings;
+mod cb_cache;
+pub(super) use bindings::PreparedVfxLight;
 pub(super) use bindings::build_apricot_request;
-pub(super) use bindings::{PreparedVfxLight, VfxCbCache};
+pub(super) use cb_cache::{CbBindings, VfxCbCache};
 mod decals;
 #[cfg(test)]
 pub(crate) use decals::DecalPass;
@@ -25,6 +29,16 @@ pub(crate) use decals::DecalView;
 mod geometry;
 mod model;
 mod surfaces;
+
+/// A draw whose constant blocks are written and whose shader variant is resolved, waiting for
+/// its chunk's constant upload before it is issued.
+#[derive(Clone, Copy)]
+pub(super) struct PlannedDraw {
+    /// Index into the submitting pass's command list.
+    pub(super) item: usize,
+    pub(super) variant: (u32, u32),
+    pub(super) cbs: CbBindings,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct VfxFrame<'a> {
@@ -81,6 +95,41 @@ impl VfxRenderer {
         }
     }
 
+    /// Plans draws `0..count` in ring-sized chunks and issues each chunk after its constant
+    /// blocks are uploaded (one draw per chunk without a ring). Returns the draws issued.
+    pub(super) fn submit_chunked<P, I>(
+        &mut self,
+        (device, ctx): (&ID3D11Device, &ID3D11DeviceContext),
+        count: usize,
+        mut plan: P,
+        mut issue: I,
+    ) -> Result<usize>
+    where
+        P: FnMut(&mut Self, usize) -> Result<Option<PlannedDraw>>,
+        I: FnMut(&mut Self, &PlannedDraw) -> Result<()>,
+    {
+        let mut planned = std::mem::take(&mut self.scratch.planned_draws);
+        let mut draws = 0;
+        let mut next = 0;
+        while next < count {
+            planned.clear();
+            self.scratch.cb_cache.begin_chunk(device, ctx);
+            while next < count && self.scratch.cb_cache.chunk_has_room(planned.len()) {
+                if let Some(draw) = plan(self, next)? {
+                    planned.push(draw);
+                }
+                next += 1;
+            }
+            self.scratch.cb_cache.finish_chunk(ctx)?;
+            for draw in &planned {
+                issue(self, draw)?;
+            }
+            draws += planned.len();
+        }
+        self.scratch.planned_draws = planned;
+        Ok(draws)
+    }
+
     pub(super) fn render_native_apricot(&mut self, pass: &VfxFrame) -> Result<usize> {
         let VfxFrame {
             ctx, ds_read_only, ..
@@ -91,6 +140,7 @@ impl VfxRenderer {
         self.scratch.shape_verts_scratch.clear();
         self.scratch.powder_ranges_scratch.clear();
         self.scratch.shape_ranges_scratch.clear();
+        let plan_started = Instant::now();
         self.plan_models(pass);
         self.plan_quads(pass);
         self.decal_cmd_scratch.clear();
@@ -99,6 +149,7 @@ impl VfxRenderer {
                 pass.bucket_filter
                     .is_none_or(|bucket| self.decal_draws[cmd.dd_idx].render_bucket == bucket)
             }));
+        note_vfx_cpu_stage(VfxCpuStage::Plan, plan_started);
         if self.scratch.model_evals_scratch.is_empty()
             && self.scratch.powder_ranges_scratch.is_empty()
             && self.scratch.shape_ranges_scratch.is_empty()
@@ -107,7 +158,10 @@ impl VfxRenderer {
             return Ok(0);
         }
 
+        let upload_started = Instant::now();
         self.upload_native_frame(pass)?;
+        note_vfx_cpu_stage(VfxCpuStage::Upload, upload_started);
+        let submit_started = Instant::now();
         // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
         unsafe {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -123,6 +177,7 @@ impl VfxRenderer {
             ctx.PSSetShaderResources(0, Some(&empty_ps));
             ctx.OMSetDepthStencilState(ds_read_only, 0);
         }
+        note_vfx_cpu_stage(VfxCpuStage::Submit, submit_started);
         Ok(draws)
     }
     pub(super) fn plan_models(&mut self, pass: &VfxFrame) {

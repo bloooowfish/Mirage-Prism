@@ -101,8 +101,8 @@ pub(crate) fn prepare_headless_scene(
 pub(crate) fn run_headless(
     args: &CliArgs,
     assets: &mut GameAssets,
-    t_start: Instant,
-    t_assets: std::time::Duration,
+    (t_start, t_assets): (Instant, std::time::Duration),
+    prepared_device: crate::window::DevicePrefetch,
 ) -> Result<()> {
     let (scene, options) =
         logging::operation("scene_build", || prepare_headless_scene(args, assets))?;
@@ -110,6 +110,12 @@ pub(crate) fn run_headless(
     let camera = default_camera(args);
     let (assets_ms, scene_ms) =
         print_scene_summary(&scene, options.atmosphere.weather_id, t_assets, t_scene);
+    if args.window.profile_passes {
+        scene.build_profile.print_report(scene_ms);
+    }
+    // Decode materials, shader packages and textures while the device finishes initializing.
+    let scene_prefetch = crate::renderer::SceneAssetPrefetch::spawn(assets, &scene);
+    let joined = prepared_device.join();
 
     if let Some(bench_frames) = args.window.benchmark {
         let frames = bench_frames.max(1);
@@ -122,10 +128,13 @@ pub(crate) fn run_headless(
                 &scene,
                 RendererConfig {
                     diag: Some(&logging::AppDiagSink),
+                    prepared_device: joined.device.as_ref(),
+                    scene_prefetch: Some(&scene_prefetch),
                     ..Default::default()
                 },
             )
         })?;
+        joined.record(&mut renderer.load_profile);
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
 
@@ -157,10 +166,13 @@ pub(crate) fn run_headless(
                 &scene,
                 RendererConfig {
                     diag: Some(&logging::AppDiagSink),
+                    prepared_device: joined.device.as_ref(),
+                    scene_prefetch: Some(&scene_prefetch),
                     ..Default::default()
                 },
             )
         })?;
+        joined.record(&mut renderer.load_profile);
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
         if args.window.profile_passes {

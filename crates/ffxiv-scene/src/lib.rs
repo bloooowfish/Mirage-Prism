@@ -11,6 +11,7 @@ use ffxiv_assets::diag;
 #[cfg(test)]
 mod tests;
 
+pub mod build_profile;
 pub mod builder;
 pub mod camera;
 pub mod capture_room;
@@ -22,14 +23,13 @@ pub mod owner;
 pub mod picking;
 pub mod render_types;
 pub mod sgb;
+pub mod territory_lgb;
 pub use sgb as sgb_timeline;
 
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
-use physis::Platform;
-use physis::ReadableFile;
 use physis::lgb::Lgb;
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -403,6 +403,8 @@ pub struct Scene {
     pub mdl_meta_cache: HashMap<String, MdlQuickMeta>,
     pub procedural_models: HashMap<String, RawMdl>,
     pub prefetch_manifest: ScenePrefetchManifest,
+    /// Construction sub-stage timings (`--profile-passes`).
+    pub build_profile: build_profile::SceneBuildProfile,
 }
 
 #[derive(Clone, Debug)]
@@ -514,11 +516,12 @@ pub fn load_territory_lgb_bytes(
     let lgb_bytes = assets
         .read_bytes(&lgb_path)
         .with_context(|| format!("Failed reading territory LGB {lgb_path}"))?;
-    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).map_err(|e| {
-        crate::diag::CoreError::new(
-            "invalid_territory_lgb",
-            format!("Failed parsing LGB {lgb_path}: {e:?}"),
-        )
-    })?;
+    let lgb =
+        territory_lgb::parse_lgb(&lgb_bytes, territory_lgb::lgb_parse_threads()).map_err(|e| {
+            crate::diag::CoreError::new(
+                "invalid_territory_lgb",
+                format!("Failed parsing LGB {lgb_path}: {e:?}"),
+            )
+        })?;
     Ok((bg_name, lgb_path, lgb_bytes, lgb))
 }

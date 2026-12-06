@@ -94,6 +94,7 @@ fn stage3_uncertain_scene_refuses_new_edits_until_the_confirmed_revision_rebuild
     let mut f = EditFixture::new()?;
     f.command(EditorUiCommand::Selection(SelectionCmd::DuplicateSelected));
     f.editor.save_active_preset();
+    f.editor.flush_pending_preset_io();
     let saved = f.editor.session.document.clone();
     let owners = f.owners();
     let rev = f.editor.session.history.current_revision();
@@ -148,6 +149,7 @@ fn stage3_failed_transform_preview_releases_both_gesture_owners_and_keeps_autosa
     );
     let mut f = EditFixture::new()?;
     f.editor.save_active_preset();
+    f.editor.flush_pending_preset_io();
     let saved = f.editor.session.document.clone();
     let selection = f.editor.session.selection.clone();
     let owners = f.owners();
@@ -167,6 +169,7 @@ fn stage3_failed_transform_preview_releases_both_gesture_owners_and_keeps_autosa
     ));
     assert_ne!(f.editor.session.document, saved);
     f.editor.save_active_preset();
+    f.editor.flush_pending_preset_io();
     let persisted = f.editor.library.repo.load(&saved.meta.id)?;
     assert_eq!(
         persisted.interior, saved.interior,
@@ -292,6 +295,8 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         settings_writer: SettingsWriter::new(&f.settings, false),
         settings: f.settings,

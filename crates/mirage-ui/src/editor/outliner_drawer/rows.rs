@@ -17,7 +17,7 @@ use super::super::{
 };
 use super::model::{
     GroupRowMeta, OutlinerRangeCtx, RowActionTarget, collect_outliner_range_ids,
-    compute_row_action_target,
+    compute_row_action_target_with,
 };
 use super::{active_outliner_font_size, outliner_row_height};
 
@@ -342,7 +342,9 @@ pub(crate) fn draw_object_row(
             .iter()
             .any(|g| g.id == gid && g.locked)
     });
-    let target = compute_row_action_target(obj, group_locked, data.session, scope);
+    let target = compute_row_action_target_with(obj, group_locked, data.session, || {
+        state.selection_summary.get(data.session).editable.len()
+    });
 
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),

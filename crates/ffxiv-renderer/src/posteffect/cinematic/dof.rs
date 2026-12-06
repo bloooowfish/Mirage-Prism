@@ -135,7 +135,7 @@ impl CinematicPasses {
                 Some(&[
                     Some(frame.hdr_srv.clone()),
                     Some(frame.depth_copy_srv.clone()),
-                    Some(frame.dof_mask_srv.clone()),
+                    frame.dof_mask_srv.cloned(),
                 ]),
             );
             ctx.PSSetSamplers(

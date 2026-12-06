@@ -1,9 +1,10 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
-use crate::renderer::vfx::native_apricot::{ApricotShpkKind, pack_apricot_mat4};
+use crate::renderer::vfx::native_apricot::{ApricotCbSlot, ApricotShpkKind, pack_apricot_mat4};
+use crate::renderer::vfx::submit_native::PlannedDraw;
 use crate::renderer::vfx::submit_native::bindings::{
     ApricotBindArgs, ApricotFrameCbArgs, ApricotInstanceCbArgs, VfxBindCache,
-    bind_apricot_shader_and_resources, build_apricot_request, update_apricot_common_instance_cbs,
+    bind_apricot_shader_and_resources, update_apricot_common_instance_cbs,
     upload_apricot_per_frame_cbs,
 };
 use crate::renderer::vfx::{VfxDecalFrame, VfxRenderer};
@@ -30,19 +31,8 @@ impl VfxRenderer {
         let VfxDecalFrame {
             device,
             ctx,
-            vp_mat,
-            cam_near,
-            cam_far,
-            width,
-            height,
-            depth_copy_srv,
-            hdr_copy_srv,
-            reflection_cube_srv,
-            adapted_lum_srv,
             ds_disabled,
             rs_cull_front,
-            point_clamp,
-            linear_clamp,
             ..
         } = *frame;
         if self.decal_frame.gbuffer.is_empty() {
@@ -72,107 +62,124 @@ impl VfxRenderer {
             ctx.OMSetDepthStencilState(ds_disabled, 0);
         }
 
-        let mut draws = 0usize;
         let mut bind_cache = VfxBindCache::default();
-        for idx in 0..self.decal_frame.gbuffer.len() {
-            let cmd = self.decal_frame.gbuffer[idx];
-            #[cfg(any(test, feature = "test-hooks"))]
-            let _trace = super::super::decal_trace::enter_command(true);
-            let Some((decal_mvp, inverse)) = decal_projection(vp_mat, cmd.world_mat) else {
-                self.decal_frame.stats.gbuffer.invalid_transform += 1;
-                self.decal_frame.stats.gbuffer.excluded += 1;
-                continue;
-            };
-            let (vs_idx, ps_idx) = {
-                let dd = &mut self.decal_draws[cmd.dd_idx];
-                if let Some(pair) = dd.cached_variant {
-                    pair
-                } else {
-                    let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-                    let Some(pair) = self.native_apricot.variant_for_draw(
-                        device,
-                        ApricotShpkKind::GBufferDecal,
-                        req,
-                    ) else {
-                        self.decal_frame.stats.gbuffer.excluded += 1;
-                        continue;
-                    };
-                    dd.cached_variant = Some(pair);
-                    pair
-                }
-            };
-            let dd = &self.decal_draws[cmd.dd_idx];
-            self.decal_frame.stats.gbuffer.cb_maps += self.scratch.cb_cache.vs_view_proj.update(
-                ctx,
-                &self.native_apricot.cb_vs_view_proj,
-                &pack_apricot_mat4(decal_mvp),
-            )?;
-            self.decal_frame.stats.gbuffer.cb_maps +=
-                self.scratch.cb_cache.ps_view_proj_inv.update(
-                    ctx,
-                    &self.native_apricot.cb_ps_view_proj_inv,
-                    &pack_apricot_mat4(inverse),
-                )?;
-            self.decal_frame.stats.gbuffer.cb_maps += update_apricot_common_instance_cbs(
-                &self.native_apricot,
-                &mut self.scratch.cb_cache,
-                &ApricotInstanceCbArgs {
-                    ctx,
-                    desc: &dd.desc,
-                    world: cmd.world_mat,
-                    frame: cmd.frame,
-                    color_sqrt: cmd.color_sqrt,
-                    dist_power: cmd.dist_power,
-                    width,
-                    height,
-                    cam_near,
-                    cam_far,
-                    decal_centered: true,
-                },
-            )?;
-            let (vs, ps) = self
-                .native_apricot
-                .package(ApricotShpkKind::GBufferDecal)?
-                .compiled(vs_idx, ps_idx)?;
-            bind_apricot_shader_and_resources(
-                &self.native_apricot,
-                &ApricotBindArgs {
-                    ctx,
-                    vs,
-                    ps,
-                    desc: &dd.desc,
-                    tc1_srv: &dd.tc1_srv,
-                    extra: &dd.extra,
-                    white_srv: &self.white_srv,
-                    flat_dist_srv: &self.gpu_res.flat_dist_srv,
-                    flat_normal_srv: &self.gpu_res.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    dof_lut_override: None,
-                    samplers: &self.gpu_res.samplers,
-                    point_clamp,
-                    linear_clamp,
-                },
-                &mut bind_cache,
-            );
-            bind_cache.set_blend(ctx, self.gpu_res.blend_states.get(&dd.desc, true));
-            // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
-            unsafe {
-                ctx.DrawIndexed(36, 0, 0);
-            }
-            #[cfg(any(test, feature = "test-hooks"))]
-            super::super::decal_trace::issued(true, dd.render_bucket, cmd.dd_idx);
-            self.decal_frame.stats.gbuffer.submitted += 1;
-            draws += 1;
-        }
+        let count = self.decal_frame.gbuffer.len();
+        let draws = self.submit_chunked(
+            (device, ctx),
+            count,
+            |vfx, i| vfx.plan_gbuffer_decal(frame, i),
+            |vfx, draw| vfx.issue_gbuffer_decal(frame, draw, &mut bind_cache),
+        )?;
         // SAFETY: The null view array spans exactly the slots being cleared and lives through the context call.
         unsafe {
             let empty_ps: [Option<ID3D11ShaderResourceView>; 12] = Default::default();
             ctx.PSSetShaderResources(0, Some(&empty_ps));
         }
         Ok(draws)
+    }
+
+    fn plan_gbuffer_decal(
+        &mut self,
+        frame: &VfxDecalFrame<'_>,
+        i: usize,
+    ) -> Result<Option<PlannedDraw>> {
+        let cmd = self.decal_frame.gbuffer[i];
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _trace = super::super::decal_trace::enter_command(true);
+        let Some((decal_mvp, inverse)) = decal_projection(frame.vp_mat, cmd.world_mat) else {
+            self.decal_frame.stats.gbuffer.invalid_transform += 1;
+            self.decal_frame.stats.gbuffer.excluded += 1;
+            return Ok(None);
+        };
+        let Some(variant) =
+            self.decal_variant(frame.device, cmd.dd_idx, ApricotShpkKind::GBufferDecal)
+        else {
+            self.decal_frame.stats.gbuffer.excluded += 1;
+            return Ok(None);
+        };
+        let dd = &self.decal_draws[cmd.dd_idx];
+        let cache = &mut self.scratch.cb_cache;
+        let native = &self.native_apricot;
+        let maps = cache.write(
+            frame.ctx,
+            native,
+            ApricotCbSlot::VsViewProj,
+            &pack_apricot_mat4(decal_mvp),
+        )? + cache.write(
+            frame.ctx,
+            native,
+            ApricotCbSlot::PsViewProjInv,
+            &pack_apricot_mat4(inverse),
+        )? + update_apricot_common_instance_cbs(
+            native,
+            cache,
+            &ApricotInstanceCbArgs {
+                ctx: frame.ctx,
+                desc: &dd.desc,
+                world: cmd.world_mat,
+                frame: cmd.frame,
+                color_sqrt: cmd.color_sqrt,
+                dist_power: cmd.dist_power,
+                width: frame.width,
+                height: frame.height,
+                cam_near: frame.cam_near,
+                cam_far: frame.cam_far,
+                decal_centered: true,
+            },
+        )?;
+        self.decal_frame.stats.gbuffer.cb_maps += maps;
+        Ok(Some(PlannedDraw {
+            item: i,
+            variant,
+            cbs: self.scratch.cb_cache.bindings(),
+        }))
+    }
+
+    fn issue_gbuffer_decal(
+        &mut self,
+        frame: &VfxDecalFrame<'_>,
+        draw: &PlannedDraw,
+        bind_cache: &mut VfxBindCache,
+    ) -> Result<()> {
+        let cmd = self.decal_frame.gbuffer[draw.item];
+        let dd = &self.decal_draws[cmd.dd_idx];
+        let (vs, ps) = self
+            .native_apricot
+            .package(ApricotShpkKind::GBufferDecal)?
+            .compiled(draw.variant.0, draw.variant.1)?;
+        bind_apricot_shader_and_resources(
+            &self.native_apricot,
+            &ApricotBindArgs {
+                ctx: frame.ctx,
+                vs,
+                ps,
+                desc: &dd.desc,
+                tc1_srv: &dd.tc1_srv,
+                extra: &dd.extra,
+                white_srv: &self.white_srv,
+                flat_dist_srv: &self.gpu_res.flat_dist_srv,
+                flat_normal_srv: &self.gpu_res.flat_normal_srv,
+                depth_copy_srv: frame.depth_copy_srv,
+                hdr_copy_srv: frame.hdr_copy_srv,
+                reflection_cube_srv: frame.reflection_cube_srv,
+                adapted_lum_srv: frame.adapted_lum_srv,
+                dof_lut_override: None,
+                samplers: &self.gpu_res.samplers,
+                point_clamp: frame.point_clamp,
+                linear_clamp: frame.linear_clamp,
+                cbs: (&self.scratch.cb_cache, &draw.cbs),
+            },
+            bind_cache,
+        );
+        bind_cache.set_blend(frame.ctx, self.gpu_res.blend_states.get(&dd.desc, true));
+        // SAFETY: The bound decal geometry, shaders and resources were selected for this draw.
+        unsafe {
+            frame.ctx.DrawIndexed(36, 0, 0);
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        super::super::decal_trace::issued(true, dd.render_bucket, cmd.dd_idx);
+        self.decal_frame.stats.gbuffer.submitted += 1;
+        Ok(())
     }
 }
 
@@ -191,10 +198,13 @@ pub(crate) struct DecalView<'a> {
     pub(crate) show_furniture: bool,
 }
 impl VfxRenderer {
+    /// Per-frame VFX preparation: selects this frame's decals and drops last frame's prepared
+    /// model lights (the first model bucket of the frame rebuilds them once).
     pub(crate) fn prepare_decal_frame(&mut self, view: DecalView, enabled: bool) {
         use crate::renderer::vfx::decal_budget::{
             DecalPassStats, GBUFFER_DECAL_BUDGET, HDR_DECAL_BUDGET,
         };
+        self.scratch.lights_prepared = false;
         self.decal_frame.stats = Default::default();
         self.decal_frame.hdr.clear();
         self.decal_frame.gbuffer.clear();

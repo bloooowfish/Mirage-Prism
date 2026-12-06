@@ -22,6 +22,7 @@ glam.workspace = true
 half.workspace = true
 physis.workspace = true
 tracing.workspace = true
+zlib-rs.workspace = true
 
 [lints]
 workspace = true

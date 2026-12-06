@@ -40,4 +40,4 @@ pub use bytes::{
 };
 pub use game_assets::GameAssets;
 pub use sqpack::{FastSqPack, SqPackLocation, SqPackReaderPool};
-pub use worker_pool::{WorkerPool, global_worker_pool};
+pub use worker_pool::{Lane, WorkerPool, global_worker_pool};

@@ -1,6 +1,7 @@
 use glam::Vec3;
 use windows::Win32::Foundation::HWND;
 
+use super::super::autosave::ManualSaveJob;
 use super::{
     CommandDispatchEnv, EditorRuntime, ViewportEnv, format_missing_items_note,
     prepare_preset_for_switch, recovery,
@@ -42,6 +43,7 @@ impl EditorRuntime {
             self.viewport.active_marquee = None;
             self.viewport.ghost_hover = None;
             self.viewport.ghost_hover_dirty = false;
+            self.viewport.idle_hover_dirty = false;
             self.viewport.placement_target = None;
             let lang = self.ui_state.prefs.ui_lang;
             let ui_key = self
@@ -61,6 +63,7 @@ impl EditorRuntime {
     }
 
     pub(in crate::window) fn prompt_exit_app(&mut self) {
+        self.flush_pending_preset_io();
         if self.session.is_dirty() {
             self.ui_state.prompt_unsaved(PendingUnsavedAction::CloseApp);
         } else {
@@ -75,6 +78,7 @@ impl EditorRuntime {
         hwnd: HWND,
         drag: &DragState,
     ) {
+        self.flush_pending_preset_io();
         if !self.session.is_dirty() {
             *quit = true;
             return;
@@ -219,9 +223,7 @@ impl EditorRuntime {
         }
     }
 
-    pub(in crate::window) fn save_active_preset(&mut self) {
-        let lang = self.ui_state.prefs.ui_lang;
-        self.library.autosave_worker.flush();
+    fn preserve_recovery_before_save(&mut self, lang: UiLanguage) -> bool {
         if self.ui_state.modals.recovery_prompt.is_some()
             && let Err(err) = self
                 .library
@@ -230,6 +232,102 @@ impl EditorRuntime {
         {
             tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Failed to preserve recovery before saving");
             self.show_warning_toast(lang.t("bridge.save_cancelled_recovery_preserve"));
+            return false;
+        }
+        true
+    }
+
+    fn show_manual_save_success_toast(&mut self, lang: UiLanguage) {
+        if self.report_index_warning(true) {
+            return;
+        }
+        let name = self.session.document.meta.name.clone();
+        let interior = self.session.budget_status(ZoneScope::Interior);
+        let exterior = self.session.budget_status(ZoneScope::Exterior);
+        let (msg, is_warning) = format_save_toast(lang, false, &name, interior, exterior);
+        if is_warning {
+            self.show_warning_toast(msg);
+        } else {
+            self.show_toast(msg);
+        }
+    }
+
+    pub(in crate::window) fn poll_manual_save_result(&mut self) -> bool {
+        let Some(outcome) = self.library.autosave_worker.poll_manual_result() else {
+            return false;
+        };
+        let lang = self.ui_state.prefs.ui_lang;
+        match outcome.result {
+            Ok(completed) => {
+                let meta = self.library.repo.apply_completed_manual_save(completed);
+                if self.session.document.meta.id == outcome.preset_id {
+                    self.session.document.meta = meta;
+                    self.session.mark_saved_at_revision(outcome.saved_rev);
+                    if self.session.history.current_revision() == outcome.saved_rev {
+                        self.library.autosave.reset(outcome.saved_rev);
+                    }
+                }
+                self.show_manual_save_success_toast(lang);
+            }
+            Err(err_msg) => {
+                self.show_warning_toast(lang.tf("bridge.save_failed", &[("error", &err_msg)]));
+            }
+        }
+        true
+    }
+
+    pub(in crate::window) fn flush_pending_preset_io(&mut self) {
+        self.library.autosave_worker.flush();
+        self.poll_manual_save_result();
+    }
+
+    pub(in crate::window) fn save_active_preset(&mut self) {
+        self.poll_manual_save_result();
+        let lang = self.ui_state.prefs.ui_lang;
+        if !self.preserve_recovery_before_save(lang) {
+            return;
+        }
+        let saved_rev = self.session.history.current_revision();
+        let snapshot = if self.session.history.gesture_active() {
+            match self
+                .session
+                .history
+                .confirmed_document_snapshot(&self.session.document)
+            {
+                Ok(snap) => snap.into_owned(),
+                Err(err) => {
+                    tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Preset save failed");
+                    self.show_warning_toast(
+                        lang.tf("bridge.save_failed", &[("error", &err.to_string())]),
+                    );
+                    return;
+                }
+            }
+        } else {
+            self.session.document.clone()
+        };
+        match self.library.repo.prepare_manual_save(
+            snapshot,
+            self.assets.catalog.clone(),
+            current_unix_seconds(),
+        ) {
+            Ok(prepared) => self.library.autosave_worker.enqueue_manual(ManualSaveJob {
+                prepared,
+                saved_rev,
+            }),
+            Err(err) => {
+                tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Preset save failed");
+                self.show_warning_toast(
+                    lang.tf("bridge.save_failed", &[("error", &err.to_string())]),
+                );
+            }
+        }
+    }
+
+    pub(in crate::window) fn save_active_preset_sync(&mut self) {
+        let lang = self.ui_state.prefs.ui_lang;
+        self.flush_pending_preset_io();
+        if !self.preserve_recovery_before_save(lang) {
             return;
         }
         let now_unix = current_unix_seconds();
@@ -239,16 +337,19 @@ impl EditorRuntime {
                 .history
                 .confirmed_document_snapshot(&self.session.document)
             {
-                Ok(snap) => {
-                    let mut confirmed = snap.into_owned();
-                    self.library
-                        .repo
-                        .save_with_catalog(&mut confirmed, self.assets.catalog.as_deref(), now_unix)
-                        .map(|_| {
-                            self.session.document.meta = confirmed.meta;
-                            self.session.mark_saved();
-                        })
-                }
+                // Owned save: the snapshot is cloned once by `into_owned`, not again inside the repo.
+                Ok(snap) => self
+                    .library
+                    .repo
+                    .save_owned_with_catalog(
+                        snap.into_owned(),
+                        self.assets.catalog.as_deref(),
+                        now_unix,
+                    )
+                    .map(|(saved, _)| {
+                        self.session.document.meta = saved.meta;
+                        self.session.mark_saved();
+                    }),
                 Err(err) => Err(err),
             }
         } else {
@@ -268,18 +369,7 @@ impl EditorRuntime {
                 self.library
                     .autosave
                     .reset(self.session.history.current_revision());
-                if self.report_index_warning(true) {
-                    return;
-                }
-                let name = self.session.document.meta.name.clone();
-                let interior = self.session.budget_status(ZoneScope::Interior);
-                let exterior = self.session.budget_status(ZoneScope::Exterior);
-                let (msg, is_warning) = format_save_toast(lang, false, &name, interior, exterior);
-                if is_warning {
-                    self.show_warning_toast(msg);
-                } else {
-                    self.show_toast(msg);
-                }
+                self.show_manual_save_success_toast(lang);
             }
             Err(err) => {
                 tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Preset save failed");
@@ -309,6 +399,7 @@ impl EditorRuntime {
         if !self.scene_ready() || self.session.history.gesture_active() {
             return false;
         }
+        self.flush_pending_preset_io();
         self.library.pending_preset = None;
         let prev_scope = self.session.active_scope();
         let previous = self.session.document.shell.clone();

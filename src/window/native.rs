@@ -31,7 +31,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("MiragePrismWindow");
 
-fn ensure_per_monitor_dpi_aware() {
+pub(super) fn ensure_per_monitor_dpi_aware() {
     // SAFETY: Setting the process DPI awareness context takes a static sentinel handle and is idempotent.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

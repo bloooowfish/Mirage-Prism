@@ -1,5 +1,6 @@
 pub mod light_volume;
 
+use crate::renderer::row_min::RowMinTable;
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
@@ -139,6 +140,8 @@ pub struct HiZOcclusion {
     staging_meta: [StagingMeta; 2],
     write_idx: usize,
     cpu_depths: Vec<f32>,
+    /// Row range minima of `cpu_depths`, rebuilt with every readback.
+    cpu_row_min: RowMinTable,
     cpu_meta: Option<StagingMeta>,
     generation: u64,
 }
@@ -236,6 +239,7 @@ impl HiZOcclusion {
             staging_meta: [StagingMeta::default(); 2],
             write_idx: 0,
             cpu_depths: vec![0.0; (HIZ_W * HIZ_H) as usize],
+            cpu_row_min: RowMinTable::new(HIZ_W as usize, HIZ_H as usize),
             cpu_meta: None,
             generation: 0,
         })
@@ -288,6 +292,7 @@ impl HiZOcclusion {
                     }
                     ctx.Unmap(&self.staging[idx], 0);
                 }
+                self.cpu_row_min.rebuild(&self.cpu_depths);
                 self.cpu_meta = Some(self.staging_meta[idx]);
                 self.staging_meta[idx].pending = false;
                 if idx == oldest_idx {
@@ -446,15 +451,12 @@ impl HiZOcclusion {
         let y1 = ((v1 * HIZ_H as f32).ceil() as i32 + 1).clamp(0, HIZ_H as i32 - 1) as u32;
 
         let threshold = max_ndc_z + HIZ_Z_BIAS;
-        for ty in y0..=y1 {
-            let row_off = (ty * HIZ_W) as usize;
-            for &z in &self.cpu_depths[row_off + x0 as usize..=row_off + x1 as usize] {
-                if z <= threshold || z.is_nan() {
-                    return false;
-                }
-            }
-        }
-        true
+        // Equivalent to "no texel in the rectangle is NaN or <= threshold".
+        (y0..=y1).all(|ty| {
+            self.cpu_row_min
+                .row_min(ty as usize, x0 as usize, x1 as usize)
+                > threshold
+        })
     }
 }
 

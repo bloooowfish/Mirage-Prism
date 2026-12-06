@@ -8,12 +8,21 @@ use super::super::theme;
 
 pub(super) const SHADE_ORDER: [u8; 8] = [2, 4, 5, 6, 7, 8, 9, 10];
 
-#[derive(Clone, PartialEq, Eq)]
+/// Identity of the inputs a palette was grouped from. The query is compared as a borrowed string
+/// first, so a hit allocates nothing.
+#[derive(PartialEq, Eq)]
 struct DyePaletteCacheKey {
-    stains_hash: u64,
-    catalog_len: usize,
-    query_folded: String,
+    stains_sig: u64,
     favorites_hash: u64,
+    query_folded: String,
+}
+
+impl DyePaletteCacheKey {
+    fn matches(&self, stains_sig: u64, favorites_hash: u64, query_folded: &str) -> bool {
+        self.stains_sig == stains_sig
+            && self.favorites_hash == favorites_hash
+            && self.query_folded == query_folded
+    }
 }
 
 #[derive(Clone)]
@@ -23,7 +32,6 @@ pub(super) struct DyePaletteGroups {
     pub others: Vec<u8>,
 }
 
-#[derive(Clone)]
 struct DyePaletteCache {
     key: DyePaletteCacheKey,
     groups: Arc<DyePaletteGroups>,
@@ -43,11 +51,10 @@ fn fnv1a_bytes(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-fn fnv1a_str(h: &mut u64, s: &str) {
-    fnv1a_bytes(h, &(s.len() as u64).to_le_bytes());
-    fnv1a_bytes(h, s.as_bytes());
-}
-
+/// Signature of the catalog's stain list, computed every frame the palette is shown. Names
+/// (folded, alias, chosung) only change with the catalog language or a reload, so the language
+/// pair and the list's allocation and length stand in for hashing every name, and the
+/// per-stain grouping inputs (id, shade, housing flag) are hashed directly.
 fn stains_fingerprint(catalog: &HousingCatalog) -> u64 {
     let mut h = FNV1A_OFFSET_BASIS;
     fnv1a_bytes(&mut h, &(catalog.active_lang as u16).to_le_bytes());
@@ -58,14 +65,12 @@ fn stains_fingerprint(catalog: &HousingCatalog) -> u64 {
         }
         None => fnv1a_byte(&mut h, 0),
     }
+    fnv1a_bytes(&mut h, &(catalog.stains.as_ptr() as usize).to_le_bytes());
     fnv1a_bytes(&mut h, &(catalog.stains.len() as u64).to_le_bytes());
     for stain in &catalog.stains {
         fnv1a_byte(&mut h, stain.id);
         fnv1a_byte(&mut h, stain.shade);
         fnv1a_byte(&mut h, u8::from(stain.is_housing_applicable));
-        fnv1a_str(&mut h, &stain.name_folded);
-        fnv1a_str(&mut h, &stain.alias_folded);
-        fnv1a_str(&mut h, &stain.chosung);
     }
     h
 }
@@ -84,17 +89,18 @@ pub(super) fn cached_dye_palette_groups(
     favorite_stains: &[u8],
 ) -> Arc<DyePaletteGroups> {
     let cache_id = egui::Id::new("mp_dye_palette_groups_cache");
-    let key = DyePaletteCacheKey {
-        stains_hash: stains_fingerprint(catalog),
-        catalog_len: catalog.stains.len(),
-        query_folded: query_folded.to_owned(),
-        favorites_hash: favorites_hash(favorite_stains),
-    };
-    if let Some(cached) = ui.data(|d| d.get_temp::<DyePaletteCache>(cache_id))
-        && cached.key == key
+    let stains_sig = stains_fingerprint(catalog);
+    let favorites_hash = favorites_hash(favorite_stains);
+    if let Some(cached) = ui.data(|d| d.get_temp::<Arc<DyePaletteCache>>(cache_id))
+        && cached.key.matches(stains_sig, favorites_hash, query_folded)
     {
-        return cached.groups;
+        return Arc::clone(&cached.groups);
     }
+    let key = DyePaletteCacheKey {
+        stains_sig,
+        favorites_hash,
+        query_folded: query_folded.to_owned(),
+    };
 
     let favs = favorite_stains
         .iter()
@@ -129,10 +135,10 @@ pub(super) fn cached_dye_palette_groups(
     ui.data_mut(|d| {
         d.insert_temp(
             cache_id,
-            DyePaletteCache {
+            Arc::new(DyePaletteCache {
                 key,
                 groups: Arc::clone(&groups),
-            },
+            }),
         );
     });
     groups

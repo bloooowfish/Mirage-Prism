@@ -249,15 +249,7 @@ impl Renderer {
         ssr_active: bool,
     ) -> Result<()> {
         let FrameInputs {
-            camera,
-            frustum,
-            use_hiz,
-            view,
-            eval_env,
-            w,
-            h,
-            options,
-            ..
+            eval_env, options, ..
         } = *frame;
 
         self.profile_begin(ProfilePass::VfxForward);
@@ -265,89 +257,96 @@ impl Renderer {
         self.profile_end(ProfilePass::VfxForward);
 
         // 7b. WATER CAUSTICS + WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
-        self.profile_begin(ProfilePass::Water);
-        if has_water {
-            self.update_water_frame_cbs(frame, ssr_active)?;
-            if options.scene.debug_mode == 1 {
-                self.bind_dummy_vbs();
-                let batches = &self.scene_gpu.batches;
-                let hiz_occ = &self.scene_gpu.hiz;
-                let active_indices = &mut self.scratch.active_indices_scratch;
-                let caustics_draws = self.water_caustics.render(
-                    &self.gpu.ctx,
-                    CausticsFrame {
-                        full_w: w,
-                        full_h: h,
-                        comp_layout: &self.native.comp.layout,
-                        comp_vb: &self.native.meshes.comp_vb,
-                        cb_camera: &self.scratch.cb_camera,
-                        cb_water: &self.scratch.cb_water,
-                        depth_copy_srv: &self.gpu.targets.depth_copy_srv,
-                        view_pos_srv: &self.gpu.targets.view_pos_srv,
-                        gbuf0_srv: &self.gpu.targets.gbuf_srv[0],
-                        caustics_3d_srv: &self.states.sys_tex.caustics_3d,
-                        hdr_rtv: &self.gpu.targets.hdr_rtv,
-                        point_clamp: &self.states.point_clamp,
-                        linear_clamp: &self.states.linear_clamp,
-                        linear_wrap: &self.states.linear_wrap,
-                        rs_cull_back: &self.states.raster.cull_back,
-                        rs_cull_none: &self.states.raster.cull_none,
-                        bs_opaque: &self.states.bs_opaque,
-                    },
-                    |ctx, cb_inst, cb_mat| {
-                        draw_water_caustics_geometry(&mut WaterCausticsDrawArgs {
-                            ctx,
-                            cb_inst,
-                            cb_mat,
-                            batches,
-                            hiz: hiz_occ,
-                            active_indices,
-                            frustum,
-                            cam_pos: camera.pos,
-                            use_hiz,
-                            view,
-                            show_furniture: options.scene.show_furniture,
-                        })
-                    },
-                )?;
-                self.scratch.last_draw_calls += caustics_draws;
-                if caustics_draws > 0 {
-                    self.scratch.hdr_copy_dirty = true;
-                }
-            }
-            self.ensure_hdr_copy_synced();
-            // SAFETY: Refraction reads the distinct HDR copy; the original HDR and matching frame depth
-            // views are then rebound for the water surface.
-            unsafe {
-                self.gpu.ctx.OMSetRenderTargets(
-                    Some(&[Some(self.gpu.targets.hdr_rtv.clone())]),
-                    Some(&self.gpu.targets.depth_dsv),
-                );
-                self.gpu
-                    .ctx
-                    .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                self.gpu
-                    .ctx
-                    .OMSetDepthStencilState(&self.states.ds_water_surface, 0x40);
-                self.gpu
-                    .ctx
-                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            }
-            self.bind_dummy_vbs();
-            let water_draws = self.draw_water_batches(frame, ssr_active)?;
-            self.scratch.last_draw_calls += water_draws;
-            if water_draws > 0 {
-                self.scratch.hdr_copy_dirty = true;
-                self.scratch.depth_copy_dirty = true;
-            }
+        if !has_water {
+            return Ok(());
         }
+        self.profile_begin(ProfilePass::WaterCaustics);
+        self.update_water_frame_cbs(frame, ssr_active)?;
+        if options.scene.debug_mode == 1 {
+            self.render_water_caustics_chain(frame)?;
+        }
+        self.profile_end(ProfilePass::WaterCaustics);
 
-        if has_water
-            && ((eval_env.fog_enabled && options.scene.debug_mode == 1) || options.scene.enable_vfx)
-        {
+        self.profile_begin(ProfilePass::WaterHdrCopy);
+        self.ensure_hdr_copy_synced();
+        self.profile_end(ProfilePass::WaterHdrCopy);
+
+        self.profile_begin(ProfilePass::WaterSurface);
+        // SAFETY: Refraction reads the distinct HDR copy; the original HDR and matching frame depth
+        // views are then rebound for the water surface.
+        unsafe {
+            self.gpu.ctx.OMSetRenderTargets(
+                Some(&[Some(self.gpu.targets.hdr_rtv.clone())]),
+                Some(&self.gpu.targets.depth_dsv),
+            );
+            self.gpu
+                .ctx
+                .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.gpu
+                .ctx
+                .OMSetDepthStencilState(&self.states.ds_water_surface, 0x40);
+            self.gpu
+                .ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        self.bind_dummy_vbs();
+        let water_draws = self.draw_water_batches(frame, ssr_active)?;
+        self.scratch.last_draw_calls += water_draws;
+        if water_draws > 0 {
+            self.scratch.hdr_copy_dirty = true;
+            self.scratch.depth_copy_dirty = true;
+        }
+        if (eval_env.fog_enabled && options.scene.debug_mode == 1) || options.scene.enable_vfx {
             self.ensure_depth_copy_synced();
         }
-        self.profile_end(ProfilePass::Water);
+        self.profile_end(ProfilePass::WaterSurface);
+        Ok(())
+    }
+
+    fn render_water_caustics_chain(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+        let FrameInputs { view, w, h, .. } = *frame;
+        self.water_caustics
+            .ensure_targets(&self.gpu.device, w as u32, h as u32)?;
+        self.ensure_water_visible(frame);
+        self.bind_dummy_vbs();
+        let batches = &self.scene_gpu.batches;
+        let visible = &self.scratch.water_visible;
+        let caustics_draws = self.water_caustics.render(
+            &self.gpu.ctx,
+            CausticsFrame {
+                full_w: w,
+                full_h: h,
+                comp_layout: &self.native.comp.layout,
+                comp_vb: &self.native.meshes.comp_vb,
+                cb_camera: &self.scratch.cb_camera,
+                cb_water: &self.scratch.cb_water,
+                depth_copy_srv: &self.gpu.targets.depth_copy_srv,
+                view_pos_srv: &self.gpu.targets.view_pos_srv,
+                gbuf0_srv: &self.gpu.targets.gbuf_srv[0],
+                caustics_3d_srv: &self.states.sys_tex.caustics_3d,
+                hdr_rtv: &self.gpu.targets.hdr_rtv,
+                point_clamp: &self.states.point_clamp,
+                linear_clamp: &self.states.linear_clamp,
+                linear_wrap: &self.states.linear_wrap,
+                rs_cull_back: &self.states.raster.cull_back,
+                rs_cull_none: &self.states.raster.cull_none,
+                bs_opaque: &self.states.bs_opaque,
+            },
+            |ctx, cb_inst, cb_mat| {
+                draw_water_caustics_geometry(&mut WaterCausticsDrawArgs {
+                    ctx,
+                    cb_inst,
+                    cb_mat,
+                    batches,
+                    visible,
+                    view,
+                })
+            },
+        )?;
+        self.scratch.last_draw_calls += caustics_draws;
+        if caustics_draws > 0 {
+            self.scratch.hdr_copy_dirty = true;
+        }
         Ok(())
     }
 

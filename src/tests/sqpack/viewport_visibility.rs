@@ -25,6 +25,13 @@ fn verify_gizmo_capture(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>) {
         .unwrap();
     let px = crate::editor::gizmo::project_world_to_viewport(vp, size, basis.origin).unwrap();
     editor.handle_mouse_move(px, ctx);
+    editor.refresh_idle_hover_if_dirty(
+        ctx.camera,
+        ctx.renderer,
+        ctx.assets,
+        ctx.options.scene.show_furniture,
+        ctx.ui,
+    );
     assert!(editor.viewport.hovered_gizmo_handle.is_some());
     let before = editor.session.document.interior.furniture.clone();
     editor.handle_mouse_button(px, MouseBtn::Left, true, KeyMods::default(), ctx);
@@ -37,6 +44,13 @@ fn verify_gizmo_capture(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>) {
     assert!(editor.viewport.active_gizmo_drag.is_none());
     assert_eq!(editor.session.document.interior.furniture, before);
     editor.handle_mouse_move(px, ctx);
+    editor.refresh_idle_hover_if_dirty(
+        ctx.camera,
+        ctx.renderer,
+        ctx.assets,
+        ctx.options.scene.show_furniture,
+        ctx.ui,
+    );
     assert!(editor.viewport.hovered_gizmo_handle.is_none());
     ctx.options.scene.show_furniture = true;
 }
@@ -52,6 +66,13 @@ fn verify_viewport(
         .arbitrator
         .handle(ArbitrationEvent::SetTool(EditTool::Select));
     editor.handle_mouse_move(center, ctx);
+    editor.refresh_idle_hover_if_dirty(
+        ctx.camera,
+        ctx.renderer,
+        ctx.assets,
+        ctx.options.scene.show_furniture,
+        ctx.ui,
+    );
     assert!(matches!(
         editor.viewport.hovered_owner,
         Some(SceneOwner::Placed(_))
@@ -114,6 +135,13 @@ fn verify_viewport(
         "hidden before mouse release"
     );
     editor.handle_mouse_move(center, ctx);
+    editor.refresh_idle_hover_if_dirty(
+        ctx.camera,
+        ctx.renderer,
+        ctx.assets,
+        ctx.options.scene.show_furniture,
+        ctx.ui,
+    );
     assert!(
         editor.viewport.hovered_owner.is_none() && editor.viewport.hovered_gizmo_handle.is_none()
     );
@@ -292,6 +320,8 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         camera,
         sprint: Default::default(),

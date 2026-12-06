@@ -10,6 +10,7 @@ use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{NodePass, ShpkPackage};
 use crate::assets::{GameAssets, SqPackLocation, global_worker_pool, normalize_path};
 use crate::renderer::d3d_helpers::{create_ps_from_bc, create_vs_from_bc};
+use crate::renderer::profiler::{BatchLoadBreakdown, ShpkLoadStats, StageClock};
 use crate::renderer::shaders::ShaderCache;
 
 use super::material_select::{select_material_passes, shpk_full_path};
@@ -129,9 +130,13 @@ fn prefetch_mtrl_files(
     Ok(out)
 }
 
+/// One worker's `.shpk` result: original index, path, parsed package, and (bytes, read ms, parse ms).
+type LoadedShpk = (usize, String, Result<ShpkPackage>, (u64, f64, f64));
+
 fn prefetch_shpk_files(
     fast: &Arc<crate::assets::FastSqPack>,
     unique_shpks: Vec<String>,
+    stats: &mut ShpkLoadStats,
 ) -> Result<Vec<(String, ShpkPackage)>> {
     if unique_shpks.is_empty() {
         return Ok(Vec::new());
@@ -146,30 +151,40 @@ fn prefetch_shpk_files(
         .collect();
     sort_jobs_by_sqpack_loc(&mut jobs);
     let fast_ref = Arc::clone(fast);
-    let mut loaded: Vec<(usize, String, Result<ShpkPackage>)> =
-        global_worker_pool().map_chunks(jobs, move |chunk, pool| {
-            chunk
-                .into_iter()
-                .map(|(orig_idx, path, loc)| {
-                    let res = match loc {
-                        Some(loc) => fast_ref
-                            .read_location(&loc, pool)
-                            .with_context(|| format!("Reading ShPk {path}")),
-                        None => fast_ref
-                            .read_with_pool(&normalize_path(&path), pool)
-                            .with_context(|| format!("Reading ShPk {path}")),
-                    }
-                    .and_then(|bytes| ShpkPackage::parse_shared(&path, Arc::from(bytes)));
-                    (orig_idx, path, res)
-                })
-                .collect()
-        });
-    loaded.sort_by_key(|(idx, _, _)| *idx);
+    let mut loaded: Vec<LoadedShpk> = global_worker_pool().map_chunks(jobs, move |chunk, pool| {
+        chunk
+            .into_iter()
+            .map(|(orig_idx, path, loc)| {
+                let mut clock = StageClock::start();
+                let read = match loc {
+                    Some(loc) => fast_ref
+                        .read_location(&loc, pool)
+                        .with_context(|| format!("Reading ShPk {path}")),
+                    None => fast_ref
+                        .read_with_pool(&normalize_path(&path), pool)
+                        .with_context(|| format!("Reading ShPk {path}")),
+                };
+                let read_ms = clock.lap();
+                let bytes = read.as_ref().map_or(0, |b| b.len() as u64);
+                let res = read.and_then(|b| ShpkPackage::parse_shared(&path, Arc::from(b)));
+                let parse_ms = clock.lap();
+                (orig_idx, path, res, (bytes, read_ms, parse_ms))
+            })
+            .collect()
+    });
+    loaded.sort_by_key(|(idx, ..)| *idx);
     let mut out = Vec::with_capacity(loaded.len());
-    for (_, path, res) in loaded {
+    for (_, path, res, (bytes, read_ms, parse_ms)) in loaded {
+        stats.record(&path, bytes, read_ms, parse_ms);
         out.push((path, res?));
     }
     Ok(out)
+}
+
+/// A texture to create: bytes staged by a scene prefetch, or read from SqPack.
+struct TextureSource {
+    path: String,
+    staged: Option<Vec<u8>>,
 }
 
 enum PrefetchedStageShader {
@@ -177,12 +192,15 @@ enum PrefetchedStageShader {
     Ps(String, u32, ID3D11PixelShader),
 }
 
-fn create_stage_shaders_batch(
-    device: &ID3D11Device,
+/// `(shpk path, is_vs, stage index, DXBC bytecode)` copied out of the shader cache.
+type StageShaderJob = (String, bool, u32, Vec<u8>);
+
+/// Copies the requested VS/PS bytecode out of loaded packages (main thread; needs the cache).
+fn collect_stage_shader_jobs(
     shaders: &ShaderCache,
     vs_jobs: Vec<(String, u32)>,
     ps_jobs: Vec<(String, u32)>,
-) -> Result<Vec<PrefetchedStageShader>> {
+) -> Result<Vec<StageShaderJob>> {
     let mut raw_jobs: Vec<(String, bool, u32, Vec<u8>)> =
         Vec::with_capacity(vs_jobs.len() + ps_jobs.len());
     for (shpk_path, vs_idx) in vs_jobs {
@@ -205,6 +223,14 @@ fn create_stage_shaders_batch(
             .ok_or_else(|| anyhow!("PS index {ps_idx} out of bounds in {shpk_path}"))?;
         raw_jobs.push((shpk_path, false, ps_idx, bc.to_vec()));
     }
+    Ok(raw_jobs)
+}
+
+/// Creates VS/PS objects on the worker pool; independent of the shader cache and textures.
+fn create_stage_shaders_batch(
+    device: &ID3D11Device,
+    raw_jobs: Vec<StageShaderJob>,
+) -> Result<Vec<PrefetchedStageShader>> {
     if raw_jobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -228,6 +254,44 @@ fn create_stage_shaders_batch(
 }
 
 impl GpuCache {
+    /// Adopts a scene decode started before the device existed (see [`super::SceneAssetPrefetch`]);
+    /// `None` (no prefetch, or it failed) leaves the batch build reading inline.
+    pub(crate) fn adopt_scene_prefetch(
+        &mut self,
+        shaders: &mut ShaderCache,
+        prefetched: Option<super::PrefetchedSceneAssets>,
+    ) {
+        let Some(prefetched) = prefetched else {
+            return;
+        };
+        for (path, mtrl) in prefetched.mtrls {
+            self.prefetched_mtrls.entry(path).or_insert(mtrl);
+        }
+        for (path, pkg, stats) in prefetched.shpks {
+            if !shaders.has_shpk(&path) {
+                shaders.insert_shpk(path.clone(), pkg);
+                self.adopted_shpk_stats.push((path, stats));
+            }
+        }
+        self.staged_texture_bytes = prefetched.textures;
+    }
+
+    /// Waits for the Apricot ShPks a scene prefetch parsed and keeps them for `VfxRenderer::new`
+    /// to take. Without a prefetch (or if it failed) VFX shaders load inline.
+    pub(crate) fn adopt_prefetched_apricot(
+        &mut self,
+        prefetch: Option<&super::SceneAssetPrefetch>,
+    ) {
+        if let Some(apricot) = prefetch.and_then(super::SceneAssetPrefetch::take_apricot) {
+            self.prefetched_apricot = apricot;
+        }
+    }
+
+    /// Hands over Apricot ShPks parsed by a scene prefetch (empty when there was none).
+    pub(crate) fn take_prefetched_apricot(&mut self) -> HashMap<String, ShpkPackage> {
+        std::mem::take(&mut self.prefetched_apricot)
+    }
+
     pub fn clear_prefetch_cache(&mut self) {
         self.prefetched_mtrls.clear();
         self.prefetched_mtrls.shrink_to_fit();
@@ -326,12 +390,16 @@ impl GpuCache {
             return Ok(());
         }
         let fast = assets.fast_sqpack();
-        let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique
+        let mut jobs: Vec<(usize, TextureSource, Option<SqPackLocation>)> = unique
             .into_iter()
             .enumerate()
             .map(|(orig_idx, path)| {
-                let loc = fast.locate(&normalize_path(&path));
-                (orig_idx, path, loc)
+                let staged = self.staged_texture_bytes.remove(&path);
+                let loc = staged
+                    .is_none()
+                    .then(|| fast.locate(&normalize_path(&path)))
+                    .flatten();
+                (orig_idx, TextureSource { path, staged }, loc)
             })
             .collect();
         sort_jobs_by_sqpack_loc(&mut jobs);
@@ -342,16 +410,15 @@ impl GpuCache {
             .map_chunks(jobs, move |chunk, pool| {
                 chunk
                     .into_iter()
-                    .map(|(orig_idx, path, loc)| {
-                        let res = match loc {
-                            Some(loc) => match fast_ref.read_location(&loc, pool) {
-                                Ok(bytes) => {
-                                    create_2d_tex_from_bytes(&dev, &path, &bytes).map(Some)
-                                }
-                                Err(_) => Ok(None),
-                            },
-                            None => Ok(None),
+                    .map(|(orig_idx, TextureSource { path, staged }, loc)| {
+                        let bytes = match (staged, loc) {
+                            (Some(bytes), _) => Some(bytes),
+                            (None, Some(loc)) => fast_ref.read_location(&loc, pool).ok(),
+                            (None, None) => None,
                         };
+                        let res = bytes.map_or(Ok(None), |bytes| {
+                            create_2d_tex_from_bytes(&dev, &path, &bytes).map(Some)
+                        });
                         (orig_idx, path, res)
                     })
                     .collect()
@@ -370,10 +437,12 @@ impl GpuCache {
         assets: &GameAssets,
         shaders: &mut ShaderCache,
         manifest: &[crate::scene::SceneMtrlManifestEntry],
+        timings: &mut BatchLoadBreakdown,
     ) -> Result<()> {
         if manifest.is_empty() {
             return Ok(());
         }
+        let mut clock = StageClock::start();
         let fast = assets.fast_sqpack();
 
         let unique_mtrls: Vec<String> = manifest
@@ -386,6 +455,7 @@ impl GpuCache {
         for (path, mtrl) in prefetch_mtrl_files(&fast, unique_mtrls)? {
             self.prefetched_mtrls.insert(path, mtrl);
         }
+        timings.mtrl_ms += clock.lap();
 
         let unique_shpks: Vec<String> = self
             .prefetched_mtrls
@@ -395,9 +465,13 @@ impl GpuCache {
             .into_iter()
             .filter(|p| !shaders.has_shpk(p))
             .collect();
-        for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks)? {
+        for (path, (bytes, read_ms, parse_ms)) in self.adopted_shpk_stats.drain(..) {
+            timings.shpk.record(&path, bytes, read_ms, parse_ms);
+        }
+        for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks, &mut timings.shpk)? {
             shaders.insert_shpk(path, pkg);
         }
+        timings.shpk_ms += clock.lap();
 
         let mut targets = MaterialPrefetchTargets::default();
         for entry in manifest {
@@ -449,8 +523,19 @@ impl GpuCache {
         let ps_jobs: Vec<(String, u32)> = targets.ps.into_iter().collect();
         let tex_paths: Vec<String> = targets.texs.into_iter().collect();
 
-        let created_shaders = create_stage_shaders_batch(device, shaders, vs_jobs, ps_jobs)?;
-        self.prefetch_textures(device, assets, &tex_paths)?;
+        let raw_shader_jobs = collect_stage_shader_jobs(shaders, vs_jobs, ps_jobs)?;
+        timings.shaders_ms += clock.lap();
+        // VS/PS creation does not depend on textures: overlap it with texture decode/upload.
+        let (created_shaders, textures) = std::thread::scope(|scope| {
+            let shader_task = scope.spawn(|| create_stage_shaders_batch(device, raw_shader_jobs));
+            let textures = self.prefetch_textures(device, assets, &tex_paths);
+            let created = shader_task
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (created, textures)
+        });
+        textures?;
+        let created_shaders = created_shaders?;
 
         for stage in created_shaders {
             match stage {
@@ -462,6 +547,9 @@ impl GpuCache {
                 }
             }
         }
+        timings.textures_ms += clock.lap();
+        // Speculatively read textures no selected pass samples are not needed any more.
+        self.staged_texture_bytes = HashMap::new();
         Ok(())
     }
 
@@ -471,7 +559,8 @@ impl GpuCache {
         assets: &GameAssets,
         shaders: &mut ShaderCache,
         manifest: &[crate::scene::SceneMtrlManifestEntry],
+        timings: &mut BatchLoadBreakdown,
     ) -> Result<()> {
-        self.prefetch_scene_materials(device, assets, shaders, manifest)
+        self.prefetch_scene_materials(device, assets, shaders, manifest, timings)
     }
 }

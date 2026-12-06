@@ -15,6 +15,7 @@ mod recovery;
 mod trash;
 
 pub(crate) use self::io::strip_preset_ext;
+pub use self::io::{CompletedManualSave, PreparedManualSave, execute_prepared_manual_save};
 pub use self::recovery::{hold_recovery_in_root, write_autosave_to_root};
 
 pub(super) const INDEX_FILE: &str = "index.json";

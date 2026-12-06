@@ -4,52 +4,73 @@ use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
 
 use super::native_apricot::{ApricotPowderVertex, ApricotShapeVertex};
 use super::shader::MAX_QUAD_VERTS;
-use super::sim::{SimulatedParticle, eval_ptcl_pos_offset};
-use super::{VfxQuadEmitter, eval_uv_point, to_int4_scaled};
+use super::sim::{MAX_TRAIL_POINTS, SimulatedParticle, eval_ptcl_pos_offset};
+use super::{UvSetEval, VfxQuadEmitter, to_int4_scaled};
 
-fn eval_desc_uv_point(
-    desc: &AvfxParticleDesc,
-    idx: usize,
-    frame: f32,
-    du: f32,
-    dv: f32,
-) -> [f32; 2] {
-    let mut uv = eval_uv_point(&desc.textures.uv_sets, idx, frame, du, dv);
-    if idx == desc.textures.tc[0].binding.uv_set
-        && let Some(smpl) = &desc.simple
-        && (smpl.uv_cell_u > 1 || smpl.uv_cell_v > 1)
-    {
-        let cu = u32::from(smpl.uv_cell_u.max(1));
-        let cv = u32::from(smpl.uv_cell_v.max(1));
-        let total = (cu * cv).max(1);
-        let cell = ((frame / smpl.uv_interval.max(1.0)).floor().max(0.0) as u32) % total;
-        let cx = cell % cu;
-        let cy = cell / cu;
-        uv[0] = (uv[0] + cx as f32) / cu as f32;
-        uv[1] = (uv[1] + cy as f32) / cv as f32;
-    }
-    uv
+/// One UV set of a particle at one frame, including the flipbook cell of the primary texture's
+/// set. The per-corner arithmetic matches a full per-corner evaluation exactly.
+#[derive(Clone, Copy)]
+pub(crate) struct DescUv {
+    set: UvSetEval,
+    /// `(cell_x, cell_y, cells_u, cells_v)` when the set animates a flipbook.
+    cell: Option<[f32; 4]>,
 }
 
-fn make_shape_vert(
-    desc: &AvfxParticleDesc,
-    frame: f32,
-    p: Vec3,
-    col_sqrt: [f32; 4],
-    du: f32,
-    dv: f32,
+impl DescUv {
+    pub(crate) fn new(desc: &AvfxParticleDesc, idx: usize, frame: f32) -> Self {
+        let set = UvSetEval::new(&desc.textures.uv_sets, idx, frame);
+        let cell = desc
+            .simple
+            .as_ref()
+            .filter(|smpl| {
+                idx == desc.textures.tc[0].binding.uv_set
+                    && (smpl.uv_cell_u > 1 || smpl.uv_cell_v > 1)
+            })
+            .map(|smpl| {
+                let cu = u32::from(smpl.uv_cell_u.max(1));
+                let cv = u32::from(smpl.uv_cell_v.max(1));
+                let total = (cu * cv).max(1);
+                let cell = ((frame / smpl.uv_interval.max(1.0)).floor().max(0.0) as u32) % total;
+                [(cell % cu) as f32, (cell / cu) as f32, cu as f32, cv as f32]
+            });
+        Self { set, cell }
+    }
+
+    pub(crate) fn apply(&self, du: f32, dv: f32) -> [f32; 2] {
+        let mut uv = self.set.apply(du, dv);
+        if let Some([cx, cy, cu, cv]) = self.cell {
+            uv[0] = (uv[0] + cx) / cu;
+            uv[1] = (uv[1] + cy) / cv;
+        }
+        uv
+    }
+}
+
+/// Builds shape vertices of one particle at one frame; the four UV sets are evaluated once.
+struct ShapeVertexer {
+    uv: [DescUv; 4],
+    depth_offset: f32,
     dist_power: f32,
-) -> ApricotShapeVertex {
-    let u0 = eval_desc_uv_point(desc, 0, frame, du, dv);
-    let u1 = eval_desc_uv_point(desc, 1, frame, du, dv);
-    let u2 = eval_desc_uv_point(desc, 2, frame, du, dv);
-    let u3 = eval_desc_uv_point(desc, 3, frame, du, dv);
-    ApricotShapeVertex {
-        pos_depth: [p.x, p.y, p.z, desc.render.depth_offset],
-        color_int4: to_int4_scaled(col_sqrt),
-        uv0_uv1_int4: to_int4_scaled([u0[0], u0[1], u1[0], u1[1]]),
-        uv2_uv3_int4: to_int4_scaled([u2[0], u2[1], u3[0], u3[1]]),
-        dist_param: [dist_power, dist_power, 1.0, 0.0],
+}
+
+impl ShapeVertexer {
+    fn new(desc: &AvfxParticleDesc, frame: f32, dist_power: f32) -> Self {
+        Self {
+            uv: std::array::from_fn(|idx| DescUv::new(desc, idx, frame)),
+            depth_offset: desc.render.depth_offset,
+            dist_power,
+        }
+    }
+
+    fn vert(&self, p: Vec3, col_sqrt: [f32; 4], du: f32, dv: f32) -> ApricotShapeVertex {
+        let [u0, u1, u2, u3] = self.uv.map(|uv| uv.apply(du, dv));
+        ApricotShapeVertex {
+            pos_depth: [p.x, p.y, p.z, self.depth_offset],
+            color_int4: to_int4_scaled(col_sqrt),
+            uv0_uv1_int4: to_int4_scaled([u0[0], u0[1], u1[0], u1[1]]),
+            uv2_uv3_int4: to_int4_scaled([u2[0], u2[1], u3[0], u3[1]]),
+            dist_param: [self.dist_power, self.dist_power, 1.0, 0.0],
+        }
     }
 }
 
@@ -110,20 +131,13 @@ pub(super) fn push_shape_quad(out: &mut Vec<ApricotShapeVertex>, args: &ShapeQua
     } = args;
     let hx = right * (sx * 0.5);
     let hy = up * (sy * 0.5);
+    let sv = ShapeVertexer::new(desc, frame, dist_power);
     if desc.kind == AvfxParticleKind::Windmill {
         for (p_fracs, uvs) in windmill_quadrants(desc.render.windmill_uv_type == 1) {
             let mk_v = |k: usize| {
                 let (fx, fy) = p_fracs[k];
                 let (du, dv) = uvs[k];
-                make_shape_vert(
-                    desc,
-                    frame,
-                    center + hx * fx + hy * fy,
-                    col_sqrt,
-                    du,
-                    dv,
-                    dist_power,
-                )
+                sv.vert(center + hx * fx + hy * fy, col_sqrt, du, dv)
             };
             let v0 = mk_v(0);
             let v1 = mk_v(1);
@@ -133,42 +147,10 @@ pub(super) fn push_shape_quad(out: &mut Vec<ApricotShapeVertex>, args: &ShapeQua
         }
         return;
     }
-    let a = make_shape_vert(
-        desc,
-        frame,
-        center - hx - hy,
-        col_sqrt,
-        -0.5,
-        0.5,
-        dist_power,
-    );
-    let b = make_shape_vert(
-        desc,
-        frame,
-        center + hx - hy,
-        col_sqrt,
-        0.5,
-        0.5,
-        dist_power,
-    );
-    let c = make_shape_vert(
-        desc,
-        frame,
-        center + hx + hy,
-        col_sqrt,
-        0.5,
-        -0.5,
-        dist_power,
-    );
-    let d = make_shape_vert(
-        desc,
-        frame,
-        center - hx + hy,
-        col_sqrt,
-        -0.5,
-        -0.5,
-        dist_power,
-    );
+    let a = sv.vert(center - hx - hy, col_sqrt, -0.5, 0.5);
+    let b = sv.vert(center + hx - hy, col_sqrt, 0.5, 0.5);
+    let c = sv.vert(center + hx + hy, col_sqrt, 0.5, -0.5);
+    let d = sv.vert(center - hx + hy, col_sqrt, -0.5, -0.5);
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
@@ -191,11 +173,12 @@ pub(super) fn push_powder_quad(
     let vcol = to_int4_scaled(quad.col_sqrt);
     let wc = quad.center.to_array();
     let rot_xyz = [0.0, 0.0, quad.spin_z];
+    let uv = DescUv::new(desc, desc.textures.tc[0].binding.uv_set, frame);
     let mk_v = |lx: f32, ly: f32, du: f32, dv: f32| ApricotPowderVertex {
         local_pos: [lx, ly, desc.render.depth_offset],
         rot_xyz,
         world_center: wc,
-        uv: eval_desc_uv_point(desc, desc.textures.tc[0].binding.uv_set, frame, du, dv),
+        uv: uv.apply(du, dv),
         color_int4: vcol,
     };
     if desc.kind == AvfxParticleKind::Windmill {
@@ -295,12 +278,15 @@ pub(super) fn emit_polyline_shape_verts(
     let (col_b, col_e) = eval_ribbon_endpoints(&em.desc, frame, base_col);
 
     let trail_world = em.base_world;
-    let mut pts: Vec<Vec3> = Vec::with_capacity(p.trail.len().max(4));
-    for &lp in &p.trail {
-        pts.push((trail_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate());
+    // Trails hold at most `MAX_TRAIL_POINTS`; the fallback stroke uses four points.
+    let mut pts_buf = [Vec3::ZERO; MAX_TRAIL_POINTS];
+    let mut n = 0;
+    for (slot, &lp) in pts_buf.iter_mut().zip(&p.trail) {
+        *slot = (trail_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate();
+        n += 1;
     }
-    let arc_len: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-    if pts.len() < 2 || arc_len < 1e-3 {
+    let arc_len: f32 = pts_buf[..n].windows(2).map(|w| w[0].distance(w[1])).sum();
+    if n < 2 || arc_len < 1e-3 {
         let len = (g.length.eval(frame, 0.75).abs() * axis_scale).clamp(0.1, 4.0);
         let head =
             (emit_world * Vec4::new(p.pos_local.x, p.pos_local.y, p.pos_local.z, 1.0)).truncate();
@@ -312,12 +298,13 @@ pub(super) fn emit_polyline_shape_verts(
         let dir_w = (emit_world * dir_l.extend(0.0))
             .truncate()
             .normalize_or(Vec3::Y);
-        pts.clear();
-        for k in 0..4 {
+        n = 4;
+        for (k, slot) in pts_buf[..n].iter_mut().enumerate() {
             let t = k as f32 / 3.0;
-            pts.push(head - dir_w * (len * (1.0 - t)));
+            *slot = head - dir_w * (len * (1.0 - t));
         }
     }
+    let pts = &pts_buf[..n];
     let segs = pts.len() - 1;
     if out.len() + segs * 6 > MAX_QUAD_VERTS {
         return;
@@ -345,13 +332,14 @@ pub(super) fn emit_polyline_shape_verts(
         )
     };
 
+    let sv = ShapeVertexer::new(&em.desc, frame, dist_power);
     let (mut l0, mut r0, mut t0, mut c0) = sample_node(0);
     for idx in 1..pts.len() {
         let (l1, r1, t1, c1) = sample_node(idx);
-        let a = make_shape_vert(&em.desc, frame, l0, c0, t0 - 0.5, -0.5, dist_power);
-        let b = make_shape_vert(&em.desc, frame, r0, c0, t0 - 0.5, 0.5, dist_power);
-        let c = make_shape_vert(&em.desc, frame, r1, c1, t1 - 0.5, 0.5, dist_power);
-        let d = make_shape_vert(&em.desc, frame, l1, c1, t1 - 0.5, -0.5, dist_power);
+        let a = sv.vert(l0, c0, t0 - 0.5, -0.5);
+        let b = sv.vert(r0, c0, t0 - 0.5, 0.5);
+        let c = sv.vert(r1, c1, t1 - 0.5, 0.5);
+        let d = sv.vert(l1, c1, t1 - 0.5, -0.5);
         out.extend_from_slice(&[a, b, c, a, c, d]);
         l0 = l1;
         r0 = r1;
@@ -393,10 +381,11 @@ pub(super) fn emit_line_shape_verts(out: &mut Vec<ApricotShapeVertex>, args: &Sh
         .normalize_or(cam_right)
         * (base_sx * 0.35).max(0.01);
     let (col_b, col_e) = eval_ribbon_endpoints(&em.desc, frame, base_col);
-    let a = make_shape_vert(&em.desc, frame, p0 - side, col_b, -0.5, -0.5, dist_power);
-    let b = make_shape_vert(&em.desc, frame, p0 + side, col_b, -0.5, 0.5, dist_power);
-    let c = make_shape_vert(&em.desc, frame, p1 + side, col_e, 0.5, 0.5, dist_power);
-    let d = make_shape_vert(&em.desc, frame, p1 - side, col_e, 0.5, -0.5, dist_power);
+    let sv = ShapeVertexer::new(&em.desc, frame, dist_power);
+    let a = sv.vert(p0 - side, col_b, -0.5, -0.5);
+    let b = sv.vert(p0 + side, col_b, -0.5, 0.5);
+    let c = sv.vert(p1 + side, col_e, 0.5, 0.5);
+    let d = sv.vert(p1 - side, col_e, 0.5, -0.5);
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
@@ -430,10 +419,11 @@ pub(super) fn emit_laser_shape_verts(
         .cross((camera_pos - p0).normalize_or(Vec3::Z))
         .normalize_or(cam_right)
         * hw;
-    let a = make_shape_vert(&em.desc, frame, p0 - side, base_col, -0.5, 0.5, dist_power);
-    let b = make_shape_vert(&em.desc, frame, p0 + side, base_col, 0.5, 0.5, dist_power);
-    let c = make_shape_vert(&em.desc, frame, p1 + side, base_col, 0.5, -0.5, dist_power);
-    let d = make_shape_vert(&em.desc, frame, p1 - side, base_col, -0.5, -0.5, dist_power);
+    let sv = ShapeVertexer::new(&em.desc, frame, dist_power);
+    let a = sv.vert(p0 - side, base_col, -0.5, 0.5);
+    let b = sv.vert(p0 + side, base_col, 0.5, 0.5);
+    let c = sv.vert(p1 + side, base_col, 0.5, -0.5);
+    let d = sv.vert(p1 - side, base_col, -0.5, -0.5);
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
@@ -472,46 +462,21 @@ pub(super) fn emit_disc_shape_verts(
         (emit_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate()
     };
 
+    let sv = ShapeVertexer::new(&em.desc, frame, dist_power);
+    // Ring points are shared by neighbouring segments: evaluate each angle once.
+    let ring = |u: f32| {
+        (
+            sv.vert(pt(u, r_in, h_in), col_in, u - 0.5, 0.5),
+            sv.vert(pt(u, r_out, h_out), col_out, u - 0.5, -0.5),
+        )
+    };
+    let (mut i0, mut o0) = ring(0.0);
     for s in 0..segs {
-        let u0 = s as f32 / segs as f32;
         let u1 = (s + 1) as f32 / segs as f32;
-        let i0 = make_shape_vert(
-            &em.desc,
-            frame,
-            pt(u0, r_in, h_in),
-            col_in,
-            u0 - 0.5,
-            0.5,
-            dist_power,
-        );
-        let o0 = make_shape_vert(
-            &em.desc,
-            frame,
-            pt(u0, r_out, h_out),
-            col_out,
-            u0 - 0.5,
-            -0.5,
-            dist_power,
-        );
-        let o1 = make_shape_vert(
-            &em.desc,
-            frame,
-            pt(u1, r_out, h_out),
-            col_out,
-            u1 - 0.5,
-            -0.5,
-            dist_power,
-        );
-        let i1 = make_shape_vert(
-            &em.desc,
-            frame,
-            pt(u1, r_in, h_in),
-            col_in,
-            u1 - 0.5,
-            0.5,
-            dist_power,
-        );
+        let (i1, o1) = ring(u1);
         out.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+        i0 = i1;
+        o0 = o1;
     }
 }
 

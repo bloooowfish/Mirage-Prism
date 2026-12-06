@@ -1,9 +1,6 @@
 use anyhow::Result;
 use bytemuck::cast_slice;
-use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE};
-
-use windows::core::Interface;
 
 use super::VisibleBatchSpan;
 use super::bind_cache::{
@@ -15,7 +12,6 @@ use super::instance_pack::{
 };
 use super::transparent_sort::MAX_INSTANCES_PER_DRAW;
 use crate::renderer::Renderer;
-use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
 use crate::renderer::frame_state::FrameInputs;
 use crate::renderer::gpu_cache::CbRole;
@@ -122,147 +118,6 @@ fn pack_spans_into_cpu(
 }
 
 impl Renderer {
-    fn has_moved_animated_opaque_in_frustum(
-        &self,
-        frustum: &Frustum,
-        show_furniture: bool,
-    ) -> bool {
-        for &bi in &self.scene_gpu.animated_batches {
-            let batch = &self.scene_gpu.batches[bi];
-            if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
-                continue;
-            }
-            if !batch.any_always_visible
-                && !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
-            {
-                continue;
-            }
-            for inst in &batch.instances {
-                if !show_furniture && inst.is_furniture {
-                    continue;
-                }
-                if !inst.world.abs_diff_eq(inst.prev_world, 1e-4)
-                    && (inst.always_visible
-                        || frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    pub(crate) fn collect_visible_opaque_batches(
-        &mut self,
-        frustum: &Frustum,
-        cam_pos: Vec3,
-        use_hiz: bool,
-        show_furniture: bool,
-    ) {
-        let anim_moved = self.has_moved_animated_opaque_in_frustum(frustum, show_furniture);
-        self.scratch
-            .water_occ
-            .observe_hiz_generation(self.scene_gpu.hiz.generation());
-        self.scratch.water_occ.begin_frame(
-            &self.gpu.ctx,
-            cam_pos,
-            frustum,
-            show_furniture,
-            self.scene_gpu.anim_motion_epoch,
-            anim_moved,
-        );
-
-        self.scratch.visible_inst_pool.clear();
-        self.scratch.visible_prepass_spans.clear();
-        self.scratch.visible_discard_spans.clear();
-        self.scratch.opaque_ring_packed = false;
-        self.scratch.opaque_ring_valid = false;
-        self.scratch.prev_ring_packed = false;
-        self.scratch.prev_ring_valid = false;
-        self.scratch.visible_decal_cached = false;
-        self.scratch.visible_transparent_cached = false;
-        self.scratch.visible_lightshaft_cached = false;
-
-        let buckets = self.scratch.batch_buckets.get_or_init(|| {
-            crate::renderer::scene_gpu::BatchBuckets::from_batches(&self.scene_gpu.batches)
-        });
-        for &batch_idx in &buckets.opaque {
-            let batch = &self.scene_gpu.batches[batch_idx];
-            if !batch.any_always_visible {
-                if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
-                    continue;
-                }
-                if use_hiz
-                    && self.scene_gpu.hiz.is_aabb_occluded(
-                        batch.batch_aabb_min,
-                        batch.batch_aabb_max,
-                        cam_pos,
-                    )
-                {
-                    continue;
-                }
-            }
-
-            let start = self.scratch.visible_inst_pool.len();
-            let mut min_dist_sq = f32::INFINITY;
-            for (ii, inst) in batch.instances.iter().enumerate() {
-                if !inst.visible || (!show_furniture && inst.is_furniture) {
-                    continue;
-                }
-                let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
-                if inst.clip_distance >= 1.0 && d2 > inst.clip_distance * inst.clip_distance {
-                    continue;
-                }
-                if !inst.always_visible {
-                    if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
-                        continue;
-                    }
-                    if use_hiz
-                        && !inst.is_animated
-                        && self.scene_gpu.hiz.is_aabb_occluded(
-                            inst.aabb_min,
-                            inst.aabb_max,
-                            cam_pos,
-                        )
-                    {
-                        continue;
-                    }
-                }
-                self.scratch.visible_inst_pool.push(ii);
-                if d2 < min_dist_sq {
-                    min_dist_sq = d2;
-                }
-            }
-            let len = self.scratch.visible_inst_pool.len() - start;
-            if len > 0 {
-                let span = VisibleBatchSpan {
-                    batch_idx,
-                    start,
-                    len,
-                    dist_sq: min_dist_sq,
-                    chunk_start: 0,
-                    chunk_count: 0,
-                };
-                if batch.uses_discard {
-                    self.scratch.visible_discard_spans.push(span);
-                } else {
-                    self.scratch.visible_prepass_spans.push(span);
-                }
-            }
-        }
-
-        self.scratch.visible_prepass_spans.sort_by(|a, b| {
-            a.dist_sq
-                .total_cmp(&b.dist_sq)
-                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
-        });
-        self.scratch.visible_discard_spans.sort_by(|a, b| {
-            a.dist_sq
-                .total_cmp(&b.dist_sq)
-                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
-        });
-    }
-
     fn ensure_opaque_chunks_packed(&mut self, pack_ctx: &InstancePackCtx) -> Result<()> {
         if self.scratch.opaque_ring_packed {
             return Ok(());
@@ -277,6 +132,7 @@ impl Renderer {
         if can_use_ring {
             let ring_buf = self.scratch.cb_instancing_ring.as_ref().unwrap();
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            crate::renderer::profiler::note_dynamic_upload();
             // SAFETY: `ring_buf` is a dynamic CB of `INSTANCE_RING_MAX_CONSTANTS * 16` bytes;
             // write-discard mapping stays valid until `Unmap` below and `needed_consts` fits inside.
             unsafe {
@@ -479,6 +335,7 @@ impl Renderer {
 
         let ring_buf = self.scratch.cb_prev_instancing_ring.as_ref().unwrap();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        crate::renderer::profiler::note_dynamic_upload();
         // SAFETY: `ring_buf` is a dynamic CB of `PREV_INSTANCE_RING_MAX_CONSTANTS * 16` bytes;
         // `needed_consts` fits inside and mapping stays valid until `Unmap` below.
         unsafe {
@@ -621,13 +478,11 @@ impl Renderer {
             .sort_unstable_by_key(|s| {
                 let b = &batches[s.batch_idx];
                 (
-                    b.vs.as_raw() as usize,
-                    b.ps.as_raw() as usize,
-                    b.layout.as_raw() as usize,
+                    b.pipeline_sort_key.0,
+                    b.pipeline_sort_key.1,
+                    b.pipeline_sort_key.2,
                     b.two_sided,
-                    b.ps_srvs[0]
-                        .as_ref()
-                        .map_or(0usize, |v| v.as_raw() as usize),
+                    b.pipeline_sort_key.3,
                     s.batch_idx,
                 )
             });

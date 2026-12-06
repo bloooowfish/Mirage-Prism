@@ -62,6 +62,8 @@ fn stage5_housing_ssao_reset_and_explicit_display_preserve_cli_and_preferences()
         limit_idle_fps: false,
         last_user_activity: std::time::Instant::now(),
         idle_fps_active: false,
+        ambient_only_frame: false,
+        ambient_fps_active: false,
         size_explicit: true,
         settings_writer: SettingsWriter::new(&f.settings, false),
         settings: f.settings,

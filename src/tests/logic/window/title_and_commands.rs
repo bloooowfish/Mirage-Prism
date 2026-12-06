@@ -8,21 +8,18 @@ fn format_save_toast_flags_over_limit_across_languages() {
     let ok_budget = BudgetStatus {
         used: 300,
         limit: 300,
-        hidden_count: 0,
         near_limit: true,
         over_limit: false,
     };
     let over_int = BudgetStatus {
         used: 305,
         limit: 300,
-        hidden_count: 0,
         near_limit: true,
         over_limit: true,
     };
     let over_ext = BudgetStatus {
         used: 45,
         limit: 40,
-        hidden_count: 0,
         near_limit: true,
         over_limit: true,
     };
@@ -238,23 +235,64 @@ fn quick_no_assets_idle_fps_timeout_and_target_caps() {
     ));
 
     assert_eq!(
-        crate::window::effective_target_fps(0, true, true, true),
+        crate::window::effective_target_fps(0, true, true, (true, false)),
         (Some(15), true)
     );
     assert_eq!(
-        crate::window::effective_target_fps(10, true, true, true),
+        crate::window::effective_target_fps(10, true, true, (true, false)),
         (Some(10), true)
     );
     assert_eq!(
-        crate::window::effective_target_fps(144, true, true, false),
+        crate::window::effective_target_fps(144, true, true, (false, false)),
         (Some(144), false)
     );
     assert_eq!(
-        crate::window::effective_target_fps(0, true, true, false),
+        crate::window::effective_target_fps(0, true, true, (false, false)),
         (None, false)
     );
     assert_eq!(
-        crate::window::effective_target_fps(0, false, true, false),
+        crate::window::effective_target_fps(0, false, true, (false, false)),
+        (Some(15), true)
+    );
+}
+
+#[test]
+fn quick_no_assets_ambient_fps_cap_needs_quiet_ambient_only_frames() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let quiet = base + Duration::from_secs(2);
+    assert!(crate::window::is_ambient_fps_active(
+        true, base, quiet, true
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        true,
+        base,
+        base + Duration::from_millis(1999),
+        true
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        true, base, quiet, false
+    ));
+    assert!(!crate::window::is_ambient_fps_active(
+        false, base, quiet, true
+    ));
+
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, (false, true)),
+        (Some(30), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(144, true, true, (false, true)),
+        (Some(30), true)
+    );
+    assert_eq!(
+        crate::window::effective_target_fps(24, true, true, (false, true)),
+        (Some(24), true)
+    );
+    // The long idle cap still wins.
+    assert_eq!(
+        crate::window::effective_target_fps(0, true, true, (true, true)),
         (Some(15), true)
     );
 }
@@ -431,4 +469,49 @@ fn tab_and_space_reach_dialogs_but_stay_viewport_keys_otherwise() {
     // When a dialog is open (passed as ui_wants_keyboard || dialog_open), WASD/Space flight stays blocked.
     let arb = InputArbitrator::new(WorkspaceMode::Edit);
     assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
+}
+
+#[test]
+fn coalesce_input_events_merges_rotate_and_move_without_crossing_barriers() {
+    use crate::window::{InputEvent, coalesce_input_events};
+    use egui::PointerButton;
+
+    let input = vec![
+        InputEvent::Rotate(3, -2),
+        InputEvent::Rotate(4, 5),
+        InputEvent::Rotate(i32::MAX, 1),
+        InputEvent::Move(10.0, 20.0),
+        InputEvent::Move(30.0, 40.0),
+        InputEvent::Button {
+            x: 30.0,
+            y: 40.0,
+            button: PointerButton::Primary,
+            down: true,
+            modifiers: [false; 3],
+        },
+        InputEvent::Move(35.0, 45.0),
+        InputEvent::Rotate(-1, 2),
+        InputEvent::Rotate(2, -3),
+        InputEvent::FocusLost,
+        InputEvent::Rotate(5, 6),
+    ];
+    let out = coalesce_input_events(input);
+    assert_eq!(
+        out,
+        vec![
+            InputEvent::Rotate(i32::MAX, 4),
+            InputEvent::Move(30.0, 40.0),
+            InputEvent::Button {
+                x: 30.0,
+                y: 40.0,
+                button: PointerButton::Primary,
+                down: true,
+                modifiers: [false; 3],
+            },
+            InputEvent::Move(35.0, 45.0),
+            InputEvent::Rotate(1, -1),
+            InputEvent::FocusLost,
+            InputEvent::Rotate(5, 6),
+        ]
+    );
 }
