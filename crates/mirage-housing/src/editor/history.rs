@@ -61,6 +61,14 @@ impl UndoHistory {
         self.timelines.mark_saved();
     }
 
+    pub fn mark_saved_at_revision(&mut self, revision: u64) {
+        if self.global_rev == revision {
+            self.timelines.mark_saved();
+        } else {
+            self.timelines.forget_saved();
+        }
+    }
+
     pub fn current_revision(&self) -> u64 {
         self.global_rev
     }

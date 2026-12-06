@@ -470,3 +470,48 @@ fn tab_and_space_reach_dialogs_but_stay_viewport_keys_otherwise() {
     let arb = InputArbitrator::new(WorkspaceMode::Edit);
     assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
 }
+
+#[test]
+fn coalesce_input_events_merges_rotate_and_move_without_crossing_barriers() {
+    use crate::window::{InputEvent, coalesce_input_events};
+    use egui::PointerButton;
+
+    let input = vec![
+        InputEvent::Rotate(3, -2),
+        InputEvent::Rotate(4, 5),
+        InputEvent::Rotate(i32::MAX, 1),
+        InputEvent::Move(10.0, 20.0),
+        InputEvent::Move(30.0, 40.0),
+        InputEvent::Button {
+            x: 30.0,
+            y: 40.0,
+            button: PointerButton::Primary,
+            down: true,
+            modifiers: [false; 3],
+        },
+        InputEvent::Move(35.0, 45.0),
+        InputEvent::Rotate(-1, 2),
+        InputEvent::Rotate(2, -3),
+        InputEvent::FocusLost,
+        InputEvent::Rotate(5, 6),
+    ];
+    let out = coalesce_input_events(input);
+    assert_eq!(
+        out,
+        vec![
+            InputEvent::Rotate(i32::MAX, 4),
+            InputEvent::Move(30.0, 40.0),
+            InputEvent::Button {
+                x: 30.0,
+                y: 40.0,
+                button: PointerButton::Primary,
+                down: true,
+                modifiers: [false; 3],
+            },
+            InputEvent::Move(35.0, 45.0),
+            InputEvent::Rotate(1, -1),
+            InputEvent::FocusLost,
+            InputEvent::Rotate(5, 6),
+        ]
+    );
+}

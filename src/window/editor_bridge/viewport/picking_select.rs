@@ -68,16 +68,23 @@ impl EditorRuntime {
         (None, self.viewport.last_click_hits.first().copied())
     }
 
-    pub(super) fn update_idle_hover(&mut self, px: [f32; 2], ctx: &mut ViewportEnv<'_>) {
-        let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
+    pub(super) fn update_idle_hover_with_views(
+        &mut self,
+        px: [f32; 2],
+        camera: &crate::renderer::camera::Camera,
+        renderer: &mut crate::renderer::Renderer,
+        assets: &mut crate::assets::GameAssets,
+        show_furniture: bool,
+    ) {
+        let (vp, inv_vp, size) = self.viewport_matrices(camera);
         let hit_scale = self.viewport.last_ui_ppp.max(1.0);
-        if let Some(basis) = self.compute_gizmo_basis(ctx.camera, ctx.options.scene.show_furniture)
+        if let Some(basis) = self.compute_gizmo_basis(camera, show_furniture)
             && let Some(handle) = hit_test_gizmo_2d(
                 px,
                 &basis,
                 vp,
                 size,
-                ctx.camera.pos,
+                camera.pos,
                 self.viewport.arbitrator.tool(),
                 hit_scale,
             )
@@ -91,12 +98,9 @@ impl EditorRuntime {
             self.viewport.hovered_owner = None;
             return;
         };
-        let pick = self.live.pick_viewport_ray(
-            ctx.renderer,
-            ctx.assets,
-            &ray,
-            ctx.options.scene.show_furniture,
-        );
+        let pick = self
+            .live
+            .pick_viewport_ray(renderer, assets, &ray, show_furniture);
         self.viewport.hovered_owner = pick.placed_hits.first().map(|h| h.owner);
     }
 

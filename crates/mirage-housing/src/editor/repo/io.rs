@@ -1,14 +1,16 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, anyhow};
 
+use super::index::write_index_entries;
 use super::{
-    ATOMIC_SEQ, INDEX_STALE, LEGACY_PRESET_EXT, PRESET_EXT, PresetMetadataPatch, PresetRepository,
-    PresetSummary,
+    ATOMIC_SEQ, INDEX_FILE, INDEX_STALE, LEGACY_PRESET_EXT, PRESET_EXT, PresetMetadataPatch,
+    PresetRepository, PresetSummary,
 };
 use crate::catalog::HousingCatalog;
 #[cfg(test)]
@@ -94,6 +96,50 @@ impl PresetRepository {
         let target = self.save_body_owned(&mut doc, &prev_id, catalog, now_unix)?;
         self.finish_save(&target);
         Ok((doc, target))
+    }
+
+    pub fn prepare_manual_save(
+        &self,
+        mut proposed: PresetDocument,
+        catalog: Option<Arc<HousingCatalog>>,
+        now_unix: u64,
+    ) -> Result<PreparedManualSave> {
+        proposed.validate_and_sanitize()?;
+        if proposed.meta.created_at_unix == 0 {
+            proposed.meta.created_at_unix = now_unix;
+        }
+        proposed.meta.updated_at_unix = now_unix;
+        let preset_id = proposed.meta.id.clone();
+        let target = self.preset_path_for(&preset_id, proposed.shell.size);
+        let old_path = self
+            .entries
+            .get(&preset_id)
+            .map(|s| self.root.join(&s.relative_path));
+        let legacy_same_size = self.legacy_preset_path_for(&preset_id, proposed.shell.size);
+        let autosave_path = self.autosave_path(&preset_id);
+        let index_entries = self.entries.values().cloned().collect();
+        Ok(PreparedManualSave {
+            preset_id,
+            doc: proposed,
+            catalog,
+            root: self.root.clone(),
+            target,
+            old_path,
+            legacy_same_size,
+            autosave_path,
+            index_entries,
+        })
+    }
+
+    pub fn apply_completed_manual_save(
+        &mut self,
+        completed: CompletedManualSave,
+    ) -> PresetMetadata {
+        let meta = completed.meta;
+        self.entries.insert(completed.preset_id, completed.summary);
+        self.revision = self.revision.wrapping_add(1);
+        self.index_warning = completed.index_warning;
+        meta
     }
 
     fn finish_save(&mut self, target: &Path) {
@@ -307,6 +353,67 @@ impl PresetRepository {
         let json = encode_preset_json(doc, catalog)?;
         write_atomic(dst_path, json.as_bytes())
     }
+}
+
+pub struct PreparedManualSave {
+    pub preset_id: PresetId,
+    pub doc: PresetDocument,
+    pub catalog: Option<Arc<HousingCatalog>>,
+    pub root: PathBuf,
+    pub target: PathBuf,
+    pub old_path: Option<PathBuf>,
+    pub legacy_same_size: PathBuf,
+    pub autosave_path: PathBuf,
+    pub index_entries: Vec<PresetSummary>,
+}
+
+pub struct CompletedManualSave {
+    pub preset_id: PresetId,
+    pub meta: PresetMetadata,
+    pub summary: PresetSummary,
+    pub index_warning: Option<String>,
+}
+
+pub fn execute_prepared_manual_save(mut job: PreparedManualSave) -> Result<CompletedManualSave> {
+    let json = encode_preset_json(&job.doc, job.catalog.as_deref())?;
+    write_atomic(&job.target, json.as_bytes())?;
+    if let Some(prev) = job.old_path.as_ref()
+        && prev != &job.target
+        && prev.exists()
+    {
+        let _ = fs::remove_file(prev);
+    }
+    if job.legacy_same_size != job.target && job.legacy_same_size.exists() {
+        let _ = fs::remove_file(&job.legacy_same_size);
+    }
+    let _ = fs::remove_file(&job.autosave_path);
+    let (len, mtime) = file_len_mtime(&job.target);
+    let rel = rel_string(&job.root, &job.target);
+    let summary = PresetSummary::from_doc(&job.doc, rel, len, mtime);
+    job.index_entries.retain(|e| e.id != job.preset_id);
+    job.index_entries.push(summary.clone());
+    let index_warning = match write_index_entries(&job.root, job.index_entries) {
+        Ok(()) => {
+            tracing::info!(target: "mirage_prism::editor::io", operation = "preset_save", "Preset saved");
+            None
+        }
+        Err(err) => {
+            if let Some(parent) = job.target.parent()
+                && let Err(mark_err) = fs::write(parent.join(INDEX_STALE), b"")
+            {
+                tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_index_mark", os_error = mark_err.raw_os_error(), "Could not mark index for repair");
+            }
+            let message = format!("{}: {err:#}", job.root.join(INDEX_FILE).display());
+            tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_index_write", error_kind = crate::logging::error_kind(&err), "Could not update preset index");
+            Some(message)
+        }
+    };
+    Ok(CompletedManualSave {
+        preset_id: job.preset_id,
+        meta: job.doc.meta,
+        summary,
+        index_warning,
+    })
 }
 
 pub(crate) fn strip_preset_ext(name: &str) -> &str {

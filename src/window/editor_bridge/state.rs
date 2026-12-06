@@ -66,6 +66,7 @@ pub(in crate::window) struct ViewportInteractionState {
     pub arbitrator: InputArbitrator,
     pub placement_target: Option<PlacementTarget>,
     pub last_mouse_px: [f32; 2],
+    pub idle_hover_dirty: bool,
     pub hovered_owner: Option<SceneOwner>,
     pub hovered_gizmo_handle: Option<GizmoHandle>,
     pub(super) active_gizmo_drag: Option<GizmoDragSession>,
@@ -94,6 +95,7 @@ impl ViewportInteractionState {
         self.active_marquee = None;
         self.hovered_owner = None;
         self.hovered_gizmo_handle = None;
+        self.idle_hover_dirty = false;
         self.last_click_hits.clear();
         self.last_click_shell_hit = None;
         self.ghost_hover = None;

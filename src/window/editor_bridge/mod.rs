@@ -226,6 +226,7 @@ impl EditorRuntime {
                 arbitrator,
                 placement_target: None,
                 last_mouse_px: [0.0, 0.0],
+                idle_hover_dirty: false,
                 hovered_owner: None,
                 hovered_gizmo_handle: None,
                 active_gizmo_drag: None,
@@ -318,6 +319,7 @@ impl EditorRuntime {
                 CatalogLoadState::Ready(_)
             )
             || self.library.pending_preset.is_some()
+            || self.library.autosave_worker.has_pending_manual_save()
             || self.viewport.active_gizmo_drag.is_some()
             || self.viewport.active_marquee.is_some()
             || self.active_ghost().is_some()
@@ -417,6 +419,9 @@ impl EditorRuntime {
             updated = true;
         }
         self.library.designs_tab_was_open = designs_open;
+        if self.poll_manual_save_result() {
+            updated = true;
+        }
         self.tick_autosave();
         updated
     }

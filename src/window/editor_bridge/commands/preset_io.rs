@@ -17,6 +17,12 @@ use crate::window::file_dialog::{FileFilter, open_file_dialog, save_file_dialog}
 
 impl EditorRuntime {
     pub(super) fn handle_preset_cmd(&mut self, cmd: PresetCmd, env: &mut CommandDispatchEnv<'_>) {
+        if !matches!(
+            cmd,
+            PresetCmd::SavePreset | PresetCmd::ExportShoppingList { .. }
+        ) {
+            self.flush_pending_preset_io();
+        }
         let now_unix = current_unix_seconds();
         if matches!(
             cmd,
@@ -463,7 +469,7 @@ impl EditorRuntime {
         env: &mut CommandDispatchEnv<'_>,
     ) {
         if save_first {
-            self.save_active_preset();
+            self.save_active_preset_sync();
             if self.session.is_dirty() {
                 return;
             }

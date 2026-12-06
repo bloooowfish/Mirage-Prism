@@ -24,14 +24,16 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub(super) enum ImeInput {
+#[derive(Debug, PartialEq)]
+pub(crate) enum ImeInput {
     Enabled,
     Preedit(String),
     Commit(String),
     Disabled,
 }
 
-pub(super) enum InputEvent {
+#[derive(Debug, PartialEq)]
+pub(crate) enum InputEvent {
     Move(f32, f32),
     Rotate(i32, i32),
     Button {
@@ -61,6 +63,24 @@ pub(super) enum InputEvent {
     ToggleFullscreen,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     DropFile(PathBuf),
+}
+
+pub(crate) fn coalesce_input_events(events: Vec<InputEvent>) -> Vec<InputEvent> {
+    let mut out = Vec::with_capacity(events.len());
+    for ev in events {
+        match (out.last_mut(), ev) {
+            (Some(InputEvent::Rotate(px, py)), InputEvent::Rotate(dx, dy)) => {
+                *px = px.saturating_add(dx);
+                *py = py.saturating_add(dy);
+            }
+            (Some(InputEvent::Move(px, py)), InputEvent::Move(x, y)) => {
+                *px = x;
+                *py = y;
+            }
+            (_, ev) => out.push(ev),
+        }
+    }
+    out
 }
 
 pub(super) fn current_modifiers() -> [bool; 3] {

@@ -188,6 +188,13 @@ pub(super) fn overlay(
     let mode = state.editor.viewport.arbitrator.mode();
     if mode == WorkspaceMode::Edit {
         state.editor.refresh_validation();
+        state.editor.refresh_idle_hover_if_dirty(
+            &state.camera,
+            renderer,
+            assets,
+            state.options.scene.show_furniture,
+            &state.ui,
+        );
         if state.editor.take_ghost_hover_dirty() {
             state.editor.refresh_ghost_hover_after_camera_move(
                 &state.camera,

@@ -374,13 +374,23 @@ fn interactive_camera(
     camera
 }
 
+pub(crate) fn apply_interactive_render_defaults(
+    opts: &mut RenderOptions,
+    args: &CliArgs,
+    app_settings: &settings::AppSettings,
+    default_enable_ssao: bool,
+) {
+    app_settings.graphics.apply_to_render_options(opts);
+    opts.scene.max_fps = app_settings.display.sanitized().max_fps;
+    LaunchRenderOverrides::from_cli(args).apply_to_options(opts, default_enable_ssao);
+}
+
 fn build_interactive_render_options(
     args: &CliArgs,
     scene: &Scene,
     app_settings: &settings::AppSettings,
 ) -> RenderOptions {
     let mut opts = headless::build_render_options(args, scene);
-    app_settings.graphics.apply_to_render_options(&mut opts);
-    LaunchRenderOverrides::from_cli(args).apply_to_options(&mut opts, scene.default_enable_ssao);
+    apply_interactive_render_defaults(&mut opts, args, app_settings, scene.default_enable_ssao);
     opts
 }

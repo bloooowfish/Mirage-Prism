@@ -116,15 +116,18 @@ impl PresetRepository {
     }
 
     pub(super) fn write_index(&self) -> Result<()> {
-        let mut entries: Vec<PresetSummary> = self.entries.values().cloned().collect();
-        entries.sort_by(|a, b| a.id.cmp(&b.id));
-        let idx = PresetIndexFile {
-            version: INDEX_VERSION,
-            entries,
-        };
-        let bytes = serde_json::to_vec_pretty(&idx)?;
-        write_atomic(&self.root.join(INDEX_FILE), &bytes)
+        write_index_entries(&self.root, self.entries.values().cloned().collect())
     }
+}
+
+pub(super) fn write_index_entries(root: &Path, mut entries: Vec<PresetSummary>) -> Result<()> {
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    let idx = PresetIndexFile {
+        version: INDEX_VERSION,
+        entries,
+    };
+    let bytes = serde_json::to_vec_pretty(&idx)?;
+    write_atomic(&root.join(INDEX_FILE), &bytes)
 }
 
 pub(super) fn ensure_repo_dirs(root: &Path) -> Result<()> {

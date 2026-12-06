@@ -142,6 +142,10 @@ impl EditorSession {
         self.history.mark_saved();
     }
 
+    pub fn mark_saved_at_revision(&mut self, revision: u64) {
+        self.history.mark_saved_at_revision(revision);
+    }
+
     pub fn budget_status(&self, scope: ZoneScope) -> BudgetStatus {
         let objects = self.document.scope_objects(scope);
         let used = objects.len();

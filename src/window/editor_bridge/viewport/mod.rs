@@ -98,7 +98,34 @@ impl EditorRuntime {
             && matches!(self.viewport.arbitrator.state(), InteractionState::Idle)
             && !ctx.ui.wants_pointer_at(px)
         {
-            self.update_idle_hover(px, ctx);
+            self.viewport.idle_hover_dirty = true;
+        } else if !matches!(
+            self.viewport.arbitrator.state(),
+            InteractionState::GizmoDrag { .. }
+        ) {
+            self.viewport.idle_hover_dirty = false;
+            self.viewport.hovered_gizmo_handle = None;
+            self.viewport.hovered_owner = None;
+        }
+    }
+
+    pub(in crate::window) fn refresh_idle_hover_if_dirty(
+        &mut self,
+        camera: &Camera,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        show_furniture: bool,
+        ui: &UiOverlay,
+    ) {
+        if !std::mem::take(&mut self.viewport.idle_hover_dirty) {
+            return;
+        }
+        let px = self.viewport.last_mouse_px;
+        if self.viewport.arbitrator.mode() == WorkspaceMode::Edit
+            && matches!(self.viewport.arbitrator.state(), InteractionState::Idle)
+            && !ui.wants_pointer_at(px)
+        {
+            self.update_idle_hover_with_views(px, camera, renderer, assets, show_furniture);
         } else if !matches!(
             self.viewport.arbitrator.state(),
             InteractionState::GizmoDrag { .. }

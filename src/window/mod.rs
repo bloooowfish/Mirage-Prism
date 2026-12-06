@@ -60,6 +60,8 @@ pub(crate) use self::frame::{effective_target_fps, is_ambient_fps_active, is_idl
 pub(crate) use self::title::format_clean_title;
 #[cfg(all(test, any(debug_assertions, feature = "debug-compare")))]
 pub(crate) use self::title::{TitleTelemetry, format_debug_title};
+#[cfg(test)]
+pub(crate) use self::wndproc::{InputEvent, coalesce_input_events};
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 
@@ -604,7 +606,7 @@ fn dispatch_input(
     window.pump();
     let (w, h) = window.client_size();
     state.ui.set_pixels_per_point(w, h, window.dpi_scale());
-    let events = window.messages.take();
+    let events = wndproc::coalesce_input_events(window.messages.take());
     let had_events = !events.is_empty();
     let now = Instant::now();
     for event in events {
