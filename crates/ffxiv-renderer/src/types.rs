@@ -78,6 +78,13 @@ pub(crate) struct PreparedSubPass {
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiscardMode {
+    None,
+    DitherOnly,
+    Always,
+}
+
 #[derive(Clone)]
 pub struct PreparedBatch {
     pub(crate) vb: ID3D11Buffer,
@@ -97,7 +104,9 @@ pub struct PreparedBatch {
     pub(crate) ps: ID3D11PixelShader,
     pub(crate) two_sided: bool,
     pub(crate) local_shadow_two_sided: bool,
+    pub(crate) discard_mode: DiscardMode,
     pub(crate) uses_discard: bool,
+    pub(crate) pipeline_sort_key: (u64, u32, u32, u64),
     pub(crate) is_transparent: bool,
     pub(crate) is_water: bool,
     pub(crate) is_lightshaft: bool,

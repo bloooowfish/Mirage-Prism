@@ -8,11 +8,12 @@
 use glam::Vec3;
 
 use super::VisibleBatchSpan;
+use super::instance_pack::instance_dither_alpha_from_d2;
 use crate::renderer::Renderer;
 use crate::renderer::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb};
 use crate::renderer::frame_parallel::{frame_thread_count, par_chunks_with};
 use crate::renderer::scene_gpu::SceneGpuData;
-use crate::renderer::types::PreparedBatch;
+use crate::renderer::types::{BatchInstance, DiscardMode, PreparedBatch};
 
 /// Scenes with fewer opaque instances are culled on the calling thread.
 const MIN_PARALLEL_INSTANCES: usize = 16_384;
@@ -23,6 +24,7 @@ pub(crate) struct OpaqueCullChunk {
     pool: Vec<usize>,
     prepass: Vec<VisibleBatchSpan>,
     discard: Vec<VisibleBatchSpan>,
+    scratch_discard: Vec<usize>,
 }
 
 /// Camera state every opaque visibility test reads.
@@ -82,6 +84,49 @@ fn batch_is_culled(view: &OpaqueCullView<'_>, batch: &PreparedBatch) -> bool {
             .is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, view.cam_pos)
 }
 
+fn is_instance_visible(view: &OpaqueCullView<'_>, inst: &BatchInstance) -> Option<f32> {
+    if !inst.visible || (!view.show_furniture && inst.is_furniture) {
+        return None;
+    }
+    let d2 = dist_sq_point_to_aabb(view.cam_pos, inst.aabb_min, inst.aabb_max);
+    if inst.clip_distance >= 1.0 && d2 > inst.clip_distance * inst.clip_distance {
+        return None;
+    }
+    if !inst.always_visible {
+        if !view.frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
+            return None;
+        }
+        if view.use_hiz
+            && !inst.is_animated
+            && view
+                .hiz
+                .is_aabb_occluded(inst.aabb_min, inst.aabb_max, view.cam_pos)
+        {
+            return None;
+        }
+    }
+    Some(d2)
+}
+
+fn push_span(
+    out: &mut Vec<VisibleBatchSpan>,
+    batch_idx: usize,
+    start: usize,
+    len: usize,
+    dist_sq: f32,
+) {
+    if len > 0 {
+        out.push(VisibleBatchSpan {
+            batch_idx,
+            start,
+            len,
+            dist_sq,
+            chunk_start: 0,
+            chunk_count: 0,
+        });
+    }
+}
+
 /// Appends the visible instances of `batch` to `out.pool` and its span, if any.
 fn cull_opaque_batch(
     view: &OpaqueCullView<'_>,
@@ -92,50 +137,66 @@ fn cull_opaque_batch(
     if batch_is_culled(view, batch) {
         return;
     }
+    if batch.discard_mode == DiscardMode::DitherOnly {
+        let prepass_start = out.pool.len();
+        let mut prepass_min_d2 = f32::INFINITY;
+        let mut discard_min_d2 = f32::INFINITY;
+        out.scratch_discard.clear();
+        for (ii, inst) in batch.instances.iter().enumerate() {
+            let Some(d2) = is_instance_visible(view, inst) else {
+                continue;
+            };
+            if instance_dither_alpha_from_d2(d2, inst.clip_distance) >= 1.0 {
+                out.pool.push(ii);
+                prepass_min_d2 = prepass_min_d2.min(d2);
+            } else {
+                out.scratch_discard.push(ii);
+                discard_min_d2 = discard_min_d2.min(d2);
+            }
+        }
+        push_span(
+            &mut out.prepass,
+            batch_idx,
+            prepass_start,
+            out.pool.len() - prepass_start,
+            prepass_min_d2,
+        );
+        if !out.scratch_discard.is_empty() {
+            let discard_start = out.pool.len();
+            let discard_len = out.scratch_discard.len();
+            out.pool.extend_from_slice(&out.scratch_discard);
+            out.scratch_discard.clear();
+            push_span(
+                &mut out.discard,
+                batch_idx,
+                discard_start,
+                discard_len,
+                discard_min_d2,
+            );
+        }
+        return;
+    }
+
     let start = out.pool.len();
     let mut min_dist_sq = f32::INFINITY;
     for (ii, inst) in batch.instances.iter().enumerate() {
-        if !inst.visible || (!view.show_furniture && inst.is_furniture) {
+        let Some(d2) = is_instance_visible(view, inst) else {
             continue;
-        }
-        let d2 = dist_sq_point_to_aabb(view.cam_pos, inst.aabb_min, inst.aabb_max);
-        if inst.clip_distance >= 1.0 && d2 > inst.clip_distance * inst.clip_distance {
-            continue;
-        }
-        if !inst.always_visible {
-            if !view.frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
-                continue;
-            }
-            if view.use_hiz
-                && !inst.is_animated
-                && view
-                    .hiz
-                    .is_aabb_occluded(inst.aabb_min, inst.aabb_max, view.cam_pos)
-            {
-                continue;
-            }
-        }
-        out.pool.push(ii);
-        if d2 < min_dist_sq {
-            min_dist_sq = d2;
-        }
-    }
-    let len = out.pool.len() - start;
-    if len > 0 {
-        let span = VisibleBatchSpan {
-            batch_idx,
-            start,
-            len,
-            dist_sq: min_dist_sq,
-            chunk_start: 0,
-            chunk_count: 0,
         };
-        if batch.uses_discard {
-            out.discard.push(span);
-        } else {
-            out.prepass.push(span);
-        }
+        out.pool.push(ii);
+        min_dist_sq = min_dist_sq.min(d2);
     }
+    let target = match batch.discard_mode {
+        DiscardMode::None => &mut out.prepass,
+        DiscardMode::Always | DiscardMode::DitherOnly => &mut out.discard,
+    };
+    push_span(
+        target,
+        batch_idx,
+        start,
+        out.pool.len() - start,
+        min_dist_sq,
+    );
 }
 
 fn sort_spans_by_distance(spans: &mut [VisibleBatchSpan]) {

@@ -136,11 +136,13 @@ impl PostEffectPipeline {
         &mut self,
         ctx: &ID3D11DeviceContext,
         enable_auto_exposure: bool,
+        blocking_readback: bool,
     ) -> f32 {
         self.eye.begin_frame_hdr_scale(
             ctx,
             &self.luminance.adapt_readback_ring,
             enable_auto_exposure,
+            blocking_readback,
         )
     }
 

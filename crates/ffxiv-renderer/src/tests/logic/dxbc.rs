@@ -1,4 +1,6 @@
-use crate::renderer::{dxbc_ps_output_count, dxbc_ps_uses_discard, shaders::compile_hlsl};
+use crate::renderer::{
+    dxbc_ps_discard_count, dxbc_ps_output_count, dxbc_ps_uses_discard, shaders::compile_hlsl,
+};
 use crate::tests::shader_disassembly::{assembly_uses_discard, disassemble};
 use anyhow::Result;
 
@@ -112,4 +114,17 @@ fn stage4_shader_chunk_ends_at_a_dword_and_respects_the_declared_program() {
     assert!(dxbc_ps_uses_discard(&short_container));
     assert!(!dxbc_ps_uses_discard(&program(b"SHEX", 4, &[53, 2])));
     assert!(!dxbc_ps_uses_discard(&program(b"SHDR", 3, &[RET, 13])));
+}
+
+#[test]
+fn dxbc_discard_count_distinguishes_single_vs_multiple_discards() {
+    let dcl_siv = [(4 << 24) | 103, 0x0010_20f2, 0, 1];
+    let discard = [(3 << 24) | (1 << 18) | 13, 0x0010_000a, 0];
+    let zero = [&dcl_siv[..], &[RET]].concat();
+    let one = [&dcl_siv[..], &discard, &[RET]].concat();
+    let two = [&dcl_siv[..], &discard, &discard, &[RET]].concat();
+    assert_eq!(dxbc_ps_discard_count(&program(b"SHEX", 7, &zero)), Some(0));
+    assert_eq!(dxbc_ps_discard_count(&program(b"SHEX", 10, &one)), Some(1));
+    assert_eq!(dxbc_ps_discard_count(&program(b"SHEX", 13, &two)), Some(2));
+    assert_eq!(dxbc_ps_discard_count(&program(b"SHEX", 0, &[])), None);
 }

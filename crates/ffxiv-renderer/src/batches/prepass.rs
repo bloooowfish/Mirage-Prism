@@ -2,8 +2,6 @@ use anyhow::Result;
 use bytemuck::cast_slice;
 use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE};
 
-use windows::core::Interface;
-
 use super::VisibleBatchSpan;
 use super::bind_cache::{
     InstancingBindings, InstancingRange, PipelineBindCache, PsResourceBindings,
@@ -480,13 +478,11 @@ impl Renderer {
             .sort_unstable_by_key(|s| {
                 let b = &batches[s.batch_idx];
                 (
-                    b.vs.as_raw() as usize,
-                    b.ps.as_raw() as usize,
-                    b.layout.as_raw() as usize,
+                    b.pipeline_sort_key.0,
+                    b.pipeline_sort_key.1,
+                    b.pipeline_sort_key.2,
                     b.two_sided,
-                    b.ps_srvs[0]
-                        .as_ref()
-                        .map_or(0usize, |v| v.as_raw() as usize),
+                    b.pipeline_sort_key.3,
                     s.batch_idx,
                 )
             });

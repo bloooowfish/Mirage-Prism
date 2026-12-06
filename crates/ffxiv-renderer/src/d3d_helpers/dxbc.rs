@@ -31,7 +31,7 @@ fn find_chunk<'a>(bytecode: &'a [u8], tags: &[[u8; 4]]) -> Option<&'a [u8]> {
     found
 }
 
-fn program_uses_discard(chunk: &[u8]) -> Option<bool> {
+fn program_discard_count(chunk: &[u8]) -> Option<u32> {
     let (words, partial_word) = chunk.as_chunks::<4>();
     if !partial_word.is_empty() {
         return None;
@@ -39,6 +39,7 @@ fn program_uses_discard(chunk: &[u8]) -> Option<bool> {
     let declared_end = u32::from_le_bytes(*words.get(1)?) as usize;
     let instructions = words.get(2..declared_end)?;
     let mut index = 0usize;
+    let mut discards = 0u32;
     while let Some(&word) = instructions.get(index) {
         let token = u32::from_le_bytes(word);
         let opcode = token & 0x7ff;
@@ -57,17 +58,20 @@ fn program_uses_discard(chunk: &[u8]) -> Option<bool> {
             return None;
         }
         if opcode == OPCODE_DISCARD {
-            return Some(true);
+            discards = discards.saturating_add(1);
         }
         index = next;
     }
-    Some(false)
+    Some(discards)
 }
 
+pub(crate) fn dxbc_ps_discard_count(bytecode: &[u8]) -> Option<u32> {
+    find_chunk(bytecode, &[*b"SHDR", *b"SHEX"]).and_then(program_discard_count)
+}
+
+#[cfg(test)]
 pub(crate) fn dxbc_ps_uses_discard(bytecode: &[u8]) -> bool {
-    find_chunk(bytecode, &[*b"SHDR", *b"SHEX"])
-        .and_then(program_uses_discard)
-        .unwrap_or(true)
+    dxbc_ps_discard_count(bytecode) != Some(0)
 }
 
 pub(crate) fn dxbc_ps_output_count(bytecode: &[u8]) -> u32 {

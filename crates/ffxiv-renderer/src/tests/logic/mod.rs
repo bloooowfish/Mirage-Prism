@@ -4,6 +4,7 @@ mod character_prefetch;
 pub(crate) mod core_regressions;
 mod csm_layers;
 mod decal_budget_policy;
+mod dither_prepass_and_sort;
 mod dxbc;
 mod environment;
 mod frame_parallel;

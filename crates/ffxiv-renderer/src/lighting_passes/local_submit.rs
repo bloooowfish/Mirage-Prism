@@ -519,39 +519,10 @@ impl Renderer {
         let gobos = &self.scene_gpu.light_gobo_srvs;
         let omni = &self.omni_shadows;
         let omni_en = options.shadow.omni_enabled;
-        self.scratch
-            .local_lights_scratch
-            .sort_unstable_by_key(|item| {
-                let l = &lights[item.light_idx];
-                let shadow = if omni_en {
-                    omni.get_for_light(item.light_idx)
-                } else {
-                    None
-                };
-                // Same rule as `resolve_shadowed_light_pipeline`, so lights sharing an SRV layout sort
-                // together.
-                let noao = shadow.is_some() && !l.ssao_omnishadows;
-                let hard_spot = l.shape == SceneLightShape::Spot && l.spot_cone_falloff_deg <= 1.0;
-                let depth_key = match item.depth_mode {
-                    DepthSideMode::Front => 0u8,
-                    DepthSideMode::Back => 1,
-                    DepthSideMode::Quad => 2,
-                };
-                let has_gobo = gobos
-                    .get(item.light_idx)
-                    .and_then(|g| g.as_ref())
-                    .map_or(0usize, |s| s.as_raw() as usize);
-                (
-                    noao,
-                    shadow.is_some(),
-                    l.shape as u8,
-                    l.falloff_type as u8,
-                    hard_spot,
-                    depth_key,
-                    item.vol_mesh,
-                    has_gobo,
-                )
-            });
+        self.scratch.local_lights_scratch.sort_unstable_by(|a, b| {
+            local_light_entry_sort_key(a, lights, gobos, omni, omni_en)
+                .cmp(&local_light_entry_sort_key(b, lights, gobos, omni, omni_en))
+        });
 
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
@@ -780,4 +751,65 @@ impl Renderer {
             });
         }
     }
+}
+
+pub(crate) fn local_light_sort_key<'a>(
+    item: &PreparedLocalLight,
+    light: &'a SceneLight,
+    has_shadow: bool,
+    has_gobo: bool,
+) -> (
+    bool,
+    bool,
+    u8,
+    u8,
+    bool,
+    u8,
+    VolMeshKind,
+    Option<&'a str>,
+    usize,
+) {
+    // Same rule as `resolve_shadowed_light_pipeline`, so lights sharing an SRV layout sort together.
+    let noao = has_shadow && !light.ssao_omnishadows;
+    let hard_spot = light.shape == SceneLightShape::Spot && light.spot_cone_falloff_deg <= 1.0;
+    let depth_key = match item.depth_mode {
+        DepthSideMode::Front => 0u8,
+        DepthSideMode::Back => 1,
+        DepthSideMode::Quad => 2,
+    };
+    let gobo_key = has_gobo.then(|| light.texture_path.as_deref().unwrap_or(""));
+    (
+        noao,
+        has_shadow,
+        light.shape as u8,
+        light.falloff_type as u8,
+        hard_spot,
+        depth_key,
+        item.vol_mesh,
+        gobo_key,
+        item.light_idx,
+    )
+}
+
+fn local_light_entry_sort_key<'a>(
+    item: &PreparedLocalLight,
+    lights: &'a [SceneLight],
+    gobos: &[Option<ID3D11ShaderResourceView>],
+    omni: &crate::omni_shadow::OmniShadowBank,
+    omni_en: bool,
+) -> (
+    bool,
+    bool,
+    u8,
+    u8,
+    bool,
+    u8,
+    VolMeshKind,
+    Option<&'a str>,
+    usize,
+) {
+    let light = &lights[item.light_idx];
+    let has_shadow = omni_en && omni.get_for_light(item.light_idx).is_some();
+    let has_gobo = gobos.get(item.light_idx).is_some_and(Option::is_some);
+    local_light_sort_key(item, light, has_shadow, has_gobo)
 }

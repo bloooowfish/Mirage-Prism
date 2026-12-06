@@ -25,6 +25,7 @@ pub struct GpuMaterial {
     pub shpk_path: String,
     pub vs_index: u32,
     pub ps_index: u32,
+    pub non_dither_ps_index: Option<u32>,
     pub vs: ID3D11VertexShader,
     pub ps: ID3D11PixelShader,
     pub material_cb: ID3D11Buffer,
@@ -105,6 +106,41 @@ fn extract_pass_stage_decls(
         ps_cbs: ps_stage.cbs.clone(),
         ps_samplers: ps_stage.samplers.clone(),
         ps_textures: ps_stage.textures.clone(),
+    }))
+}
+
+struct SelectedPassesAndCb {
+    passes: SelectedMaterialPasses,
+    non_dither_ps_index: Option<u32>,
+    cb_bytes: Vec<u8>,
+}
+
+fn select_passes_and_cb(
+    shaders: &ShaderCache,
+    mtrl: &MtrlFile,
+    shpk_path: &str,
+    enable_dither: bool,
+    movable: bool,
+) -> Result<Option<SelectedPassesAndCb>> {
+    let is_water = shpk_path.ends_with("water.shpk");
+    let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
+    let is_decal = shpk_path.ends_with("bgdecal.shpk");
+    let pkg = shaders
+        .get_shpk(shpk_path)
+        .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
+    let Some(passes) = select_material_passes(pkg, mtrl, shpk_path, enable_dither, movable) else {
+        return Ok(None);
+    };
+    let non_dither_ps_index = if enable_dither && !is_water && !is_lightshaft && !is_decal {
+        select_material_passes(pkg, mtrl, shpk_path, false, movable).map(|p| p.primary.ps_index)
+    } else {
+        None
+    };
+    let cb_bytes = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
+    Ok(Some(SelectedPassesAndCb {
+        passes,
+        non_dither_ps_index,
+        cb_bytes,
     }))
 }
 
@@ -323,17 +359,13 @@ impl GpuCache {
         let is_water = shpk_path.ends_with("water.shpk");
         let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
         let is_decal = shpk_path.ends_with("bgdecal.shpk");
-        let (selected, material_cb_bytes) = {
-            let pkg = shaders
-                .get_shpk(&shpk_path)
-                .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
-            let Some(selected) =
-                select_material_passes(pkg, &mtrl, &shpk_path, enable_dither, movable)
-            else {
-                return Ok(None);
-            };
-            let cb_bytes = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
-            (selected, cb_bytes)
+        let Some(SelectedPassesAndCb {
+            passes: selected,
+            non_dither_ps_index,
+            cb_bytes: material_cb_bytes,
+        }) = select_passes_and_cb(shaders, &mtrl, &shpk_path, enable_dither, movable)?
+        else {
+            return Ok(None);
         };
         let SelectedMaterialPasses {
             primary: pass,
@@ -426,6 +458,7 @@ impl GpuCache {
             shpk_path,
             vs_index: main_bind.vs_index,
             ps_index: main_bind.ps_index,
+            non_dither_ps_index,
             vs: main_bind.vs,
             ps: main_bind.ps,
             material_cb,

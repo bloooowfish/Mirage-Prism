@@ -48,6 +48,7 @@ impl EyeAdaptationState {
         ctx: &ID3D11DeviceContext,
         readback_ring: &[ID3D11Texture2D; 3],
         enable_auto_exposure: bool,
+        blocking_readback: bool,
     ) -> f32 {
         if !enable_auto_exposure {
             self.hdr_lum_ema_valid = false;
@@ -56,16 +57,17 @@ impl EyeAdaptationState {
             self.frame_max_lum = 4.0;
             return 1.0;
         }
+        let map_flags = if blocking_readback {
+            0
+        } else {
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32
+        };
         for step in 0..3 {
             let idx = (self.adapt_readback_write_idx + step) % 3;
             if !self.adapt_readback_pending[idx] {
                 continue;
             }
-            if let Ok(adapted_lum) = luminance_readback::read(
-                ctx,
-                &readback_ring[idx],
-                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
-            ) {
+            if let Ok(adapted_lum) = luminance_readback::read(ctx, &readback_ring[idx], map_flags) {
                 self.adapt_readback_pending[idx] = false;
                 if adapted_lum.is_finite() {
                     let prev = self.hdr_lum_ema_valid.then_some(self.hdr_lum_ema);

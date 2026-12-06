@@ -3,6 +3,9 @@ mod cb_slots;
 pub(crate) mod compile;
 mod group;
 pub(crate) mod group_fill;
+#[cfg(test)]
+pub(crate) mod instance_pack;
+#[cfg(not(test))]
 mod instance_pack;
 mod opaque_cull;
 mod opaque_forward;
@@ -167,7 +170,7 @@ pub(super) fn build_prepared_batches(
         &mut timings,
     )?;
     let mut compile_clock = StageClock::start();
-    let mut ps_discard_cache: HashMap<(String, u32), bool> = HashMap::new();
+    let mut ps_discard_cache: HashMap<(String, u32), Option<u32>> = HashMap::new();
     let mut mtrl_has_add_cache: HashMap<String, bool> = HashMap::new();
     let mut batches = Vec::with_capacity(grouped.len());
     let mut total_triangles = 0usize;

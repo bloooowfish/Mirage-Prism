@@ -25,6 +25,9 @@ use scene_gpu::SceneGpuData;
 mod scratch;
 use scratch::PassFrameScratch;
 mod animation;
+#[cfg(test)]
+pub(crate) mod batches;
+#[cfg(not(test))]
 mod batches;
 pub mod camera;
 mod cb_ring;
@@ -36,6 +39,9 @@ mod frame_parallel;
 pub mod gpu_cache;
 mod gpu_wait;
 pub mod gtao;
+#[cfg(test)]
+pub(crate) mod lighting_passes;
+#[cfg(not(test))]
 mod lighting_passes;
 pub(crate) mod lightshaft;
 pub(crate) mod native_passes;
@@ -84,7 +90,7 @@ pub use crate::renderer::vfx::native_apricot::{
     APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
 };
 #[cfg(test)]
-pub(crate) use d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
+pub(crate) use d3d_helpers::{dxbc_ps_discard_count, dxbc_ps_output_count, dxbc_ps_uses_discard};
 #[cfg(test)]
 pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
 #[cfg(test)]
@@ -880,9 +886,11 @@ impl Renderer {
         self.update_local_shadows(camera, &eval_env, dt_sec, options)?;
         self.profile_end(ProfilePass::OmniShadow);
         self.profile_begin(ProfilePass::VfxSim);
-        let hdr_scale = self
-            .post
-            .begin_frame_hdr_scale(&self.gpu.ctx, options.postfx.enable_auto_exposure);
+        let hdr_scale = self.post.begin_frame_hdr_scale(
+            &self.gpu.ctx,
+            options.postfx.enable_auto_exposure,
+            self.history.synthetic_elapsed_sec.is_some(),
+        );
         let common_bytes = pack_common_parameter_scaled(
             w,
             h,
