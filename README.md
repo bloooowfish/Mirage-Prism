@@ -124,8 +124,8 @@ Mirage Prism is built on the following open-source libraries:
 
 ### Acknowledgements
 
-- **MakePlace / ReMakePlace and ReMakePlacePlugin** — for pioneering the FFXIV housing simulation ecosystem and designing and maintaining the JSON layout format that Mirage Prism targets for in-game placement compatibility.
-- **FFXIVClientStructs** and the FFXIV open-source community — for client data structure research and format documentation.
+- **MakePlace / [ReMakePlace](https://github.com/RemakePlace/app) and [ReMakePlacePlugin](https://github.com/RemakePlace/plugin)** — for pioneering the FFXIV housing simulation ecosystem and designing and maintaining the JSON layout format that Mirage Prism targets for in-game placement compatibility.
+- **[FFXIVClientStructs](https://github.com/aers/ffxivclientstructs)** and the FFXIV open-source community — for client data structure research and format documentation.
 - [**FFXIV Teamcraft**](https://ffxivteamcraft.com/) — for providing the community crafting and shopping list ecosystem and `/import` list format that Mirage Prism links to for one-click shopping lists.
 
 ### Support
